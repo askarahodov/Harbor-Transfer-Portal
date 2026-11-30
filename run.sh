@@ -46,6 +46,25 @@ revision() {
   git rev-parse --verify HEAD 2>/dev/null || fail 'Cannot determine Git SHA; use a Git checkout'
 }
 
+tag_version() {
+  git describe --tags --exact-match HEAD 2>/dev/null | sed -n 's/^v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p'
+}
+
+effective_version() {
+  # A checkout of a release tag must not build "dev" images: prefer the exact
+  # tag, but keep an explicit non-dev PORTAL_VERSION from the environment/.env.
+  current=${PORTAL_VERSION:-$(sed -n 's/^PORTAL_VERSION=//p' .env 2>/dev/null | head -n 1)}
+  current=${current:-dev}
+  if [ "$current" = dev ]; then
+    tagged=$(tag_version)
+    if [ -n "$tagged" ]; then
+      printf '%s' "$tagged"
+      return 0
+    fi
+  fi
+  printf '%s' "$current"
+}
+
 doctor() {
   require git
   require docker
@@ -80,22 +99,23 @@ show_url() {
   port=${port:-8080}
   bind=${bind:-127.0.0.1}
   printf 'Portal listener: http://%s:%s/  (Docs: /docs/)\n' "$bind" "$port"
+  printf 'Product version: %s\n' "${release_version:-${PORTAL_VERSION:-dev}}"
   printf 'On a NEW database: login admin/admin and change the password immediately.\n'
 }
 
 build_images() {
-  printf 'Building images for Git revision %s...\n' "$vcs"
+  printf 'Building images for Git revision %s (version %s)...\n' "$vcs" "$release_version"
   case "$action" in
     build-plain)
-      PORTAL_VCS_REF="$vcs" docker compose --progress plain build || fail \
+      PORTAL_VERSION="$release_version" PORTAL_VCS_REF="$vcs" docker compose --progress plain build || fail \
         'Verbose build failed. Check BuildKit output, disk, DNS/proxy; no containers or volumes were removed'
       ;;
     build-clean)
-      PORTAL_VCS_REF="$vcs" docker compose --progress plain build --no-cache || fail \
+      PORTAL_VERSION="$release_version" PORTAL_VCS_REF="$vcs" docker compose --progress plain build --no-cache || fail \
         'No-cache build failed. Check BuildKit output, disk, DNS/proxy; no containers or volumes were removed'
       ;;
     *)
-      PORTAL_VCS_REF="$vcs" docker compose build || fail \
+      PORTAL_VERSION="$release_version" PORTAL_VCS_REF="$vcs" docker compose build || fail \
         'Image build failed. Run ./run.sh build-plain for full logs or build-clean if Docker layers are corrupt'
       ;;
   esac
@@ -129,13 +149,13 @@ wait_for_portal_api() {
 
 start_images() {
   printf 'Starting prebuilt images (no build, no pull) ...\n'
-  PORTAL_VCS_REF="$vcs" docker compose up -d --no-build --pull never --wait --wait-timeout 180 || fail \
+  PORTAL_VERSION="$release_version" PORTAL_VCS_REF="$vcs" docker compose up -d --no-build --pull never --wait --wait-timeout 180 || fail \
     'Startup/health check failed. Run ./run.sh status and ./run.sh logs; build missing images with ./run.sh build'
-  PORTAL_VCS_REF="$vcs" docker compose ps
+  PORTAL_VERSION="$release_version" PORTAL_VCS_REF="$vcs" docker compose ps
   show_url
   wait_for_portal_api
   printf 'Published address (host:port):\\n'
-  PORTAL_VCS_REF="$vcs" docker compose port frontend 8080 || fail 'Cannot determine published frontend port'
+  PORTAL_VERSION="$release_version" PORTAL_VCS_REF="$vcs" docker compose port frontend 8080 || fail 'Cannot determine published frontend port'
   printf 'Check UI revision matches %s (start does not rebuild stale images).\n' "$vcs"
 }
 
@@ -144,12 +164,16 @@ if [ "$action" = doctor ]; then exit 0; fi
 ensure_env
 docker compose config -q || fail 'Compose configuration is invalid; check .env and compose.yaml'
 vcs=$(revision)
+release_version=$(effective_version)
+if [ "$release_version" != "${PORTAL_VERSION:-$(sed -n 's/^PORTAL_VERSION=//p' .env | head -n 1)}" ]; then
+  printf 'Using release version %s from Git tag (PORTAL_VERSION is dev).\n' "$release_version"
+fi
 
 case "$action" in
   up) build_images; start_images ;;
   build|build-plain|build-clean) build_images; printf 'Build complete. Start with ./run.sh start\n' ;;
   start) start_images ;;
-  status) PORTAL_VCS_REF="$vcs" docker compose ps ;;
-  logs) PORTAL_VCS_REF="$vcs" docker compose logs -f ;;
-  stop) PORTAL_VCS_REF="$vcs" docker compose down; printf 'Stopped. Persistent volume preserved.\n' ;;
+  status) PORTAL_VERSION="$release_version" PORTAL_VCS_REF="$vcs" docker compose ps ;;
+  logs) PORTAL_VERSION="$release_version" PORTAL_VCS_REF="$vcs" docker compose logs -f ;;
+  stop) PORTAL_VERSION="$release_version" PORTAL_VCS_REF="$vcs" docker compose down; printf 'Stopped. Persistent volume preserved.\n' ;;
 esac
