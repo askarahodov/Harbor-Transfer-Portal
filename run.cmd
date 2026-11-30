@@ -100,7 +100,7 @@ set "PORTAL_TAG_RAW="
 for /f "delims=" %%V in ('git describe --tags --exact-match --match "v[0-9]*.[0-9]*.[0-9]*" HEAD 2^>NUL') do set "PORTAL_TAG_RAW=%%V"
 if defined PORTAL_TAG_RAW set "PORTAL_TAG_VERSION=%PORTAL_TAG_RAW:~1%"
 set "PORTAL_ENV_VERSION="
-for /f "tokens=1,* delims==" %%A in ('findstr /B "PORTAL_VERSION=" ".env" 2^>NUL') do set "PORTAL_ENV_VERSION=%%B"
+for /f "usebackq tokens=1,* delims==" %%A in (".env") do if /I "%%A"=="PORTAL_VERSION" set "PORTAL_ENV_VERSION=%%B"
 if not defined PORTAL_VERSION set "PORTAL_VERSION=%PORTAL_ENV_VERSION%"
 if not defined PORTAL_VERSION set "PORTAL_VERSION=dev"
 if /I "%PORTAL_VERSION%"=="dev" if defined PORTAL_TAG_VERSION (
