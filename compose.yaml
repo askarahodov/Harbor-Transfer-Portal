@@ -8,6 +8,12 @@ services:
         VCS_REF: ${PORTAL_VCS_REF:-unknown}
         SKOPEO_DEBIAN_VERSION: 1.9.3+ds1-1+b10
         HELM_VERSION: v3.22.0
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-}
+        http_proxy: ${http_proxy:-}
+        https_proxy: ${https_proxy:-}
+        no_proxy: ${no_proxy:-}
     image: harbor-transfer-portal-backend:${PORTAL_VERSION:-dev}
     env_file:
       - .env
@@ -46,6 +52,12 @@ services:
       args:
         RELEASE_VERSION: ${PORTAL_VERSION:-dev}
         VCS_REF: ${PORTAL_VCS_REF:-unknown}
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-}
+        http_proxy: ${http_proxy:-}
+        https_proxy: ${https_proxy:-}
+        no_proxy: ${no_proxy:-}
     image: harbor-transfer-portal-frontend:${PORTAL_VERSION:-dev}
     environment:
       PORTAL_CONTOUR: ${PORTAL_CONTOUR:-SOURCE}
