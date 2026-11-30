@@ -626,10 +626,23 @@ export const useExportWizardStore = defineStore('export-wizard', () => {
     } catch (requestError) {
       if (generation !== operationGeneration) return
       stopPolling()
-      error.value = apiErrorInfo(
+      const info = apiErrorInfo(
         requestError,
         'Не удалось получить актуальный статус export-операции.',
       )
+      if (info.status === 404) {
+        // The saved id can outlive its database (for example after a fresh
+        // install on the same host); drop it so the wizard can start over.
+        saveOperationId(null)
+        operation.value = null
+        step.value = 1
+        error.value = {
+          ...info,
+          message: 'Сохранённая export-операция не найдена. Начните новый export.',
+        }
+        return
+      }
+      error.value = info
     } finally {
       pollRequestActive = false
     }
