@@ -95,6 +95,20 @@ if not exist ".env" (
   )
   echo Created .env from template; existing settings are never overwritten.
 )
+set "PORTAL_TAG_VERSION="
+set "PORTAL_TAG_RAW="
+for /f "delims=" %%V in ('git describe --tags --exact-match --match "v[0-9]*.[0-9]*.[0-9]*" HEAD 2^>NUL') do set "PORTAL_TAG_RAW=%%V"
+if defined PORTAL_TAG_RAW set "PORTAL_TAG_VERSION=%PORTAL_TAG_RAW:~1%"
+set "PORTAL_ENV_VERSION="
+for /f "usebackq tokens=1,* delims==" %%A in (".env") do if /I "%%A"=="PORTAL_VERSION" set "PORTAL_ENV_VERSION=%%B"
+if not defined PORTAL_VERSION set "PORTAL_VERSION=%PORTAL_ENV_VERSION%"
+if not defined PORTAL_VERSION set "PORTAL_VERSION=dev"
+if /I "%PORTAL_VERSION%"=="dev" if defined PORTAL_TAG_VERSION (
+  set "PORTAL_VERSION=%PORTAL_TAG_VERSION%"
+  echo Using release version %PORTAL_VERSION% from Git tag.
+)
+echo Product version: %PORTAL_VERSION% ^(revision %PORTAL_VCS_REF%^)
+
 call docker compose config -q
 if errorlevel 1 (
   echo ERROR: Compose configuration is invalid. Check .env and compose.yaml.
@@ -122,7 +136,7 @@ echo Build complete. Start with run.cmd start
 exit /b 0
 
 :build_images
-echo Building backend/frontend images with revision %PORTAL_VCS_REF% ...
+echo Building backend/frontend images with revision %PORTAL_VCS_REF% ^(version %PORTAL_VERSION%^) ...
 if /I "%ACTION%"=="build-plain" (
   call docker compose --progress plain build
 ) else if /I "%ACTION%"=="build-clean" (
