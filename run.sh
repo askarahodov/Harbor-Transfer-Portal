@@ -101,12 +101,39 @@ build_images() {
   esac
 }
 
+wait_for_portal_api() {
+  # Container health is not the same as the published API being reachable: the
+  # frontend healthcheck covers static files, so probe the real endpoint.
+  probe_port=${PORTAL_HTTP_PORT:-$(sed -n 's/^PORTAL_HTTP_PORT=//p' .env | head -n 1)}
+  probe_bind=${PORTAL_HTTP_BIND:-$(sed -n 's/^PORTAL_HTTP_BIND=//p' .env | head -n 1)}
+  probe_port=${probe_port:-8080}
+  probe_bind=${probe_bind:-127.0.0.1}
+  case "$probe_bind" in 0.0.0.0|::) probe_bind=127.0.0.1 ;; esac
+  probe_url="http://${probe_bind}:${probe_port}/api/health"
+  if ! command -v curl >/dev/null 2>&1; then
+    printf 'curl not available; skipping published API readiness probe (%s)\n' "$probe_url"
+    return 0
+  fi
+  printf 'Waiting for published API %s ...\n' "$probe_url"
+  attempt=0
+  while [ "$attempt" -lt 120 ]; do
+    if curl --noproxy '*' --silent --fail --max-time 2 -o /dev/null "$probe_url" 2>/dev/null; then
+      printf 'Published API ready: %s\n' "$probe_url"
+      return 0
+    fi
+    attempt=$((attempt + 1))
+    sleep 0.5
+  done
+  fail "Published API did not become ready at ${probe_url} within 60s; run ./run.sh status and ./run.sh logs"
+}
+
 start_images() {
   printf 'Starting prebuilt images (no build, no pull) ...\n'
   PORTAL_VCS_REF="$vcs" docker compose up -d --no-build --pull never --wait --wait-timeout 180 || fail \
     'Startup/health check failed. Run ./run.sh status and ./run.sh logs; build missing images with ./run.sh build'
   PORTAL_VCS_REF="$vcs" docker compose ps
   show_url
+  wait_for_portal_api
   printf 'Published address (host:port):\\n'
   PORTAL_VCS_REF="$vcs" docker compose port frontend 8080 || fail 'Cannot determine published frontend port'
   printf 'Check UI revision matches %s (start does not rebuild stale images).\n' "$vcs"
