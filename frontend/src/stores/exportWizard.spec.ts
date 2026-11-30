@@ -504,6 +504,21 @@ describe('export wizard store', () => {
     store.stopPolling()
   })
 
+  it('drops a saved operation that no longer exists and resets to step 1', async () => {
+    sessionStorage.setItem('htp.export.operation-id', '42')
+    vi.spyOn(exportsApi, 'getOperation').mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 404, data: { detail: 'operation not found' } },
+    })
+    const store = useExportWizardStore()
+
+    expect(await store.resumeSavedOperation()).toBe(false)
+    expect(store.step).toBe(1)
+    expect(store.operation).toBeNull()
+    expect(sessionStorage.getItem('htp.export.operation-id')).toBeNull()
+    expect(store.error?.message).toContain('Начните новый export')
+  })
+
   it('exposes failure details and cancellation without creating a ready bundle', async () => {
     const cancelSpy = vi
       .spyOn(exportsApi, 'cancelOperation')
