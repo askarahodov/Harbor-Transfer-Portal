@@ -686,16 +686,18 @@ class DocumentationContractTests(unittest.TestCase):
         self.assertIn(pull_request_url, task)
         self.assertIn("Исторический", self.read("docs/nexus-release-readiness-2026-11-03.md"))
 
-    def test_release_identity_is_v1_1_0(self) -> None:
+    def test_release_identity_matches_packaged_version(self) -> None:
         version_file = (_REPOSITORY_ROOT / "backend" / "app" / "__init__.py").read_text(encoding="utf-8")
-        self.assertIn('__version__ = "1.1.0"', version_file)
+        match = re.search(r'^__version__ = "([^"]+)"$', version_file, re.MULTILINE)
+        self.assertIsNotNone(match, "packaged __version__ is missing")
+        version = match.group(1)
         package = self.read("frontend/package.json")
-        self.assertIn('"version": "1.1.0"', package)
-        release_notes = self.read("docs/release-notes-v1.1.0.md")
-        self.assertIn("v1.1.0", release_notes)
+        self.assertIn(f'"version": "{version}"', package)
+        release_notes = self.read(f"docs/release-notes-v{version}.md")
+        self.assertIn(f"v{version}", release_notes)
         self.assertIn("Nexus", release_notes)
         changelog = self.read("CHANGELOG.md")
-        self.assertIn("## 1.1.0", changelog)
+        self.assertIn(f"## {version}", changelog)
 
     def test_historical_docs_are_navigation_pointers_not_runtime_instructions(self) -> None:
         original = self.read("docs/harbor-transfer-portal.md")
