@@ -1,11 +1,8 @@
 # Региональная приёмка Nexus Docker + обычного Helm HTTP — SOURCE → TARGET
 
-> **Состояние: owner-attested PASS, независимые доказательства собираются.**
-> Документ — исполняемый протокол и форма сбора доказательств, но **не**
-> свидетельство доступа к корпоративным системам. Nexus workflow выпущен в v1.1.0
-> ([PR #503](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/503)), наследующем #501.
-> Владелец подтвердил прогон на Windows; артефакты, отказные сценарии и подписи
-> оператора/безопасности/владельца фиксируются в [#434](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/434)/[#436](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/436).
+> **Исторический статус:** owner-attested PASS относился к v1.1.0 и не является независимой приёмкой v1.1.4.
+> Для опубликованного v1.1.4 реальная региональная Gate C остаётся `BLOCKED/NOT RUN` до evidence с корпоративных Nexus и подписей operator/security/owner; актуальный статус — [production acceptance v1.1.4](production-acceptance-v1.1.4.md) и [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575).
+> Документ остаётся исполняемым протоколом и формой сбора доказательств, но **не** свидетельством доступа к корпоративным системам. Nexus workflow выпущен в v1.1.0 ([PR #503](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/503)), наследующем #501.
 
 Область: [#429](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/429),
 [#435](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/435),

@@ -13,7 +13,7 @@
 | Диагностика ошибок | [Troubleshooting](troubleshooting.md) |
 | Оценка безопасности | [Security](security.md) |
 | Архитектура и сопровождение | [Architecture](architecture.md), [Testing](testing.md) |
-| Внешняя приёмка: evidence и подписи | [Шаблоны evidence](acceptance-evidence-templates.md) |
+| Внешняя приёмка: evidence и подписи | [Шаблоны evidence](acceptance-evidence-templates.md), [статус v1.1.4](production-acceptance-v1.1.4.md) |
 | Текущий backlog и release decision | [ROADMAP](../ROADMAP.md), [GitHub Issues](https://github.com/askarahodov/Harbor-Transfer-Portal/issues) |
 
 Быстрый обзор продукта — [паспорт](project-passport.md). Главная страница репозитория — [README](../README.md). Правила участия — [CONTRIBUTING](../CONTRIBUTING.md).
@@ -21,7 +21,7 @@
 ## Статус возможностей — не путать ветки
 
 - **Поддерживается в `main`:** Harbor SOURCE/TARGET, signed Offline Bundle v1, browser/physical handoff, verify-before-import, роли, сессия по **действиям** пользователя, история и аудит.
-- **Выпущено в v1.1.x (v1.1.3):** Nexus Docker v2 + classic Helm HTTP ([PR #503](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/503)). Региональная приёмка подтверждена владельцем (owner-attested, Windows); независимые evidence и подписи фиксируются по [шаблонам приёмки](acceptance-evidence-templates.md).
+- **Текущий релиз v1.1.4 опубликован:** Harbor и Nexus Docker v2 + classic Helm HTTP. Инженерная квалификация linux/amd64 подтверждена; независимые Gate A/B/C для v1.1.4 остаются `BLOCKED/NOT RUN` до фактических стендов и подписей. Owner-attested результат v1.1.0 — исторический и не переносится автоматически на v1.1.4. См. [production acceptance status](production-acceptance-v1.1.4.md), [шаблоны evidence](acceptance-evidence-templates.md) и [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575).
 - **В `main`:** безопасный первый запуск исходного checkout ([#481](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/481), [#482](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/482)): Linux `./run.sh`, Windows CMD `run.cmd`, автоматическая подготовка `.env` и сохранение `JWT_SECRET`; на пустой базе временный `admin/admin` с обязательной сменой пароля от 12 символов. Это не замена offline release kit, а для переноса нужен реальный Harbor profile.
 - **Историческая неопределённость:** исправление ошибки экспорта внедрено, но первопричина инцидента 03.11.2026 не доказана ([#422](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/422)).
 
@@ -49,7 +49,7 @@
 - [Key management](key-management.md), [Transfer policies](transfer-policies.md), [Storage retention](storage-retention.md)
 - [Offline lifecycle](offline-lifecycle.md), [Structured logging](structured-logging.md), [Troubleshooting](troubleshooting.md)
 - [Deployment](../deploy/README.md), [Offline install kit](../deploy/offline/README.md)
-- [Testing/CI](testing.md), [Шаблоны evidence внешней приёмки](acceptance-evidence-templates.md), [Docsify shell](docsify.md), [Release notes 1.0.0](release-notes-v1.0.0.md), [CHANGELOG](../CHANGELOG.md)
+- [Testing/CI](testing.md), [Production acceptance v1.1.4](production-acceptance-v1.1.4.md), [Шаблоны evidence внешней приёмки](acceptance-evidence-templates.md), [Docsify shell](docsify.md), [Release notes 1.0.0](release-notes-v1.0.0.md), [CHANGELOG](../CHANGELOG.md)
 
 ## Nexus — отдельно от baseline
 

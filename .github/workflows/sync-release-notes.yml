@@ -1,0 +1,51 @@
+name: Sync published v1.1.4 release notes
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - docs/release-notes-v1.1.4.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-release-notes-v1.1.4
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.actor == github.repository_owner)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout main and release tag
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify published release and immutable tag target
+        shell: bash
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: |
+          set -euo pipefail
+          expected_sha="$(sed -nE 's/^- Release source commit: `([0-9a-f]{40})`$/\1/p' docs/release-notes-v1.1.4.md)"
+          test "$expected_sha" = "bdf4306ba0d962974667f1be44e407381fe65378"
+          git fetch origin "refs/tags/v1.1.4:refs/tags/v1.1.4"
+          tag_sha="$(git rev-parse 'refs/tags/v1.1.4^{commit}')"
+          test "$tag_sha" = "$expected_sha"
+          git merge-base --is-ancestor "$expected_sha" HEAD
+          release_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v1.1.4" --jq 'select(.draft == false and .prerelease == false) | .tag_name')"
+          test "$release_tag" = "v1.1.4"
+      - name: Update the existing published release description
+        shell: bash
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit v1.1.4 --repo "$GITHUB_REPOSITORY" --notes-file docs/release-notes-v1.1.4.md
