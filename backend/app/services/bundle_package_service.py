@@ -236,14 +236,10 @@ class BundlePackageService:
                     )
                     self._atomic_publish_metadata(final_handoff, handoff.payload)
                 except MediaHandoffError as exc:
-                    final_handoff.unlink(missing_ok=True)
-                    final_sidecar.unlink(missing_ok=True)
-                    final_archive.unlink(missing_ok=True)
+                    self._rollback_completed_publication(identifier)
                     raise BundlePackageError(exc.code, exc.message) from exc
-                except OSError:
-                    final_handoff.unlink(missing_ok=True)
-                    final_sidecar.unlink(missing_ok=True)
-                    final_archive.unlink(missing_ok=True)
+                except Exception:
+                    self._rollback_completed_publication(identifier)
                     raise
         except BundlePackageError:
             raise
@@ -1008,6 +1004,12 @@ class BundlePackageService:
             raise
         finally:
             sidecar_tmp.unlink(missing_ok=True)
+
+    def _rollback_completed_publication(self, delivery_id: str) -> None:
+        # Legacy package service owns all delivery paths after publishing.
+        (self.outgoing_root / f"{delivery_id}.htp-handoff.json").unlink(missing_ok=True)
+        (self.outgoing_root / f"{delivery_id}.htp.tar.gz.sha256").unlink(missing_ok=True)
+        (self.outgoing_root / f"{delivery_id}.htp.tar.gz").unlink(missing_ok=True)
 
     def _atomic_publish_metadata(self, destination: Path, payload: bytes) -> None:
         temporary = self.outgoing_root / (

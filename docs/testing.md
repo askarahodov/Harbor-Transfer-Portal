@@ -133,6 +133,10 @@ make smoke-compose
 
 `Integration — интеграционные тесты` выполняет `deploy/qualify-clean-offline-install.sh` (clean-host SOURCE/TARGET install qualification) и `deploy/qualify-isolated-transfer.sh` (isolated SOURCE → physical bundle → TARGET acceptance) и публикует прошедший проверку offline kit как GitHub Actions artifact. В том же job отдельным набором шагов выполняется реальный Nexus legacy Docker v2 transport (`Nexus … — Docker v2 transport`: pre-OCI `sonatype/nexus3` <3.94, self-signed TLS proxy, `pytest backend/tests/test_nexus_legacy_e2e.py`); эти шаги включаются только при `nexus_e2e=true` (см. раздел 5) или явном `workflow_dispatch` с input `nexus_version`, отдельного workflow больше нет. `Windows Offline — install and lifecycle contracts` проверяет Windows PowerShell wrappers с mock Docker; реальная Windows 10/11 Docker Desktop приёмка остаётся внешним gate (см. раздел 7 и issue [#507](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/507)).
 
+### Периодическое сканирование уязвимостей
+
+Отдельный workflow `.github/workflows/security-periodic.yml` (Periodic security scan) запускается по понедельникам в 04:23 UTC и вручную через Actions. Trivy проверяет filesystem зависимостей и локально собираемые backend/frontend images текущего checkout SHA, без публикации и без доступа на запись. HIGH/CRITICAL findings или сбой scanner приводят к красному job; matrix fail-fast отключён для независимой проверки обоих образов. Это дополнительный сигнал, не замена `Quality Gate`. Сканирование заново собранного image не доказывает безопасность уже опубликованного GHCR digest. Перед release требуется отдельный полный ручной запуск CI (`workflow_dispatch`), проверка релизных артефактов и существующие acceptance gates.
+
 ## 5. Как выбирается CI scope
 
 Для PR changed files вычисляются относительно merge base. Это важно для параллельной работы: уже merged изменения base не должны ошибочно попадать в scope отставшей, но неконфликтующей ветки.
@@ -412,7 +416,22 @@ Product release version задаётся backend `app.__version__` и испол
 - `deploy/qualify-clean-offline-install.sh`;
 - `deploy/qualify-isolated-transfer.sh`.
 
-## 14. Remaining quality work
+## 14. Package-level performance baseline
+
+`backend/tests/test_bundle_package_performance.py` проверяет synthetic streaming payload 16 MiB по умолчанию: SOURCE build/sign/self-verify, копирование трёх файлов, независимый TARGET signed handoff, verify/extract и SHA-256 извлечённого blob. TARGET получает только public key. Метрики `BUNDLE_PROFILE_JSON` выводятся в pytest/CI log; они не содержат credentials или payload.
+
+Для расширенного измерения на disposable Linux test runner с достаточным свободным диском:
+
+```bash
+cd backend
+HTP_BUNDLE_PROFILE_MIB=128 python -m pytest -s tests/test_bundle_package_performance.py
+```
+
+При выбранной области protocol отдельный шаг Protocol CI выполняет тот же профиль с 128 MiB.
+
+Размер ограничен 8..256 MiB, требуется свободное место не менее шести размеров payload плюс 64 MiB. Test directory автоматически удаляется. Сравнивайте build/copy/handoff/verify+extract wall-clock и Python-traced allocation peak только на сопоставимых runner/config. `tracemalloc` не измеряет native RSS; цифры включают overhead instrumentation. Это package-level baseline с synthetic OCI layout, а не Skopeo/Helm throughput, hardware SLA, реальные GiB-scale bundles или regional acceptance. Пока нет репрезентативной статистики, числовой latency SLA не установлен.
+
+## 15. Remaining quality work
 
 Реально незавершённые улучшения следует формулировать отдельно от уже существующих release gates. На текущем baseline это, например:
 
