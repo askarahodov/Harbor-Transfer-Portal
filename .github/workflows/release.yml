@@ -7,27 +7,35 @@ on:
       target_sha:
         description: Exact qualified main commit (40 hex characters)
         required: true
+        type: string
       version:
         description: Canonical product version (without v)
         required: true
+        type: string
       ci_run:
         description: Successful full main push CI run ID
         required: true
+        type: string
       security_run:
         description: Successful main push Periodic security scan run ID
         required: true
+        type: string
       publish_run:
         description: Successful GHCR publish run ID
         required: true
+        type: string
       backend_digest:
         description: Published backend OCI index sha256 digest
         required: true
+        type: string
       frontend_digest:
         description: Published frontend OCI index sha256 digest
         required: true
+        type: string
       confirmation:
         description: Type publish vVERSION after reviewing release evidence
         required: true
+        type: string
 
 permissions:
   contents: read
