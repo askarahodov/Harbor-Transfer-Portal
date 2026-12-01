@@ -96,6 +96,8 @@ backend/app/
 └── main.py    FastAPI assembly / lifecycle
 ```
 
+`GET /api/health` остаётся liveness/identity endpoint. `GET /api/ready` проверяет доступность таблиц пользователей и операций, доступ к локальным transfer directories (или их существующему родителю) и disk reserve; при ошибке возвращает безопасный 503. Compose backend healthcheck использует readiness. Проверка не обращается к внешним registry и не создаёт пробные файлы.
+
 API покрывает authentication/users/RBAC, health/readiness, local Harbor browse/settings, SOURCE export, TARGET import, history/audit/reports, operation polling/cancel и admin-managed transfer/key settings. Server-side contour/RBAC checks являются security boundary; frontend route guards — только UX boundary.
 
 Основные service boundaries:
