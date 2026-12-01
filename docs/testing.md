@@ -423,6 +423,8 @@ cd backend
 HTP_BUNDLE_PROFILE_MIB=128 python -m pytest -s tests/test_bundle_package_performance.py
 ```
 
+При выбранной области protocol отдельный шаг Protocol CI выполняет тот же профиль с 128 MiB.
+
 Размер ограничен 8..256 MiB, требуется свободное место не менее шести размеров payload плюс 64 MiB. Test directory автоматически удаляется. Сравнивайте build/copy/handoff/verify+extract wall-clock и Python-traced allocation peak только на сопоставимых runner/config. `tracemalloc` не измеряет native RSS; цифры включают overhead instrumentation. Это package-level baseline с synthetic OCI layout, а не Skopeo/Helm throughput, hardware SLA, реальные GiB-scale bundles или regional acceptance. Пока нет репрезентативной статистики, числовой latency SLA не установлен.
 
 ## 15. Remaining quality work

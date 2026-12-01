@@ -188,6 +188,11 @@ jobs:
       - name: Protocol тесты
         run: cd backend && python -m pytest tests/test_bundle_protocol.py tests/test_bundle_schema.py tests/test_bundle_package_service.py
 
+      - name: Profile signed bundle streaming (128 MiB)
+        env:
+          HTP_BUNDLE_PROFILE_MIB: '128'
+        run: cd backend && python -m pytest -s tests/test_bundle_package_performance.py
+
   security:
     name: Security — проверка уязвимостей
     needs: scope
