@@ -34,7 +34,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          expected_sha="$(sed -nE 's/^- Release source commit: `([0-9a-f]{40})`$/\1/p' docs/release-notes-v1.1.4.md)"
+          expected_sha="$(sed -nE 's/^- Release source commit: `([0-9a-f]{40})`[[:space:]]*$/\1/p' docs/release-notes-v1.1.4.md)"
           test "$expected_sha" = "bdf4306ba0d962974667f1be44e407381fe65378"
           git fetch origin "refs/tags/v1.1.4:refs/tags/v1.1.4"
           tag_sha="$(git rev-parse 'refs/tags/v1.1.4^{commit}')"

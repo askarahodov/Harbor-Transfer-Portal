@@ -26,7 +26,7 @@ class PublishedReleaseNotesSyncContractTests(unittest.TestCase):
     def test_notes_identify_the_immutable_release_source_and_actual_publication(self) -> None:
         notes = NOTES.read_text(encoding="utf-8")
         self.assertEqual(
-            re.findall(r"^- Release source commit: `([0-9a-f]{40})`$", notes, re.MULTILINE),
+            re.findall(r"^- Release source commit: `([0-9a-f]{40})`[ \t]*$", notes, re.MULTILINE),
             ["bdf4306ba0d962974667f1be44e407381fe65378"],
         )
         self.assertIn("Опубликовано: 2026-12-01", notes)
