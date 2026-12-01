@@ -17,7 +17,9 @@ describe('first-login password change', () => {
     auth.initialized = true
     await router.push('/change-password')
     await router.isReady()
+    let finishLogout!: () => void
     const logout = vi.spyOn(auth, 'logout').mockImplementation(async () => {
+      await new Promise<void>((resolve) => { finishLogout = resolve })
       auth.user = null
       return true
     })
@@ -26,7 +28,11 @@ describe('first-login password change', () => {
     await wrapper.get('.signout').trigger('click')
     await flushPromises()
     expect(logout).toHaveBeenCalledOnce()
-    expect(router.currentRoute.value.path).toBe('/login')
+    expect(router.currentRoute.value.path).toBe('/change-password')
+    finishLogout()
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.path).toBe('/login')
+    })
     wrapper.unmount()
   })
 

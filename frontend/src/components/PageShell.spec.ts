@@ -71,7 +71,9 @@ describe('PageShell logout', () => {
   it('awaits server logout before navigating to login', async () => {
     const wrapper = await mountShell('operator', 'SOURCE')
     const auth = useAuthStore(pinia)
+    let finishLogout!: () => void
     const logout = vi.spyOn(auth, 'logout').mockImplementation(async () => {
+      await new Promise<void>((resolve) => { finishLogout = resolve })
       auth.user = null
       return true
     })
@@ -79,7 +81,11 @@ describe('PageShell logout', () => {
     await wrapper.get('.logout-button').trigger('click')
     await flushPromises()
     expect(logout).toHaveBeenCalledOnce()
-    expect(router.currentRoute.value.path).toBe('/login')
+    expect(router.currentRoute.value.path).toBe('/')
+    finishLogout()
+    await vi.waitFor(() => {
+      expect(router.currentRoute.value.path).toBe('/login')
+    })
     wrapper.unmount()
   })
 })
