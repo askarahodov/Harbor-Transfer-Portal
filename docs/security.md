@@ -441,6 +441,8 @@ Health/readiness endpoints предназначены для эксплуата�
 - raw bearer token;
 - other secret configuration.
 
+Readiness (`/api/ready`) проверяет локальную БД и storage/disk reserve, возвращая только стабильные коды ошибок 503 без путей, SQL-текста и секретов. Liveness (`/api/health`) сохраняет прежний контракт; внешние registry не являются обязательной зависимостью readiness.
+
 Contour identity (`SOURCE|TARGET`) не является секретом: она нужна UI и оператору, чтобы не перепутать контур.
 
 ## 20. Audit, structured logging, history и reports
