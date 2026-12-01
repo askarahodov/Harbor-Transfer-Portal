@@ -8,7 +8,6 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import Settings
 from app.db.models import Operation, User
-
 from app.schemas.health import HealthResponse, ReadyResponse
 
 router = APIRouter(tags=["health"])
