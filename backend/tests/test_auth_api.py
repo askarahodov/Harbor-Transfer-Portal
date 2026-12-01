@@ -101,6 +101,28 @@ def test_export_cancel_audit_records_requester_and_system_completion(
     client.close()
 
 
+def test_logout_revokes_existing_user_tokens_and_records_audit(tmp_path: Path) -> None:
+    client = _client_with_users(tmp_path)
+    token = _login(client, "admin", "admin-password-123")
+    other_token = _login(client, "viewer", "viewer-password-123")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert client.post("/api/auth/logout", headers=headers).status_code == 204
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
+    assert client.get(
+        "/api/auth/me", headers={"Authorization": f"Bearer {other_token}"}
+    ).status_code == 200
+    with client.app.state.session_factory() as session:
+        event = session.scalar(select(AuditEvent).where(AuditEvent.event_type == "auth.logout"))
+        assert event is not None
+        assert event.actor_username == "admin"
+    fresh_token = _login(client, "admin", "admin-password-123")
+    assert client.get(
+        "/api/auth/me", headers={"Authorization": f"Bearer {fresh_token}"}
+    ).status_code == 200
+    client.close()
+
+
 def test_invalid_login_is_generic(tmp_path: Path) -> None:
     client = _client_with_users(tmp_path)
     missing = client.post("/api/auth/login", json={"username": "missing", "password": "whatever"})

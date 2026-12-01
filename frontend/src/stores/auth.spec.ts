@@ -116,6 +116,42 @@ describe('auth store', () => {
     expect(auth.isAuthenticated).toBe(true)
   })
 
+  it('revokes the server session before clearing the local bearer', async () => {
+    const auth = useAuthStore()
+    auth.user = currentUser
+    clientMocks.readAccessToken.mockReturnValue('stored-token')
+    clientMocks.post.mockImplementationOnce(async () => {
+      expect(clientMocks.clearAccessToken).not.toHaveBeenCalled()
+      return { status: 204 }
+    })
+
+    expect(await auth.logout()).toBe(true)
+    expect(clientMocks.post).toHaveBeenCalledWith('/auth/logout', undefined, { timeout: 5000 })
+    expect(auth.isAuthenticated).toBe(false)
+    expect(clientMocks.clearAccessToken).toHaveBeenCalled()
+    expect(auth.loggingOut).toBe(false)
+  })
+
+  it('clears local session even when server revocation cannot be confirmed', async () => {
+    const auth = useAuthStore()
+    auth.user = currentUser
+    clientMocks.readAccessToken.mockReturnValue('stored-token')
+    clientMocks.post.mockRejectedValueOnce(new Error('network unavailable'))
+
+    expect(await auth.logout()).toBe(false)
+    expect(auth.isAuthenticated).toBe(false)
+    expect(clientMocks.clearAccessToken).toHaveBeenCalled()
+    expect(auth.loggingOut).toBe(false)
+  })
+
+  it('does not request server logout without a bearer', async () => {
+    const auth = useAuthStore()
+
+    expect(await auth.logout()).toBe(true)
+    expect(clientMocks.post).not.toHaveBeenCalled()
+    expect(clientMocks.clearAccessToken).toHaveBeenCalled()
+  })
+
   it('clears active state when the API client reports an authenticated 401', () => {
     const auth = useAuthStore()
     auth.user = currentUser

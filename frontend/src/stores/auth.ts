@@ -59,6 +59,7 @@ export const useAuthStore = defineStore('auth', () => {
   const user = ref<CurrentUser | null>(null)
   const initialized = ref(false)
   const loading = ref(false)
+  const loggingOut = ref(false)
   const loginErrorCode = ref<string | null>(null)
 
   const isAuthenticated = computed(() => user.value !== null)
@@ -130,15 +131,28 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  function logout(): void {
+  async function logout(): Promise<boolean> {
+    if (loggingOut.value) return false
+    loggingOut.value = true
     loginErrorCode.value = null
-    resetSession()
+    try {
+      if (readAccessToken()) {
+        await apiClient.post('/auth/logout', undefined, { timeout: 5000 })
+      }
+      return true
+    } catch {
+      return false
+    } finally {
+      resetSession()
+      loggingOut.value = false
+    }
   }
 
   return {
     user,
     initialized,
     loading,
+    loggingOut,
     loginErrorCode,
     isAuthenticated,
     canStartTransfers,

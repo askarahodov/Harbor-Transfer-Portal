@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ElMessage } from 'element-plus'
 import { BookOpen, LogOut } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
@@ -50,8 +51,12 @@ async function switchMode(target: PortalContour): Promise<void> {
 }
 
 async function logout(): Promise<void> {
-  auth.logout()
+  if (auth.loggingOut) return
+  const revoked = await auth.logout()
   await router.push('/login')
+  if (!revoked) {
+    ElMessage.warning('Вы вышли локально, но сервер не подтвердил отзыв сессии.')
+  }
 }
 </script>
 
@@ -107,7 +112,7 @@ async function logout(): Promise<void> {
             <BookOpen :size="18" aria-hidden="true" />
             <span>Документация</span>
           </a>
-          <button class="logout-button" type="button" aria-label="Выйти из портала" @click="logout">
+          <button class="logout-button" type="button" aria-label="Выйти из портала" :disabled="auth.loggingOut" @click="logout">
             <LogOut :size="18" aria-hidden="true" />
             <span>Выйти</span>
           </button>
