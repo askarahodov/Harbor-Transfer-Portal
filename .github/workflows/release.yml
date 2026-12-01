@@ -62,7 +62,6 @@ jobs:
       BACKEND_DIGEST: ${{ inputs.backend_digest }}
       FRONTEND_DIGEST: ${{ inputs.frontend_digest }}
       CONFIRMATION: ${{ inputs.confirmation }}
-      RELEASE_DIR: ${{ runner.temp }}/htp-qualified-release
     steps:
       - name: Checkout trusted workflow revision
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
@@ -75,6 +74,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          RELEASE_DIR="$RUNNER_TEMP/htp-qualified-release"
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "$CONFIRMATION" = "publish v$VERSION"
           python tools/prepare_release.py "$GITHUB_REPOSITORY" "$TARGET_SHA" "$VERSION" "$CI_RUN" "$SECURITY_RUN" "$PUBLISH_RUN" "$RELEASE_DIR"
@@ -84,6 +84,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          RELEASE_DIR="$RUNNER_TEMP/htp-qualified-release"
           [[ "$BACKEND_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ "$FRONTEND_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
@@ -109,6 +110,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          RELEASE_DIR="$RUNNER_TEMP/htp-qualified-release"
           tag="v$VERSION"
           archive="$RELEASE_DIR/harbor-transfer-portal-$tag-offline-install.tar.gz"
           # Creating a new ref fails if the tag already exists; never move a tag.
