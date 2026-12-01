@@ -1,0 +1,31 @@
+# Harbor Transfer Portal v1.1.4 — release notes
+
+Patch-релиз стабилизации. Документ описывает кандидат; tag, публикация и production rollout не подтверждены.
+
+## Исправлено
+
+- **Authentication:** browser logout вызывает серверный отзыв токенов пользователя; при недоступном backend очищается локальная сессия и отображается предупреждение (#590).
+- **Readiness:** `GET /api/health` сохраняет liveness/identity, `GET /api/ready` проверяет таблицы пользователей и операций, локальные transfer directories и disk reserve. При недоступности возвращается безопасный HTTP 503; Compose backend healthcheck использует readiness. Внешние registry не входят в probe (#597).
+- **Import:** проверка disk reserve перед каждым chunk, обработка ENOSPC/EDQUOT (507), cleanup после отмены; startup удаляет только однозначные partial staging без DB reference (#598).
+- **Export:** rollback signed handoff не удаляет чужой handoff при коллизии публикации (#604).
+- **Offline qualification:** failed preflight не запускает cleanup существующих Docker-ресурсов (#594).
+
+## Качество и эксплуатация
+
+- Удалён устаревший bootstrap CLI; 10 независимых clean DB bootstrap regression cases. Историческая аномалия #579 не воспроизведена, точная причина неизвестна (#591, #592).
+- Еженедельный и ручной Trivy scan зависимостей и локально собранных backend/frontend images; проверка вновь собранных images не заменяет проверку опубликованных digest (#600).
+- Package-level streaming profile 128 MiB в Protocol CI. Это synthetic baseline, не SLA, не native RSS и не доказательство regional throughput (#606).
+- ROADMAP и deferred work согласованы с GitHub issues (#602).
+
+## Совместимость и ограничения
+
+- Новых миграций БД и изменений нормативного bundle format нет. Перед обновлением требуется backup и подтверждённый rollback по эксплуатационным инструкциям.
+- Readiness checks расширены; при недостаточном disk reserve контейнер может стать unhealthy. Probe не гарантирует запись в БД или на диск.
+- Disk reserve не является атомарным резервированием против внешних writers. Startup cleanup требует эксклюзивного владения data volume одним backend.
+- Существующие ограничения no-overwrite при внешних writers в registry остаются.
+- Не использовать проверочный CI-артефакт с меткой v1.1.3 как релизный v1.1.4.
+
+## Release gate
+
+- [#607](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/607): полный CI на итоговом version-bearing SHA, проверка сканирования, release artifact identity, backup/rollback и решение владельца.
+- [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575): независимые evidence/sign-offs Gate A/B/C. Disposable CI не заменяет чистый реальный Windows-стенд и региональную приёмку.
