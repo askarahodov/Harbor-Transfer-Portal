@@ -13,7 +13,7 @@ Patch-релиз стабилизации. Документ описывает �
 ## Качество и эксплуатация
 
 - Удалён устаревший bootstrap CLI; 10 независимых clean DB bootstrap regression cases. Историческая аномалия #579 не воспроизведена, точная причина неизвестна (#591, #592).
-- Еженедельный и ручной Trivy scan зависимостей и локально собранных backend/frontend images; проверка вновь собранных images не заменяет проверку опубликованных digest (#600).
+- Еженедельный и ручной Trivy scan зависимостей и локально собранных backend/frontend images; изменение канонической версии также автоматически запускает этот scan и полный CI. Проверка вновь собранных images не заменяет проверку опубликованных digest (#600, #607).
 - Package-level streaming profile 128 MiB в Protocol CI. Это synthetic baseline, не SLA, не native RSS и не доказательство regional throughput (#606).
 - ROADMAP и deferred work согласованы с GitHub issues (#602).
 

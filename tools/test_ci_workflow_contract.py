@@ -502,7 +502,10 @@ class PeriodicSecurityWorkflowTests(unittest.TestCase):
     def test_schedule_is_read_only_and_scans_both_images(self) -> None:
         workflow = _load_workflow(_WORKFLOW_PATH.with_name("security-periodic.yml"))
         triggers = workflow.get("on", workflow.get(True))
-        self.assertEqual(set(triggers), {"schedule", "workflow_dispatch"})
+        self.assertEqual(set(triggers), {"schedule", "workflow_dispatch", "pull_request", "push"})
+        for event in ("pull_request", "push"):
+            self.assertEqual(triggers[event]["branches"], ["main"])
+            self.assertEqual(triggers[event]["paths"], ["backend/app/__init__.py"])
         self.assertTrue(triggers["schedule"])
         self.assertEqual(workflow["permissions"], {"contents": "read"})
         jobs = workflow["jobs"]
