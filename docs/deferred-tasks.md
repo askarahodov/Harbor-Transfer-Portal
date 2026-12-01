@@ -4,16 +4,22 @@
 
 ## Что ещё не подтверждено
 
-Формы сбора evidence для внешних gate — [шаблоны приёмки](acceptance-evidence-templates.md); они **не** являются доказательством выполнения.
+Единственный трекер независимой внешней приёмки — [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575). Формы сбора evidence для Gate A/B/C — [шаблоны приёмки](acceptance-evidence-templates.md); заполненный шаблон без фактических артефактов и подписей не является доказательством.
 
-| Тема | Источник | Граница завершения |
+| Gate | Источник | Граница завершения |
 | --- | --- | --- |
-| Исторический инцидент фонового экспорта | [#422](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/422) | Исправления кода уже в `main`, но traceback и deployed SHA инцидента 03.11.2026 отсутствуют |
-| Harbor ↔ Nexus физическая передача | [#434](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/434) | Реальный изолированный SOURCE/TARGET handoff, receipt и operator evidence |
-| Nexus региональная приёмка | [#436](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/436) | Реальные TLS/CA, ACL, версии, согласования; отсутствие конкурентных TARGET writers |
-| Nexus contract/integration | [#414](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/414) и [PR #503](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/503) | Выпущено в v1.1.0; независимые evidence/sign-offs по #434/#436 |
-| First-run bootstrap | [#481](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/481) | Только после безопасной обязательной смены bootstrap-пароля |
-| Упрощение Windows/Linux установки | [#482](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/482) | Зависит от #481; не считать one-command install уже работающим |
+| A | [#507](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/507) | Чистый Windows-хост, offline lifecycle, негативные кейсы, backup/restore/upgrade evidence |
+| B | [#434](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/434) (closed) | Независимый физический SOURCE/TARGET handoff, receipt и operator evidence |
+| C | [#436](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/436) (closed) | Фактические версии/editions, TLS/CA, per-repo ACL, external-writer boundary, согласования |
+
+Owner-attested acceptance подтверждена; это не подтверждает независимый sign-off и production rollout.
+
+## Закрытые инженерные задачи и остаточная неопределённость
+
+- [#481](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/481), [#482](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/482): first-run bootstrap и запуск через `run.sh` / `run.cmd` реализованы. Это не заменяет чистую offline kit приёмку.
+- [#579](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/579): историческая аномалия не воспроизвелась в четырёх ручных чистых циклах; PR #592 добавил 10 app-level clean DB regression cases. Issue закрыт; при повторении требуется новое evidence. Точная историческая причина неизвестна.
+- [#422](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/422): code remediation в main; закрыто с owner waiver недоступного deployed SHA/traceback, без утверждения установленной первопричины.
+- [#414](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/414), [PR #503](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/503): Nexus contract/integration выпущены в v1.1.0, независимые Gate B/C evidence остаются в #575.
 
 ## Снятые с эксплуатации one-shot workflows (Issue #513)
 
