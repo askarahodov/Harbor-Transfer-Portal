@@ -416,7 +416,22 @@ Product release version задаётся backend `app.__version__` и испол
 - `deploy/qualify-clean-offline-install.sh`;
 - `deploy/qualify-isolated-transfer.sh`.
 
-## 14. Remaining quality work
+## 14. Package-level performance baseline
+
+`backend/tests/test_bundle_package_performance.py` проверяет synthetic streaming payload 16 MiB по умолчанию: SOURCE build/sign/self-verify, копирование трёх файлов, независимый TARGET signed handoff, verify/extract и SHA-256 извлечённого blob. TARGET получает только public key. Метрики `BUNDLE_PROFILE_JSON` выводятся в pytest/CI log; они не содержат credentials или payload.
+
+Для расширенного измерения на disposable Linux test runner с достаточным свободным диском:
+
+```bash
+cd backend
+HTP_BUNDLE_PROFILE_MIB=128 python -m pytest -s tests/test_bundle_package_performance.py
+```
+
+При выбранной области protocol отдельный шаг Protocol CI выполняет тот же профиль с 128 MiB.
+
+Размер ограничен 8..256 MiB, требуется свободное место не менее шести размеров payload плюс 64 MiB. Test directory автоматически удаляется. Сравнивайте build/copy/handoff/verify+extract wall-clock и Python-traced allocation peak только на сопоставимых runner/config. `tracemalloc` не измеряет native RSS; цифры включают overhead instrumentation. Это package-level baseline с synthetic OCI layout, а не Skopeo/Helm throughput, hardware SLA, реальные GiB-scale bundles или regional acceptance. Пока нет репрезентативной статистики, числовой latency SLA не установлен.
+
+## 15. Remaining quality work
 
 Реально незавершённые улучшения следует формулировать отдельно от уже существующих release gates. На текущем baseline это, например:
 
