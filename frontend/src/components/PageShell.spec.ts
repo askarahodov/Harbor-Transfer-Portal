@@ -67,6 +67,23 @@ describe('PageShell release identity', () => {
   })
 })
 
+describe('PageShell logout', () => {
+  it('awaits server logout before navigating to login', async () => {
+    const wrapper = await mountShell('operator', 'SOURCE')
+    const auth = useAuthStore(pinia)
+    const logout = vi.spyOn(auth, 'logout').mockImplementation(async () => {
+      auth.user = null
+      return true
+    })
+
+    await wrapper.get('.logout-button').trigger('click')
+    await flushPromises()
+    expect(logout).toHaveBeenCalledOnce()
+    expect(router.currentRoute.value.path).toBe('/login')
+    wrapper.unmount()
+  })
+})
+
 describe('PageShell theme control', () => {
   it('makes system, light and dark modes available in every workspace', async () => {
     const wrapper = await mountShell('viewer', 'TARGET')

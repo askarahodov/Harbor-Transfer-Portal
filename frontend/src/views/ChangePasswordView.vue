@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ElMessage } from 'element-plus'
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -36,8 +37,12 @@ async function submit(): Promise<void> {
 }
 
 async function signOut(): Promise<void> {
-  auth.logout()
+  if (auth.loggingOut) return
+  const revoked = await auth.logout()
   await router.replace('/login')
+  if (!revoked) {
+    ElMessage.warning('Вы вышли локально, но сервер не подтвердил отзыв сессии.')
+  }
 }
 </script>
 
@@ -58,7 +63,7 @@ async function signOut(): Promise<void> {
         <p v-if="errorMessage" class="form-error" role="alert">{{ errorMessage }}</p>
         <button type="submit" :disabled="!canSubmit">Сменить пароль и войти заново</button>
       </form>
-      <button class="signout" type="button" @click="signOut">Выйти</button>
+      <button class="signout" type="button" :disabled="auth.loggingOut || busy" @click="signOut">Выйти</button>
     </section>
   </main>
 </template>

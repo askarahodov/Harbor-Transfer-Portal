@@ -32,7 +32,7 @@ Backend Harbor Transfer Portal уже использует локальных п
 5. `403` не очищает сессию: это отказ в конкретном действии, а не признак истёкшей аутентификации.
 6. Route guards защищают все private routes. `/export` и `/import` допускают `operator|admin`, `/settings` — только `admin`. Viewer остаётся read-only.
 7. Navigation скрывает недоступные действия для UX, но backend RBAC остаётся окончательным security control.
-8. Logout очищает локальный token/state. Серверного logout/revocation endpoint сейчас нет; существующий JWT ограничен сроком жизни, а backend дополнительно отвергает token отключённого пользователя.
+8. Logout вызывает authenticated `POST /api/auth/logout`, увеличивающий `token_version` и отзывающий все ранее выданные токены пользователя. Затем frontend очищает локальный token/state даже при сетевой ошибке; если серверный отзыв не подтверждён, пользователь получает предупреждение. Запрос ограничен пятью секундами. Backend также отвергает token отключённого пользователя.
 
 ## Последствия и риски
 
