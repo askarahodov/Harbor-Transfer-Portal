@@ -27,7 +27,7 @@ SOURCE-инстанс отвечает `import_wrong_contour` и не созда
 `POST /api/imports/upload` принимает raw request body как поток. Backend:
 
 1. проверяет `Content-Length`, если он присутствует;
-2. проверяет доступное место с учётом operation disk reserve;
+2. проверяет доступное место с учётом operation disk reserve до intake и перед каждым записываемым chunk на staging filesystem; запись/flush не уступают event loop между проверкой и записью. Это предотвращает гонку проверок между browser uploads одного процесса, но не гарантирует резерв против сторонних writers. ENOSPC/EDQUOT возвращают `operation_insufficient_disk` (507); отменённые/отклонённые потоки удаляют partial staging;
 3. создаёт server-generated hex storage key;
 4. пишет байты в private `*.part` file без загрузки bundle целиком в RAM;
 5. одновременно считает SHA256 и применяет hard byte limit;

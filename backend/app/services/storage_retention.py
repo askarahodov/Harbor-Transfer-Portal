@@ -130,6 +130,52 @@ def cleanup_transfer_storage(
     return report
 
 
+def cleanup_incomplete_uploads(
+    session_factory: sessionmaker[Session], settings: Settings
+) -> int:
+    """Remove only unreferenced partial uploads before accepting requests.
+
+    Requires exclusive ownership of the portal data volume by this backend.
+    Complete or ambiguous staging content (including failed incoming claims)
+    is retained for operator investigation.
+    """
+    root = settings.import_staging_root.resolve()
+    if not root.is_dir():
+        return 0
+    with session_factory() as session:
+        referenced = set(
+            session.scalars(
+                select(Operation.import_storage_key).where(
+                    Operation.import_storage_key.is_not(None)
+                )
+            )
+        )
+    removed = 0
+    for candidate in root.iterdir():
+        if (
+            not _valid_storage_key(candidate.name)
+            or candidate.name in referenced
+            or candidate.is_symlink()
+            or not candidate.is_dir()
+        ):
+            continue
+        entries = list(candidate.iterdir())
+        if len(entries) != 1:
+            continue
+        partial = entries[0]
+        if (
+            not partial.name.endswith(".htp.tar.gz.part")
+            or partial.is_symlink()
+            or not partial.is_file()
+        ):
+            continue
+        _, deleted = _remove_direct_child_tree(root, candidate)
+        removed += int(deleted)
+    if removed:
+        logger.info("startup removed %d incomplete import uploads", removed)
+    return removed
+
+
 async def run_periodic_storage_cleanup(
     session_factory: sessionmaker[Session],
     settings: Settings,
