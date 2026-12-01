@@ -1,4 +1,5 @@
 import hashlib
+import os
 from pathlib import Path
 
 import pytest
@@ -7,10 +8,11 @@ from app.config import Settings
 from app.db.base import Base
 from app.db.models import Operation
 from app.db.session import create_db_engine, create_session_factory
-from app.domain.bundle import OperationStatus, OperationType
-from app.services.bundle_package_service import BundlePackageError
+from app.domain.bundle import BundleSource, OperationStatus, OperationType
+from app.services.bundle_package_service import BundlePackageError, HelmChartPackageInput
 from app.services.export_publication_guard import PublicationSafeExportOrchestrator
 from app.services.export_recovery import reconcile_incomplete_export_publications
+from app.services.key_management import KeyManagementService
 from app.services.operation_manager import OperationManager
 
 DELIVERY_ID = "DELIVERY-20260911-OWNERSHIP01"
@@ -221,3 +223,59 @@ def test_recovery_removes_persisted_owned_publication(tmp_path: Path) -> None:
         assert operation.bundle_filename is None
         assert operation.bundle_sha256 is None
         assert operation.bundle_size_bytes is None
+
+
+
+@pytest.mark.parametrize("failure", ["collision", "io"])
+def test_handoff_failure_rolls_back_only_owned_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    orchestrator, session_factory, settings = _orchestrator(tmp_path)
+    operation_id = _operation(session_factory)
+    settings.bundle_signing_private_key_file = tmp_path / "keys" / "signing.pem"
+    settings.bundle_trusted_public_keys_dir = tmp_path / "keys" / "trusted"
+    KeyManagementService(settings).generate_signing_private_key()
+    source = tmp_path / "sample-1.0.0.tgz"
+    source.write_bytes(b"synthetic chart")
+    foreign = b"pre-existing handoff must survive rollback"
+    handoff = settings.bundle_outgoing_root / f"{DELIVERY_ID}.htp-handoff.json"
+    real_link = os.link
+
+    def link(source_path, destination, *args, **kwargs):
+        if Path(destination) == handoff:
+            # Inject a competing handoff after our own archive and sidecar exist.
+            handoff.write_bytes(foreign)
+            if failure == "io":
+                raise OSError("synthetic handoff write failure")
+        return real_link(source_path, destination, *args, **kwargs)
+
+    monkeypatch.setattr(os, "link", link)
+    service = orchestrator._package_service()
+    with pytest.raises(BundlePackageError) as exc_info:
+        service.build_bundle(
+            source=BundleSource(contour="SOURCE", harbor="harbor.local"),
+            created_by="operator",
+            artifacts=[
+                HelmChartPackageInput(
+                    repository="team/charts",
+                    name="sample",
+                    version="1.0.0",
+                    source_digest="sha256:" + "a" * 64,
+                    source_path=source,
+                    payload_path="charts/sample-1.0.0.tgz",
+                )
+            ],
+            delivery_id=DELIVERY_ID,
+        )
+    expected = "bundle_delivery_exists" if failure == "collision" else "bundle_io_error"
+    assert exc_info.value.code == expected
+
+    # The outer orchestrator's normal error cleanup must also be harmless.
+    orchestrator._cleanup_published_delivery(DELIVERY_ID)
+    assert handoff.read_bytes() == foreign
+    assert list(settings.bundle_outgoing_root.iterdir()) == [handoff]
+    with session_factory() as session:
+        operation = session.get(Operation, operation_id)
+        assert operation is not None
+        assert operation.bundle_filename is None
+        assert operation.handoff_filename is None
