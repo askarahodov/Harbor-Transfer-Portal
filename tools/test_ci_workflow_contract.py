@@ -502,7 +502,10 @@ class PeriodicSecurityWorkflowTests(unittest.TestCase):
     def test_schedule_is_read_only_and_scans_both_images(self) -> None:
         workflow = _load_workflow(_WORKFLOW_PATH.with_name("security-periodic.yml"))
         triggers = workflow.get("on", workflow.get(True))
-        self.assertEqual(set(triggers), {"schedule", "workflow_dispatch"})
+        self.assertEqual(set(triggers), {"schedule", "workflow_dispatch", "pull_request", "push"})
+        for event in ("pull_request", "push"):
+            self.assertEqual(triggers[event]["branches"], ["main"])
+            self.assertEqual(triggers[event]["paths"], ["backend/app/__init__.py"])
         self.assertTrue(triggers["schedule"])
         self.assertEqual(workflow["permissions"], {"contents": "read"})
         jobs = workflow["jobs"]
@@ -519,6 +522,40 @@ class PeriodicSecurityWorkflowTests(unittest.TestCase):
             self.assertNotIn("continue-on-error", jobs[key])
             self.assertTrue(all(not step.get("continue-on-error") for step in steps))
         self.assertIn("--input /scan/image.tar", images["steps"][-1]["run"])
+
+
+class RuntimeToolVersionContractTests(unittest.TestCase):
+    def test_runtime_image_installs_only_locked_wheels_and_checks_dependencies(self) -> None:
+        dockerfile = (_REPOSITORY_ROOT / "backend/Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("--only-binary=:all: --no-deps -r requirements-runtime.lock", dockerfile)
+        self.assertIn("python -m pip check", dockerfile)
+
+    def test_source_compose_uses_dockerfile_pins_and_smokes_match(self) -> None:
+        root = _WORKFLOW_PATH.parents[2]
+        dockerfile = (root / "backend/Dockerfile").read_text(encoding="utf-8")
+        args = dict(
+            line.removeprefix("ARG ").split("=", 1)
+            for line in dockerfile.splitlines()
+            if line.startswith("ARG ") and "=" in line
+        )
+        self.assertIn("SKOPEO_ALPINE_VERSION", args)
+        self.assertIn("HELM_VERSION", args)
+        skopeo_version = args["SKOPEO_ALPINE_VERSION"].split("-r", 1)[0]
+        helm_version = args["HELM_VERSION"]
+        for path in ("compose.yaml", "deploy/compose-registry-integration.yml",
+                     "deploy/compose-isolated-transfer-acceptance.yml"):
+            compose = _load_workflow(root / path)
+            for service in compose["services"].values():
+                build = service.get("build")
+                if isinstance(build, dict):
+                    build_args = build.get("args", {})
+                    self.assertNotIn("SKOPEO_DEBIAN_VERSION", build_args, path)
+                    self.assertNotIn("SKOPEO_ALPINE_VERSION", build_args, path)
+                    self.assertNotIn("HELM_VERSION", build_args, path)
+        for path in ("deploy/smoke-compose.sh", "deploy/qualify-clean-offline-install.sh"):
+            script = (root / path).read_text(encoding="utf-8")
+            self.assertIn(f"skopeo --version | grep -F '{skopeo_version}'", script, path)
+            self.assertIn(f"helm version --short | grep -F '{helm_version}'", script, path)
 
 
 if __name__ == "__main__":

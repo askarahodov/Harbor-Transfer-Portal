@@ -189,7 +189,7 @@ Harbor TARGET
 | Runtime SOURCE/TARGET и ключи | [Runtime mode](docs/runtime-mode.md), [Key management](docs/key-management.md) |
 | Архитектура и разработка | [Windows/Linux development](docs/development.md), [карта документации](docs/README.md), [Architecture](docs/architecture.md), [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Тестирование и CI | [Testing](docs/testing.md) |
-| Релиз | [Release notes v1.1.3](docs/release-notes-v1.1.3.md), [Release notes v1.1.2](docs/release-notes-v1.1.2.md), [Release notes v1.1.1](docs/release-notes-v1.1.1.md), [Release notes v1.1.0](docs/release-notes-v1.1.0.md), [Release notes v1.0.0](docs/release-notes-v1.0.0.md), [шаблоны приёмки](docs/acceptance-evidence-templates.md), [CHANGELOG.md](CHANGELOG.md) |
+| Релиз | [Release notes v1.1.4 (кандидат)](docs/release-notes-v1.1.4.md), [Release notes v1.1.3](docs/release-notes-v1.1.3.md), [Release notes v1.1.2](docs/release-notes-v1.1.2.md), [Release notes v1.1.1](docs/release-notes-v1.1.1.md), [Release notes v1.1.0](docs/release-notes-v1.1.0.md), [Release notes v1.0.0](docs/release-notes-v1.0.0.md), [шаблоны приёмки](docs/acceptance-evidence-templates.md), [CHANGELOG.md](CHANGELOG.md) |
 
 Исторический `docs/harbor-transfer-portal.md` не определяет текущее runtime, protocol или security behavior.
 
