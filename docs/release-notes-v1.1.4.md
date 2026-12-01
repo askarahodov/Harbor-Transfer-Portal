@@ -19,13 +19,12 @@ Patch-релиз стабилизации. Документ описывает �
 
 - Runtime images обновляют установленные OS packages при сборке; это не подтверждает устранение всех CVE. Повторный scan и оставшиеся upstream findings отслеживаются в [#610](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/610).
 
-- Кандидат backend переходит с Debian 12 (bookworm) на Debian 13 (trixie), Python 3.12.16, Skopeo 1.18.0 и Helm 3.22.1 с проверкой SHA-256 по официальному релизу. Debian security tracker подтверждает исправления ряда оставшихся CVE в trixie (SQLite CVE-2025-7458, zlib CVE-2023-45853, DSA-6650-1, DSA-6442-1). Это попытка устранения #610, не подтверждение чистого scan: полная проверка регрессий, совместимости registry и образов обязательна. Helm 3 вышел из периода поддержки безопасности; переход на Helm 4 требует отдельной проверки совместимости и решения владельца.
+## Runtime и установочный комплект
 
-## Экспериментальная квалификация Alpine / Helm 4
-
-Только для validation-only ветки #610: Python 3.12.16 / Alpine 3.24 (musl), Skopeo 1.20.1-r2, Helm 4.3.2 с официальными SHA-256. Сохраняются UID/GID 10001, data volume, locked Python dependencies и оба шрифта DejaVu; runtime wheels устанавливаются без source-build fallback. Нормативный bundle format не меняется. Требуются полный CI, реальный OCI round trip/TLS, clean offline lifecycle, Nexus E2E и строгий image scan. Эта ветка не предназначена для merge или публикации без отдельной оценки результатов. Debian-кандидат описан выше как предыдущая попытка, а не текущая база этого эксперимента.
-
-Offline installation kit `release-manifest.json` записывает `components.skopeo_alpine_package` для Alpine вместо Debian-specific поля; для Debian сохранено `components.skopeo_debian_package`. Это метаданные установочного комплекта, не формат подписанного transfer bundle. Packaging smoke проверяет точный pin, отсутствие поля другой ОС и прежние checksum/reproducibility/identity invariants. Внешние потребители manifest, если есть, требуют проверки совместимости.
+- Backend-кандидат использует Python 3.12.16 / Alpine 3.24 (musl), Skopeo 1.20.1-r2 и Helm 4.3.2 с официальными SHA-256 для amd64/arm64. UID/GID 10001, структура data volume и шрифты DejaVu сохранены. Переход на Alpine выбран после сохранявшихся HIGH/CRITICAL находок в Debian.
+- Проверочный PR [#611](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/611) на head ecee86d7f5fb0e421a590137d42114276695dcfb прошёл полный CI [46626801248](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/46626801248) и отдельный Security Scan [46626801244](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/46626801244). Реальный OCI round trip, чистая SOURCE/TARGET offline install, isolated physical handoff и Nexus Docker v2 E2E прошли на linux/amd64 CI. Это не внешняя региональная приёмка и не arm64 runtime qualification.
+- Runtime lock дополнен уже зафиксированным в uv.lock/dev lock opentelemetry-api 1.45.2: логи #611 показали незафиксированную транзитивную установку FastAPI. Установка runtime wheels выполняется с --no-deps и завершается pip check; неполный lock теперь блокирует сборку. Это дополнительное изменение требует свежих CI/scan.
+- Offline installation kit release-manifest.json записывает components.skopeo_alpine_package для Alpine; для Debian сохранено components.skopeo_debian_package. Packaging smoke проверяет точный pin, отсутствие поля другой ОС и checksum/reproducibility/identity invariants. Проверенные Linux/Windows lifecycle scripts не используют этот ключ; неизвестные внешние потребители метаданных требуют отдельной проверки. Формат подписанного transfer bundle не меняется.
 
 ## Совместимость и ограничения
 

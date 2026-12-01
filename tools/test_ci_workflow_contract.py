@@ -525,6 +525,11 @@ class PeriodicSecurityWorkflowTests(unittest.TestCase):
 
 
 class RuntimeToolVersionContractTests(unittest.TestCase):
+    def test_runtime_image_installs_only_locked_wheels_and_checks_dependencies(self) -> None:
+        dockerfile = (_REPOSITORY_ROOT / "backend/Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("--only-binary=:all: --no-deps -r requirements-runtime.lock", dockerfile)
+        self.assertIn("python -m pip check", dockerfile)
+
     def test_source_compose_uses_dockerfile_pins_and_smokes_match(self) -> None:
         root = _WORKFLOW_PATH.parents[2]
         dockerfile = (root / "backend/Dockerfile").read_text(encoding="utf-8")

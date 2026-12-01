@@ -53,8 +53,9 @@ COPY backend/app ./app
 COPY backend/alembic.ini ./alembic.ini
 COPY backend/alembic ./alembic
 COPY backend/docker-entrypoint.sh /usr/local/bin/harbor-transfer-portal-entrypoint
-RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements-runtime.lock \
+RUN python -m pip install --no-cache-dir --only-binary=:all: --no-deps -r requirements-runtime.lock \
     && python -m pip install --no-cache-dir --no-deps --no-build-isolation . \
+    && python -m pip check \
     && sed -i 's/\r$//' /usr/local/bin/harbor-transfer-portal-entrypoint \
     && chmod 0755 /usr/local/bin/harbor-transfer-portal-entrypoint
 
