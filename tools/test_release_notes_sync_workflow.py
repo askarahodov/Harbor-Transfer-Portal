@@ -18,6 +18,7 @@ class PublishedReleaseNotesSyncContractTests(unittest.TestCase):
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("github.ref == 'refs/heads/main'", workflow)
         self.assertIn("github.actor == github.repository_owner", workflow)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", workflow)
         self.assertIn("permissions:\n      contents: write", workflow)
         self.assertIn("git rev-parse 'refs/tags/v1.1.4^{commit}'", workflow)
         self.assertIn("gh release edit v1.1.4 --repo \"$GITHUB_REPOSITORY\" --notes-file docs/release-notes-v1.1.4.md", workflow)
