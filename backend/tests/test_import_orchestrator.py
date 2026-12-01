@@ -814,6 +814,78 @@ def test_upload_rechecks_disk_reserve_between_chunks(
     assert not any(settings.import_staging_root.iterdir())
 
 
+def test_parallel_uploads_do_not_consume_same_observed_disk_space(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _private_key, trusted_dir = _write_keys(tmp_path)
+    settings, _manager, _skopeo, _helm, orchestrator = _target_environment(
+        tmp_path, trusted_dir
+    )
+    settings.operation_disk_reserve_bytes = 5
+
+    def disk_usage(_path):
+        used = sum(p.stat().st_size for p in settings.import_staging_root.glob("*/*.part"))
+        return SimpleNamespace(free=12 - used)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+
+    async def scenario() -> None:
+        first_waiting = asyncio.Event()
+        second_waiting = asyncio.Event()
+        allow_first = asyncio.Event()
+        allow_second = asyncio.Event()
+        first_written = asyncio.Event()
+
+        async def first_chunks():
+            first_waiting.set()
+            await allow_first.wait()
+            yield b"1234"
+            first_written.set()
+            await asyncio.Event().wait()
+
+        async def second_chunks():
+            second_waiting.set()
+            await allow_second.wait()
+            yield b"5678"
+
+        first = asyncio.create_task(
+            orchestrator.accept_upload(
+                first_chunks(),
+                content_length=4,
+                actor_user_id=None,  # type: ignore[arg-type]
+                actor_username="first",
+            )
+        )
+        second = asyncio.create_task(
+            orchestrator.accept_upload(
+                second_chunks(),
+                content_length=4,
+                actor_user_id=None,  # type: ignore[arg-type]
+                actor_username="second",
+            )
+        )
+        try:
+            # Both admission checks pass before either stream writes data.
+            await asyncio.wait_for(first_waiting.wait(), timeout=5)
+            await asyncio.wait_for(second_waiting.wait(), timeout=5)
+            allow_first.set()
+            await asyncio.wait_for(first_written.wait(), timeout=5)
+            allow_second.set()
+            with pytest.raises(ImportOrchestrationError) as exc_info:
+                await asyncio.wait_for(second, timeout=5)
+            assert exc_info.value.code == "operation_insufficient_disk"
+            assert disk_usage(settings.import_staging_root).free == 8
+            assert len(list(settings.import_staging_root.glob("*/*.part"))) == 1
+        finally:
+            for task in (first, second):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(first, second, return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert not any(settings.import_staging_root.iterdir())
+
+
 def test_cancelled_upload_removes_partial_staging(tmp_path: Path) -> None:
     _private_key, trusted_dir = _write_keys(tmp_path)
     settings, _manager, _skopeo, _helm, orchestrator = _target_environment(
