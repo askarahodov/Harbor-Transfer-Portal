@@ -19,6 +19,7 @@ from app.services.export_recovery import reconcile_incomplete_export_publication
 from app.services.operation_audit import install_operation_audit_hooks
 from app.services.runtime_mode import RuntimeModeError, RuntimeModeService
 from app.services.storage_retention import (
+    cleanup_incomplete_uploads,
     cleanup_transfer_storage,
     run_periodic_storage_cleanup,
 )
@@ -51,6 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             TransferPolicyService(session, resolved_settings).apply_persisted_at_startup()
             bootstrap_first_run_admin(session)
         reconcile_incomplete_export_publications(session_factory, resolved_settings)
+        await asyncio.to_thread(cleanup_incomplete_uploads, session_factory, resolved_settings)
         await operation_manager.startup()
         await asyncio.to_thread(
             cleanup_transfer_storage,

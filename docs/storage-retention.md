@@ -60,6 +60,10 @@ Bootstrap default — `IMPORT_BUNDLE_RETENTION_SECONDS=604800`, то есть 7 
 Extraction workspace не нужен для retry: bundle проверяется и распаковывается заново. Поэтому
 terminal/orphan `import-<id>` workspace может быть удалён сразу.
 
+### Прерванный browser upload
+
+При отмене или ошибке upload удаляется его временный staging. После аварийного завершения процесса отдельная startup-проверка до запуска operation manager удаляет только server-generated 48-symbol hex каталоги без ссылок в БД, содержащие ровно один regular `.htp.tar.gz.part` файл без symlink. Готовые архивы, неоднозначное содержимое и claimed incoming delivery сохраняются. Эта проверка не выполняется периодически, чтобы не удалить ещё не зарегистрированную активную загрузку; один backend должен эксклюзивно владеть data volume.
+
 ## Когда выполняется cleanup
 
 Cleanup запускается:
