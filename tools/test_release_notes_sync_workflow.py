@@ -29,7 +29,7 @@ class PublishedReleaseNotesSyncContractTests(unittest.TestCase):
             re.findall(r"^- Release source commit: `([0-9a-f]{40})`[ \t]*$", notes, re.MULTILINE),
             ["bdf4306ba0d962974667f1be44e407381fe65378"],
         )
-        self.assertIn("Опубликовано: 2026-12-01", notes)
+        self.assertIn("Опубликовано:** 2026-12-01", notes)
         self.assertIn("9010abd53cffa31dd42657f6ea804892a660d250a4f6020a374ab4042b025a70", notes)
         self.assertIn("production deployment не выполнялся", notes)
         self.assertNotIn("tag, публикация и production rollout не подтверждены", notes)
