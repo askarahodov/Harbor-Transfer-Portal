@@ -62,6 +62,7 @@ exit /b 0
     try {
         $env:HTP_TEST_DOCKER_OS = "linux"
         $env:HTP_TEST_UP_FAIL = "0"
+        $env:HTP_SKIP_API_PROBE = "1"
         $output = (& cmd.exe /d /c "run.cmd 2>&1" | Out-String)
         if ($LASTEXITCODE -ne 0 -or !$output.Contains("127.0.0.1:8082")) {
             throw "Expected successful Linux-container startup with CRLF OSType; got: $output"

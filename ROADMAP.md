@@ -8,7 +8,7 @@ Harbor SOURCE → подписанный Offline Bundle v1 с `.sha256` и signe
 
 Первый запуск исходного checkout уже реализован: `./run.sh` (Linux) или `run.cmd` (Windows CMD) создают `.env` при отсутствии и запускают Compose без Python на хосте. Backend сохраняет автоматически сгенерированный `JWT_SECRET` в persistent volume. На **пустой базе** создаётся временный `admin/admin` с обязательной сменой пароля (не менее 12 символов); до смены защищённые API блокируются, после смены старые токены отзываются. Это **не** установка готового offline release kit и **не** настройка действующего Harbor profile. [#481](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/481) и [#482](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/482) завершены; [CI `main` на `a3e3f03e`](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/42817246772) — SUCCESS.
 
-**Nexus Docker v2 + classic Helm HTTP** выпущены в v1.1.x (v1.1.2) ([PR #503](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/503)). Региональная приёмка подтверждена владельцем (owner-attested, Windows); evidence/sign-offs собираются по шаблонам приёмки.
+**Nexus Docker v2 + classic Helm HTTP** выпущены в v1.1.x (v1.1.3) ([PR #503](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/503)). Региональная приёмка подтверждена владельцем (owner-attested, Windows); evidence/sign-offs собираются по шаблонам приёмки.
 
 ## Активные зависимости
 
