@@ -558,5 +558,25 @@ class RuntimeToolVersionContractTests(unittest.TestCase):
             self.assertIn(f"helm version --short | grep -F '{helm_version}'", script, path)
 
 
+class GitHubReleaseWorkflowTests(unittest.TestCase):
+    def test_release_is_owner_dispatch_only_and_verification_precedes_write(self):
+        workflow = _load_workflow(_WORKFLOW_PATH.with_name("release.yml"))
+        triggers = workflow.get("on", workflow.get(True))
+        self.assertEqual(set(triggers), {"workflow_dispatch"})
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        job = workflow["jobs"]["release"]
+        self.assertIn("github.ref == 'refs/heads/main'", job["if"])
+        self.assertIn("github.actor == github.repository_owner", job["if"])
+        self.assertIn("github.triggering_actor == github.repository_owner", job["if"])
+        self.assertEqual(job["permissions"], {"contents": "write", "actions": "read", "packages": "read"})
+        commands = [s.get("run", "") for s in job["steps"]]
+        self.assertIn("tools/prepare_release.py", commands[1])
+        self.assertIn("--severity CRITICAL,HIGH", commands[2])
+        self.assertIn("--exit-code 1", commands[2])
+        self.assertIn("--verify-tag --draft", commands[3])
+        self.assertIn("--draft=false", commands[3])
+        self.assertTrue(all(not s.get("continue-on-error") for s in job["steps"]))
+
+
 if __name__ == "__main__":
     unittest.main()
