@@ -498,5 +498,28 @@ class CiWorkflowContractTest(unittest.TestCase):
         )
 
 
+class PeriodicSecurityWorkflowTests(unittest.TestCase):
+    def test_schedule_is_read_only_and_scans_both_images(self) -> None:
+        workflow = _load_workflow(_WORKFLOW_PATH.with_name("security-periodic.yml"))
+        triggers = workflow.get("on", workflow.get(True))
+        self.assertEqual(set(triggers), {"schedule", "workflow_dispatch"})
+        self.assertTrue(triggers["schedule"])
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        jobs = workflow["jobs"]
+        images = jobs["images"]
+        self.assertEqual(set(images["strategy"]["matrix"]["component"]), {"backend", "frontend"})
+        self.assertIs(images["strategy"]["fail-fast"], False)
+        for key in ("filesystem", "images"):
+            steps = jobs[key]["steps"]
+            commands = "\n".join(step.get("run", "") for step in steps)
+            self.assertIn("--scanners vuln", commands)
+            self.assertIn("--exit-code 1", commands)
+            self.assertIn("--severity CRITICAL,HIGH", commands)
+            self.assertNotIn("docker push", commands)
+            self.assertNotIn("continue-on-error", jobs[key])
+            self.assertTrue(all(not step.get("continue-on-error") for step in steps))
+        self.assertIn("--input /scan/image.tar", images["steps"][-1]["run"])
+
+
 if __name__ == "__main__":
     unittest.main()

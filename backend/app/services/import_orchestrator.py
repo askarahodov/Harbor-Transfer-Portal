@@ -169,7 +169,15 @@ class ImportOrchestrator:
         self._require_disk(content_length or 0)
 
         storage_key = secrets.token_hex(24)
-        storage_dir = self._prepare_storage_dir(storage_key)
+        try:
+            storage_dir = self._prepare_storage_dir(storage_key)
+        except OSError as exc:
+            if exc.errno in {errno.ENOSPC, errno.EDQUOT}:
+                raise ImportOrchestrationError(
+                    "operation_insufficient_disk",
+                    "Недостаточно свободного места для import intake",
+                ) from exc
+            raise
         browser_handoff = sidecar_payload is not None or handoff_payload is not None
         if browser_handoff and (sidecar_payload is None or handoff_payload is None):
             shutil.rmtree(storage_dir, ignore_errors=True)
@@ -200,7 +208,12 @@ class ImportOrchestrator:
                             "import_upload_too_large",
                             "Размер upload превышает допустимый лимит",
                         )
+                    # No await between checking free space and writing/flushing
+                    # the chunk: concurrent uploads on this event loop cannot
+                    # consume the same observed free space during this section.
+                    self._require_disk(len(chunk))
                     handle.write(chunk)
+                    handle.flush()
                     digest.update(chunk)
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -239,7 +252,15 @@ class ImportOrchestrator:
                 size_bytes=total,
                 harbor_profile_id=harbor_profile_id,
             )
-        except Exception:
+        except OSError as exc:
+            shutil.rmtree(storage_dir, ignore_errors=True)
+            if exc.errno in {errno.ENOSPC, errno.EDQUOT}:
+                raise ImportOrchestrationError(
+                    "operation_insufficient_disk",
+                    "Недостаточно свободного места для import intake",
+                ) from exc
+            raise
+        except (Exception, asyncio.CancelledError):
             shutil.rmtree(storage_dir, ignore_errors=True)
             raise
 
@@ -1049,8 +1070,17 @@ class ImportOrchestrator:
             )
 
     def _require_disk(self, expected_bytes: int) -> None:
-        self.staging_root.parent.mkdir(parents=True, exist_ok=True)
-        free = shutil.disk_usage(self.staging_root.parent).free
+        try:
+            self.staging_root.parent.mkdir(parents=True, exist_ok=True)
+            probe = self.staging_root if self.staging_root.exists() else self.staging_root.parent
+            free = shutil.disk_usage(probe).free
+        except OSError as exc:
+            if exc.errno in {errno.ENOSPC, errno.EDQUOT}:
+                raise ImportOrchestrationError(
+                    "operation_insufficient_disk",
+                    "Недостаточно свободного места для import intake",
+                ) from exc
+            raise
         required = self.settings.operation_disk_reserve_bytes + max(expected_bytes, 0)
         if free < required:
             raise ImportOrchestrationError(
