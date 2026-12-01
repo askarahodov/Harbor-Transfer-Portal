@@ -108,6 +108,16 @@ if /I "%PORTAL_VERSION%"=="dev" if defined PORTAL_TAG_VERSION (
   echo Using release version %PORTAL_VERSION% from Git tag.
 )
 echo Product version: %PORTAL_VERSION% ^(revision %PORTAL_VCS_REF%^)
+set "PORTAL_HTTP_PORT_ENV="
+for /f "usebackq tokens=1,* delims==" %%A in (".env") do if /I "%%A"=="PORTAL_HTTP_PORT" set "PORTAL_HTTP_PORT_ENV=%%B"
+set "PORTAL_HTTP_BIND_ENV="
+for /f "usebackq tokens=1,* delims==" %%A in (".env") do if /I "%%A"=="PORTAL_HTTP_BIND" set "PORTAL_HTTP_BIND_ENV=%%B"
+if not defined PORTAL_HTTP_PORT set "PORTAL_HTTP_PORT=%PORTAL_HTTP_PORT_ENV%"
+if not defined PORTAL_HTTP_PORT set "PORTAL_HTTP_PORT=8080"
+if not defined PORTAL_HTTP_BIND set "PORTAL_HTTP_BIND=%PORTAL_HTTP_BIND_ENV%"
+if not defined PORTAL_HTTP_BIND set "PORTAL_HTTP_BIND=127.0.0.1"
+if "%PORTAL_HTTP_BIND%"=="0.0.0.0" set "PORTAL_HTTP_BIND=127.0.0.1"
+
 
 call docker compose config -q
 if errorlevel 1 (
@@ -160,6 +170,8 @@ if errorlevel 1 (
   echo Run: run.cmd status, run.cmd logs. For missing images: run.cmd build.
   exit /b 1
 )
+call :wait_api
+if errorlevel 1 exit /b 1
 call docker compose ps
 echo Portal published address (host:port):
 call docker compose port frontend 8080
@@ -167,6 +179,34 @@ if errorlevel 1 exit /b 1
 echo On a NEW database, login admin/admin and change password immediately.
 echo Verify UI revision matches %PORTAL_VCS_REF% ^(start does not rebuild old images^).
 exit /b 0
+
+:wait_api
+if defined HTP_SKIP_API_PROBE (
+  echo Skipping published API probe ^(HTP_SKIP_API_PROBE set^).
+  exit /b 0
+)
+where curl.exe >NUL 2>NUL
+if errorlevel 1 (
+  echo WARNING: curl.exe not found; skipping published API readiness probe.
+  exit /b 0
+)
+set "PORTAL_API_URL=http://%PORTAL_HTTP_BIND%:%PORTAL_HTTP_PORT%/api/health"
+echo Waiting for published API %PORTAL_API_URL% ...
+set "PORTAL_WAIT=0"
+:wait_api_loop
+curl.exe --noproxy "*" --silent --fail --max-time 2 -o NUL "%PORTAL_API_URL%" >NUL 2>NUL
+if not errorlevel 1 (
+  echo Published API ready: %PORTAL_API_URL%
+  exit /b 0
+)
+set /a PORTAL_WAIT+=1
+if %PORTAL_WAIT% GEQ 60 (
+  echo ERROR: Published API did not become ready at %PORTAL_API_URL% within 60s.
+  echo Run: run.cmd status, run.cmd logs.
+  exit /b 1
+)
+timeout /t 1 /nobreak >NUL
+goto wait_api_loop
 
 :status
 call docker compose ps

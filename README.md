@@ -8,7 +8,7 @@
 
 Портал используется, когда SOURCE и TARGET не имеют прямого сетевого соединения: пакет формируется на SOURCE, переносится разрешённым физическим способом и проверяется перед импортом на TARGET.
 
-> **Статус:** **v1.1.2** включает Harbor и Nexus (Docker v2 + classic Helm HTTP) SOURCE/TARGET. Региональная приёмка подтверждена владельцем (owner-attested, Windows); независимые evidence и подписи собираются по [#434](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/434)/[#436](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/436). Production rollout требует локального change/release approval и проверки инфраструктуры конкретного контура.
+> **Статус:** **v1.1.3** включает Harbor и Nexus (Docker v2 + classic Helm HTTP) SOURCE/TARGET. Региональная приёмка подтверждена владельцем (owner-attested, Windows); независимые evidence и подписи собираются по [#434](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/434)/[#436](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/436). Production rollout требует локального change/release approval и проверки инфраструктуры конкретного контура.
 
 ## Интерфейс
 
@@ -69,14 +69,14 @@ cd Harbor-Transfer-Portal
 Для проверяемого релиза клонируйте точный тег, а не `main`:
 
 ```bash
-git clone --branch v1.1.2 --depth 1 https://github.com/askarahodov/Harbor-Transfer-Portal.git
+git clone --branch v1.1.3 --depth 1 https://github.com/askarahodov/Harbor-Transfer-Portal.git
 cd Harbor-Transfer-Portal
 ./run.sh          # Linux
 run.cmd           # Windows CMD
 ```
 
 Если `PORTAL_VERSION` в `.env` остаётся шаблонным `dev`, launcher автоматически
-берёт версию из точного Git-тега (`v1.1.2` → `1.1.2`) и пишет об этом. Поэтому
+берёт версию из точного Git-тега (`v1.1.3` → `1.1.3`) и пишет об этом. Поэтому
 образы и `/api/health` получают релизную идентичность без ручной правки `.env`.
 Не используйте `docker compose build --pull never` — у `build` нет такого флага;
 штатная сборка выполняется через `./run.sh` / `run.cmd`.
@@ -118,7 +118,7 @@ run.cmd           # Windows CMD
 | Статус / логи | `run.cmd status` / `run.cmd logs` | `./run.sh status` / `./run.sh logs` |
 | Остановить, сохранив данные | `run.cmd stop` | `./run.sh stop` |
 
-С v1.1.0 Nexus входит в `main`, с v1.1.2 — patch-фиксы launcher/экспорта вместе с Harbor. Для отдельного тестового Nexus-стенда можно взять конкретный SHA и отдельную Compose-конфигурацию; см. [инструкцию](docs/install-windows-linux.md).
+С v1.1.0 Nexus входит в `main`, с v1.1.3 — patch-фиксы launcher/экспорта вместе с Harbor. Для отдельного тестового Nexus-стенда можно взять конкретный SHA и отдельную Compose-конфигурацию; см. [инструкцию](docs/install-windows-linux.md).
 
 Скрипты **не вызывают** `docker compose down -v`: эта команда удаляет persistent volume и **не применяется** в штатной эксплуатации. Для двух отдельных установок нужны разные `.env`, `COMPOSE_PROJECT_NAME`, `PORTAL_VERSION` и `PORTAL_HTTP_PORT`.
 
@@ -189,7 +189,7 @@ Harbor TARGET
 | Runtime SOURCE/TARGET и ключи | [Runtime mode](docs/runtime-mode.md), [Key management](docs/key-management.md) |
 | Архитектура и разработка | [Windows/Linux development](docs/development.md), [карта документации](docs/README.md), [Architecture](docs/architecture.md), [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Тестирование и CI | [Testing](docs/testing.md) |
-| Релиз | [Release notes v1.1.2](docs/release-notes-v1.1.2.md), [Release notes v1.1.1](docs/release-notes-v1.1.1.md), [Release notes v1.1.0](docs/release-notes-v1.1.0.md), [Release notes v1.0.0](docs/release-notes-v1.0.0.md), [шаблоны приёмки](docs/acceptance-evidence-templates.md), [CHANGELOG.md](CHANGELOG.md) |
+| Релиз | [Release notes v1.1.3](docs/release-notes-v1.1.3.md), [Release notes v1.1.2](docs/release-notes-v1.1.2.md), [Release notes v1.1.1](docs/release-notes-v1.1.1.md), [Release notes v1.1.0](docs/release-notes-v1.1.0.md), [Release notes v1.0.0](docs/release-notes-v1.0.0.md), [шаблоны приёмки](docs/acceptance-evidence-templates.md), [CHANGELOG.md](CHANGELOG.md) |
 
 Исторический `docs/harbor-transfer-portal.md` не определяет текущее runtime, protocol или security behavior.
 
