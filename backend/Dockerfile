@@ -1,12 +1,12 @@
-FROM python:3.12.16-slim-trixie
+FROM python:3.12.16-alpine3.24
 
 ARG TARGETARCH=amd64
 ARG RELEASE_VERSION=dev
 ARG VCS_REF=unknown
-ARG SKOPEO_DEBIAN_VERSION=1.18.0+ds1-1+b5
-ARG HELM_VERSION=v3.22.1
-ARG HELM_SHA256_AMD64=896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
-ARG HELM_SHA256_ARM64=4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d
+ARG SKOPEO_ALPINE_VERSION=1.20.1-r2
+ARG HELM_VERSION=v4.3.2
+ARG HELM_SHA256_AMD64=d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+ARG HELM_SHA256_ARM64=df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0
 
 LABEL org.opencontainers.image.title="Harbor Transfer Portal backend" \
       org.opencontainers.image.version="${RELEASE_VERSION}" \
@@ -18,17 +18,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HOME=/home/htp
 
 RUN set -eux; \
-    apt-get update; \
-    apt-get upgrade -y --no-install-recommends; \
-    apt-get install -y --no-install-recommends \
+    apk upgrade --no-cache; \
+    apk add --no-cache \
         ca-certificates \
-        fonts-dejavu-core \
+        font-dejavu \
         gzip \
-        skopeo="${SKOPEO_DEBIAN_VERSION}" \
+        skopeo="${SKOPEO_ALPINE_VERSION}" \
         tar; \
-    rm -rf /var/lib/apt/lists/*; \
-    test -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf; \
-    skopeo --version | grep -F '1.18.0'
+    test -f /usr/share/fonts/dejavu/DejaVuSans.ttf; \
+    test -f /usr/share/fonts/dejavu/DejaVuSans-Bold.ttf; \
+    skopeo --version | grep -F '1.20.1'
 
 RUN set -eux; \
     case "${TARGETARCH}" in \
@@ -44,8 +43,8 @@ RUN set -eux; \
     rm -rf "/tmp/${archive}" "/tmp/linux-${helm_arch}"; \
     helm version --short | grep -F "${HELM_VERSION}"
 
-RUN groupadd --gid 10001 htp \
-    && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/htp htp
+RUN addgroup -g 10001 htp \
+    && adduser -D -u 10001 -G htp -h /home/htp htp
 
 WORKDIR /app
 COPY backend/requirements-runtime.lock ./requirements-runtime.lock
@@ -54,7 +53,7 @@ COPY backend/app ./app
 COPY backend/alembic.ini ./alembic.ini
 COPY backend/alembic ./alembic
 COPY backend/docker-entrypoint.sh /usr/local/bin/harbor-transfer-portal-entrypoint
-RUN python -m pip install --no-cache-dir -r requirements-runtime.lock \
+RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements-runtime.lock \
     && python -m pip install --no-cache-dir --no-deps --no-build-isolation . \
     && sed -i 's/\r$//' /usr/local/bin/harbor-transfer-portal-entrypoint \
     && chmod 0755 /usr/local/bin/harbor-transfer-portal-entrypoint

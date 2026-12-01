@@ -169,9 +169,9 @@ verify_install() {
   docker compose --env-file "$kit/.env" -f "$kit/compose.yaml" \
     exec -T backend python -m alembic -c /app/alembic.ini current --check-heads >/dev/null
   docker compose --env-file "$kit/.env" -f "$kit/compose.yaml" \
-    exec -T backend sh -c "skopeo --version | grep -F '1.18.0' >/dev/null"
+    exec -T backend sh -c "skopeo --version | grep -F '1.20.1' >/dev/null"
   docker compose --env-file "$kit/.env" -f "$kit/compose.yaml" \
-    exec -T backend sh -c "helm version --short | grep -F 'v3.22.1' >/dev/null"
+    exec -T backend sh -c "helm version --short | grep -F 'v4.3.2' >/dev/null"
 }
 
 qualify_contour() {

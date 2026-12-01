@@ -533,9 +533,9 @@ class RuntimeToolVersionContractTests(unittest.TestCase):
             for line in dockerfile.splitlines()
             if line.startswith("ARG ") and "=" in line
         )
-        self.assertIn("SKOPEO_DEBIAN_VERSION", args)
+        self.assertIn("SKOPEO_ALPINE_VERSION", args)
         self.assertIn("HELM_VERSION", args)
-        skopeo_version = args["SKOPEO_DEBIAN_VERSION"].split("+", 1)[0].split("-", 1)[0]
+        skopeo_version = args["SKOPEO_ALPINE_VERSION"].split("-r", 1)[0]
         helm_version = args["HELM_VERSION"]
         for path in ("compose.yaml", "deploy/compose-registry-integration.yml",
                      "deploy/compose-isolated-transfer-acceptance.yml"):
@@ -545,6 +545,7 @@ class RuntimeToolVersionContractTests(unittest.TestCase):
                 if isinstance(build, dict):
                     build_args = build.get("args", {})
                     self.assertNotIn("SKOPEO_DEBIAN_VERSION", build_args, path)
+                    self.assertNotIn("SKOPEO_ALPINE_VERSION", build_args, path)
                     self.assertNotIn("HELM_VERSION", build_args, path)
         for path in ("deploy/smoke-compose.sh", "deploy/qualify-clean-offline-install.sh"):
             script = (root / path).read_text(encoding="utf-8")
