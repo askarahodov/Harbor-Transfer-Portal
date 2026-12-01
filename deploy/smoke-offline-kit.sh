@@ -203,6 +203,27 @@ grep -Eq '^[0-9a-f]{64}  docs/browser-transport\.md$' "$KIT/CHECKSUMS.sha256" ||
 [ "$(cat "$KIT/release-version.txt")" = "$VERSION" ] || fail 'release-version.txt mismatch'
 grep -F "\"version\": \"$VERSION\"" "$KIT/release-manifest.json" >/dev/null
 grep -F '"architecture": "amd64"' "$KIT/release-manifest.json" >/dev/null
+# Record the real distribution-specific Skopeo pin, not a stale Debian field.
+expected_helm=$(awk -F= '/^ARG HELM_VERSION=/{print $2; exit}' "$ROOT/backend/Dockerfile")
+expected_alpine=$(awk -F= '/^ARG SKOPEO_ALPINE_VERSION=/{print $2}' "$ROOT/backend/Dockerfile")
+expected_debian=$(awk -F= '/^ARG SKOPEO_DEBIAN_VERSION=/{print $2}' "$ROOT/backend/Dockerfile")
+grep -F "\"helm\": \"$expected_helm\"" "$KIT/release-manifest.json" >/dev/null \
+  || fail 'release manifest Helm pin mismatch'
+if [ -n "$expected_alpine" ] && [ -z "$expected_debian" ]; then
+  grep -F "\"skopeo_alpine_package\": \"$expected_alpine\"" "$KIT/release-manifest.json" >/dev/null \
+    || fail 'release manifest Alpine Skopeo pin mismatch'
+  if grep -F '"skopeo_debian_package"' "$KIT/release-manifest.json" >/dev/null; then
+    fail 'Alpine release manifest contains a Debian Skopeo pin'
+  fi
+elif [ -n "$expected_debian" ] && [ -z "$expected_alpine" ]; then
+  grep -F "\"skopeo_debian_package\": \"$expected_debian\"" "$KIT/release-manifest.json" >/dev/null \
+    || fail 'release manifest Debian Skopeo pin mismatch'
+  if grep -F '"skopeo_alpine_package"' "$KIT/release-manifest.json" >/dev/null; then
+    fail 'Debian release manifest contains an Alpine Skopeo pin'
+  fi
+else
+  fail 'expected exactly one distribution-specific Skopeo pin'
+fi
 grep -F "\"release_notes\": \"docs/release-notes-v${VERSION}.md\"" "$KIT/release-manifest.json" >/dev/null
 if [ "$SOURCE_REVISION" != unknown ]; then
   grep -F "\"source_revision\": \"$SOURCE_REVISION\"" "$KIT/release-manifest.json" >/dev/null \

@@ -25,6 +25,8 @@ Patch-релиз стабилизации. Документ описывает �
 
 Только для validation-only ветки #610: Python 3.12.16 / Alpine 3.24 (musl), Skopeo 1.20.1-r2, Helm 4.3.2 с официальными SHA-256. Сохраняются UID/GID 10001, data volume, locked Python dependencies и оба шрифта DejaVu; runtime wheels устанавливаются без source-build fallback. Нормативный bundle format не меняется. Требуются полный CI, реальный OCI round trip/TLS, clean offline lifecycle, Nexus E2E и строгий image scan. Эта ветка не предназначена для merge или публикации без отдельной оценки результатов. Debian-кандидат описан выше как предыдущая попытка, а не текущая база этого эксперимента.
 
+Offline installation kit `release-manifest.json` записывает `components.skopeo_alpine_package` для Alpine вместо Debian-specific поля; для Debian сохранено `components.skopeo_debian_package`. Это метаданные установочного комплекта, не формат подписанного transfer bundle. Packaging smoke проверяет точный pin, отсутствие поля другой ОС и прежние checksum/reproducibility/identity invariants. Внешние потребители manifest, если есть, требуют проверки совместимости.
+
 ## Совместимость и ограничения
 
 - Новых миграций БД и изменений нормативного bundle format нет. Перед обновлением требуется backup и подтверждённый rollback по эксплуатационным инструкциям.
