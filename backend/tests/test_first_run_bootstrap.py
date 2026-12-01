@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -20,6 +21,26 @@ def _app(tmp_path: Path):
     config.set_main_option("sqlalchemy.url", url)
     command.upgrade(config, "head")
     return create_app(Settings(_env_file=None, database_url=url, jwt_secret=SECRET))
+
+
+@pytest.mark.parametrize("cycle", range(10))
+def test_repeated_fresh_database_bootstrap(tmp_path: Path, cycle: int) -> None:
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        response = client.post("/api/auth/login", json={"username": "admin", "password": "admin"})
+        assert response.status_code == 200, f"fresh bootstrap cycle {cycle} failed"
+        headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+        me = client.get("/api/auth/me", headers=headers)
+        assert me.status_code == 200
+        assert me.json()["must_change_password"] is True
+        assert client.get("/api/users", headers=headers).status_code == 403
+        with app.state.session_factory() as session:
+            events = list(
+                session.scalars(
+                    select(AuditEvent).where(AuditEvent.event_type == "auth.bootstrap.created")
+                )
+            )
+            assert len(events) == 1
 
 
 def test_first_run_requires_password_change_and_revokes_old_tokens(tmp_path: Path) -> None:
