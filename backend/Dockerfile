@@ -1,12 +1,12 @@
-FROM python:3.12.14-slim-bookworm
+FROM python:3.12.16-slim-trixie
 
 ARG TARGETARCH=amd64
 ARG RELEASE_VERSION=dev
 ARG VCS_REF=unknown
-ARG SKOPEO_DEBIAN_VERSION=1.9.3+ds1-1+b10
-ARG HELM_VERSION=v3.22.0
-ARG HELM_SHA256_AMD64=1e4ab49e429626cf6c6958d914248b78c9730803c2751b87627e171dc800e7bb
-ARG HELM_SHA256_ARM64=0236e2ebea9577799375a236c5e0e98d0eded4b9a3260678e51bfbc9dcca97a1
+ARG SKOPEO_DEBIAN_VERSION=1.18.0+ds1-1+b5
+ARG HELM_VERSION=v3.22.1
+ARG HELM_SHA256_AMD64=896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
+ARG HELM_SHA256_ARM64=4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d
 
 LABEL org.opencontainers.image.title="Harbor Transfer Portal backend" \
       org.opencontainers.image.version="${RELEASE_VERSION}" \
@@ -28,7 +28,7 @@ RUN set -eux; \
         tar; \
     rm -rf /var/lib/apt/lists/*; \
     test -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf; \
-    skopeo --version | grep -F '1.9.3'
+    skopeo --version | grep -F '1.18.0'
 
 RUN set -eux; \
     case "${TARGETARCH}" in \
