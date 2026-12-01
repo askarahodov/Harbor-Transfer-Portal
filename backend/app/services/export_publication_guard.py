@@ -39,6 +39,7 @@ class _OwnedBundlePackageService(BundlePackageService):
         self._on_publication_recorded = on_publication_recorded
         self._on_publication_rolled_back = on_publication_rolled_back
         self._published_delivery_id: str | None = None
+        self._published_handoff: Path | None = None
 
     def _stage_archive(self, source: Path, stage: Path) -> None:
         try:
@@ -112,6 +113,7 @@ class _OwnedBundlePackageService(BundlePackageService):
             os.chmod(temporary, 0o600)
             try:
                 os.link(temporary, destination)
+                self._published_handoff = destination
             except FileExistsError as exc:
                 raise BundlePackageError(
                     "bundle_delivery_exists",
@@ -126,7 +128,9 @@ class _OwnedBundlePackageService(BundlePackageService):
         archive = self.outgoing_root / f"{delivery_id}.htp.tar.gz"
         sidecar = self.outgoing_root / f"{delivery_id}.htp.tar.gz.sha256"
         handoff = self.outgoing_root / f"{delivery_id}.htp-handoff.json"
-        handoff.unlink(missing_ok=True)
+        if self._published_handoff == handoff:
+            handoff.unlink(missing_ok=True)
+            self._published_handoff = None
         sidecar.unlink(missing_ok=True)
         archive.unlink(missing_ok=True)
         self._on_publication_rolled_back(delivery_id)

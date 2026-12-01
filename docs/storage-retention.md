@@ -91,6 +91,8 @@ Retention допускается от 1 часа до 365 суток. Cleanup in
 
 ## Safety boundary
 
+SOURCE publication guard выполняет no-replace публикацию. При ошибке signed handoff rollback удаляет только созданные этой попыткой archive/sidecar и собственный handoff, если он был опубликован; уже существующий handoff сохраняется. Коллизия не означает ownership чужого файла.
+
 Cleanup не выполняет произвольный recursive delete:
 
 - export удаляется только по ожидаемым именам конкретного `delivery_id`;
