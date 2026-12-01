@@ -11,6 +11,7 @@ BACKEND_IMAGE="harbor-transfer-portal-backend:$VERSION"
 FRONTEND_IMAGE="harbor-transfer-portal-frontend:$VERSION"
 VOLUME_NAME=harbor-transfer-portal_portal-data
 NETWORK_NAME=harbor-transfer-portal_default
+cleanup_enabled=0
 
 fail() {
   printf 'ERROR: %s\n' "$*" >&2
@@ -24,16 +25,19 @@ fail() {
 cleanup() {
   status=$?
   set +e
-  for kit in "$TMP/source/harbor-transfer-portal-v${VERSION}-offline-install" \
-             "$TMP/target/harbor-transfer-portal-v${VERSION}-offline-install"; do
-    if [ -f "$kit/compose.yaml" ] && [ -f "$kit/.env" ]; then
-      docker compose --env-file "$kit/.env" -f "$kit/compose.yaml" \
-        down --remove-orphans --volumes >/dev/null 2>&1
-    fi
-  done
-  docker volume rm -f "$VOLUME_NAME" >/dev/null 2>&1
-  docker network rm "$NETWORK_NAME" >/dev/null 2>&1
-  docker image rm -f "$BACKEND_IMAGE" "$FRONTEND_IMAGE" >/dev/null 2>&1
+  # Never mutate Docker if the disposable-host preflight did not pass.
+  if [ "$cleanup_enabled" = 1 ]; then
+    for kit in "$TMP/source/harbor-transfer-portal-v${VERSION}-offline-install" \
+               "$TMP/target/harbor-transfer-portal-v${VERSION}-offline-install"; do
+      if [ -f "$kit/compose.yaml" ] && [ -f "$kit/.env" ]; then
+        docker compose --env-file "$kit/.env" -f "$kit/compose.yaml" \
+          down --remove-orphans --volumes >/dev/null 2>&1
+      fi
+    done
+    docker volume rm -f "$VOLUME_NAME" >/dev/null 2>&1
+    docker network rm "$NETWORK_NAME" >/dev/null 2>&1
+    docker image rm -f "$BACKEND_IMAGE" "$FRONTEND_IMAGE" >/dev/null 2>&1
+  fi
   rm -rf "$TMP"
   trap - EXIT HUP INT TERM
   exit "$status"
@@ -60,22 +64,27 @@ case "$VERSION" in
 esac
 
 assert_clean_runtime() {
-  if docker volume inspect "$VOLUME_NAME" >/dev/null 2>&1; then
+  # A failed Docker query is not proof that resources are absent.
+  volumes=$(docker volume ls --format '{{.Name}}') || fail 'cannot inventory Docker volumes'
+  networks=$(docker network ls --format '{{.Name}}') || fail 'cannot inventory Docker networks'
+  containers=$(docker ps -a --format '{{.Names}}') || fail 'cannot inventory Docker containers'
+  if printf '%s\n' "$volumes" | grep -Fx "$VOLUME_NAME" >/dev/null; then
     fail "qualification volume already exists: $VOLUME_NAME"
   fi
-  if docker network inspect "$NETWORK_NAME" >/dev/null 2>&1; then
+  if printf '%s\n' "$networks" | grep -Fx "$NETWORK_NAME" >/dev/null; then
     fail "qualification network already exists: $NETWORK_NAME"
   fi
-  if docker ps -a --format '{{.Names}}' | grep -E '^harbor-transfer-portal-(backend|frontend)-1$' >/dev/null; then
+  if printf '%s\n' "$containers" | grep -E '^harbor-transfer-portal-(backend|frontend)-1$' >/dev/null; then
     fail 'qualification containers already exist before install'
   fi
 }
 
 assert_release_images_absent() {
-  if docker image inspect "$BACKEND_IMAGE" >/dev/null 2>&1; then
+  images=$(docker image ls --format '{{.Repository}}:{{.Tag}}') || fail 'cannot inventory Docker images'
+  if printf '%s\n' "$images" | grep -Fx "$BACKEND_IMAGE" >/dev/null; then
     fail "release backend image unexpectedly exists before install: $BACKEND_IMAGE"
   fi
-  if docker image inspect "$FRONTEND_IMAGE" >/dev/null 2>&1; then
+  if printf '%s\n' "$images" | grep -Fx "$FRONTEND_IMAGE" >/dev/null; then
     fail "release frontend image unexpectedly exists before install: $FRONTEND_IMAGE"
   fi
 }
@@ -260,7 +269,11 @@ publish_qualified_release() {
 }
 
 cd "$ROOT"
+# This qualification is for an exclusive, disposable Docker host only.
+# Establish absence of fixed-name resources before arming destructive cleanup.
 assert_clean_runtime
+assert_release_images_absent
+cleanup_enabled=1
 
 printf 'Build phase: creating release images and immutable offline kit...\n'
 sh deploy/build-release-images.sh "$VERSION"
