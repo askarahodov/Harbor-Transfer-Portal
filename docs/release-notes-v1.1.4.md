@@ -2,7 +2,7 @@
 
 **Опубликовано:** 2026-12-01  
 **GitHub Release:** https://github.com/askarahodov/Harbor-Transfer-Portal/releases/tag/v1.1.4  
-**Release source commit:** `bdf4306ba0d962974667f1be44e407381fe65378`  
+- Release source commit: `bdf4306ba0d962974667f1be44e407381fe65378`  
 **Git tag:** `v1.1.4` указывает на указанный source commit.  
 **Release workflow:** [#46646590137](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/46646590137) — SUCCESS.
 
