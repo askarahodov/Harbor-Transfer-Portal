@@ -17,6 +17,8 @@ Patch-релиз стабилизации. Документ описывает �
 - Package-level streaming profile 128 MiB в Protocol CI. Это synthetic baseline, не SLA, не native RSS и не доказательство regional throughput (#606).
 - ROADMAP и deferred work согласованы с GitHub issues (#602).
 
+- Runtime images обновляют установленные OS packages при сборке; это не подтверждает устранение всех CVE. Повторный scan и оставшиеся upstream findings отслеживаются в [#610](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/610).
+
 ## Совместимость и ограничения
 
 - Новых миграций БД и изменений нормативного bundle format нет. Перед обновлением требуется backup и подтверждённый rollback по эксплуатационным инструкциям.
