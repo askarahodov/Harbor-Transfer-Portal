@@ -201,6 +201,8 @@ def validate(issue: dict[str, Any], dep_states: dict[int, str] | None = None) ->
     number = issue.get("number")
     title = str(issue.get("title") or "").strip()
     body = str(issue.get("body") or "")
+    if any(pattern.search(body) for pattern in SECRETS):
+        errors.append("Issue body appears to contain a secret; remove it before execution.")
     if not isinstance(number, int) or not title:
         errors.append("Issue number and title are required.")
     if str(issue.get("state", "")).lower() != "open":
@@ -321,13 +323,15 @@ def get_task(root: Path, number: int) -> tuple[dict[str, Any], Task]:
 
 def safe_path(path: str, areas: Sequence[str]) -> bool:
     path = path.replace("\\", "/")
-    if path.startswith("/") or ".." in Path(path).parts or path in BLOCKED_FILES:
+    lowered = path.casefold()
+    blocked_files = {item.casefold() for item in BLOCKED_FILES}
+    if lowered.startswith("/") or ".." in Path(path).parts or lowered in blocked_files:
         return False
-    if any(path.startswith(x) for x in BLOCKED_PATHS) or re.match(
-        r"^docs/production-acceptance-.*\.md$", path, re.I
+    if any(lowered.startswith(x.casefold()) for x in BLOCKED_PATHS) or re.match(
+        r"^docs/production-acceptance-.*\\.md$", lowered
     ):
         return False
-    if re.search(r"(^|/)\.env($|\.)|\.(pem|key|p12|pfx|db|sqlite|sqlite3)$", path, re.I):
+    if re.search(r"(^|/)\\.env($|\\.)|\\.(pem|key|p12|pfx|db|sqlite|sqlite3)$", lowered):
         return False
     return any(
         path == prefix or (prefix.endswith("/") and path.startswith(prefix))
@@ -675,6 +679,15 @@ def run_task(root: Path, number: int, max_repairs: int, publish_now: bool) -> No
             repairs = 0
             while any(not x["passed"] for x in results) and repairs < max_repairs:
                 if any(x["kind"] == "environment" for x in results if not x["passed"]):
+                    evidence.update(
+                        {
+                            "status": "blocked_environment",
+                            "test_results": public(results),
+                            "repair_attempts": repairs,
+                            "updated_at": now(),
+                        }
+                    )
+                    save(root, number, evidence)
                     raise Blocked("Environment failure detected; code repair is not appropriate.")
                 repairs += 1
                 envelope = prompt_file(worktree, task, str(issue.get("body") or ""), diagnostics)
@@ -685,7 +698,20 @@ def run_task(root: Path, number: int, max_repairs: int, publish_now: bool) -> No
                 )
                 results, diagnostics = run_tests(worktree, task)
             if any(not x["passed"] for x in results):
+                evidence.update(
+                    {
+                        "status": "blocked_tests",
+                        "test_results": public(results),
+                        "repair_attempts": repairs,
+                        "updated_at": now(),
+                    }
+                )
+                save(root, number, evidence)
                 raise Blocked(f"Checks remain red after {repairs} repair attempts.")
+            evidence.update(
+                {"test_results": public(results), "repair_attempts": repairs, "updated_at": now()}
+            )
+            save(root, number, evidence)
             paths = diff_guard(worktree, task)
             stat = out(run(("git", "diff", "--stat"), worktree), "Summarize diff")
             if not stat:
