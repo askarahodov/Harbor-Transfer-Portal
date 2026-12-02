@@ -155,7 +155,8 @@
 - [x] Проверены GitHub branch/PR/Issue/CI/release evidence.
 - [x] Разделены инженерная готовность, M2 automation readiness и production acceptance.
 - [x] Создана follow-up Issue #624.
-- [ ] Независимое ревью этого audit document и прохождение docs CI в PR.
+- [x] Docs CI на PR #625: scope, Docs и Quality Gate — SUCCESS ([run 46841170750](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/46841170750)).
+- [ ] Независимое внешнее ревью audit document.
 
 ## 9. Ссылки на основные источники
 
