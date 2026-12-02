@@ -83,33 +83,42 @@ class AIAgentGateTests(unittest.TestCase):
         self.assertEqual(sections["Scope"], "A scope")
 
     def test_patch_gate_allows_scoped_application_change(self) -> None:
-        patch = (
-            "diff --git a/backend/app/services/example.py b/backend/app/services/example.py\\n"
-            "--- a/backend/app/services/example.py\\n"
-            "+++ b/backend/app/services/example.py\\n"
-            "@@ -1 +1 @@\\n"
-            "-return 1\\n"
-            "+return 2\\n"
-        )
+        patch = chr(10).join([
+            "diff --git a/backend/app/services/example.py b/backend/app/services/example.py",
+            "--- a/backend/app/services/example.py",
+            "+++ b/backend/app/services/example.py",
+            "@@ -1 +1 @@",
+            "-return 1",
+            "+return 2",
+        ])
         self.assertEqual(validate_patch(patch), [])
 
     def test_patch_gate_blocks_protected_security_and_workflow_paths(self) -> None:
         for path in ("docs/security.md", ".github/workflows/ci.yml",
                      "backend/app/domain/model.py", "deploy/compose.yaml"):
-            patch = f"diff --git a/{path} b/{path}\\n--- a/{path}\\n+++ b/{path}\\n"
+            patch = chr(10).join([
+                f"diff --git a/{path} b/{path}",
+                f"--- a/{path}",
+                f"+++ b/{path}",
+            ])
             self.assertTrue(validate_patch(patch), path)
 
     def test_patch_gate_blocks_private_keys_and_github_tokens(self) -> None:
         for secret in ("-----BEGIN PRIVATE KEY-----", "github_pat_abcdefghijklmnopqrstuvwxyz123456"):
-            patch = (
-                "diff --git a/docs/example.md b/docs/example.md\\n"
-                "--- a/docs/example.md\\n+++ b/docs/example.md\\n"
-                f"+{secret}\\n"
-            )
+            patch = chr(10).join([
+                "diff --git a/docs/example.md b/docs/example.md",
+                "--- a/docs/example.md",
+                "+++ b/docs/example.md",
+                f"+{secret}",
+            ])
             self.assertTrue(validate_patch(patch), secret)
 
     def test_patch_gate_blocks_traversal_paths(self) -> None:
-        patch = "diff --git a/../secret b/../secret\\n--- a/../secret\\n+++ b/../secret\\n"
+        patch = chr(10).join([
+            "diff --git a/../secret b/../secret",
+            "--- a/../secret",
+            "+++ b/../secret",
+        ])
         self.assertTrue(validate_patch(patch))
 
     def test_owner_approved_low_risk_complete_issue_is_eligible(self) -> None:
