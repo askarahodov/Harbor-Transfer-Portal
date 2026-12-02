@@ -12,12 +12,12 @@ GitHub Issue (AI-ready form)
 → неодобренная / невалидная / не Low-risk задача получает NO-OP
 → один supervised AI developer
 → inspect issue, ADR, code, tests
-→ isolated feature branch
+→ ephemeral isolated workspace (без GitHub write token)
 → bounded implementation
 → scoped checks
 → bounded repair (не более 2 попыток на одну failing check)
-→ diff/security review
-→ PR с evidence
+→ patch/path/secret gate
+→ отдельный GitHub App PR job создаёт feature branch и draft PR
 → human review + required CI Quality Gate
 → ручное решение о merge.
 
@@ -64,7 +64,7 @@ GitHub App устанавливается только на Harbor-Transfer-Port
 
 1. Прочитать Issue, AGENTS.md, CONTRIBUTING.md, связанные ADR, docs/architecture.md, docs/security.md, docs/testing.md и фактическую реализацию.
 2. Зафиксировать единственного owner, affected files, dependencies, blast radius и минимальный implementation plan.
-3. Проверить актуальность base branch и создать отдельную feature branch/worktree. Не работать в main и не перезаписывать изменения других участников.
+3. Работать только в отдельном ephemeral GitHub Actions workspace на trusted main checkout. Не создавать remote branch, не push и не перезаписывать изменения других участников. Отдельный PR job создаёт feature branch только после patch gate.
 4. Реализовать только scope Issue; не добавлять зависимости и unrelated refactoring без необходимости.
 5. Выбрать проверки по docs/testing.md, выполнить их и сохранить точные команды/результаты.
 6. При падении проверки читать первичный лог, определить root cause и выполнить не более двух repair attempts для одной failing check. После лимита, неясного root cause или security/protocol blocker — остановиться.
@@ -101,7 +101,7 @@ CI на merge checkpoint — authoritative gate. Skipped допустим тол
 | Production secrets, IAM/ACL/CA/firewall, destructive operations | Запрещено агенту |
 | Protocol/security/trust-boundary changes | Только отдельное решение и независимый review |
 
-Не расширяйте read-only GitHub MCP token. Перед подключением автоматического push/PR runner требуется отдельная ограниченная GitHub App или identity, scoped на feature branch/PR actions; credentials должны быть вне repository и не передаваться модели без необходимости.
+Не расширяйте read-only GitHub MCP token. Push/PR выполняет отдельная GitHub App identity только после patch gate; она ограничена Contents write и Pull requests write, установлена только на этот repository и хранится в Actions secrets. Её private key и installation token доступны только PR job, никогда не Codex job.
 
 ## 7. Ограничения текущей реализации
 
