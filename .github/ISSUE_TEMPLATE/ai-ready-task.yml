@@ -83,14 +83,14 @@ body:
       label: Required Tests
       description: Выберите проверки для каждой затронутой области. Валидатор потребует полный scoped-набор.
       options:
-        - label: `make lint-backend`
-        - label: `make typecheck-backend`
-        - label: `make test-backend`
-        - label: `cd frontend && npm run lint`
-        - label: `cd frontend && npm run typecheck`
-        - label: `cd frontend && npm test`
-        - label: `cd frontend && npm run build`
-        - label: `make docs-check`
+        - label: "`make lint-backend`"
+        - label: "`make typecheck-backend`"
+        - label: "`make test-backend`"
+        - label: "`cd frontend && npm run lint`"
+        - label: "`cd frontend && npm run typecheck`"
+        - label: "`cd frontend && npm test`"
+        - label: "`cd frontend && npm run build`"
+        - label: "`make docs-check`"
   - type: textarea
     id: docs
     attributes:
