@@ -15,6 +15,7 @@ _BLOCKED_EXACT = {
     "compose.online.yaml",
     ".env",
     ".env.example",
+    ".envrc",
     "docs/security.md",
     "docs/offline-bundle-v1.md",
     "docs/acceptance-evidence-templates.md",
@@ -25,6 +26,7 @@ _BLOCKED_EXACT = {
 }
 _BLOCKED_PREFIXES = (
     ".github/",
+    ".ai-agent/",
     ".ai-agent/",
     "deploy/",
     "data/",
@@ -66,6 +68,8 @@ def validate_patch(patch: str) -> list[str]:
             if any(pattern.search(added_line) for pattern in _SECRET_PATTERNS):
                 errors.append("Added patch content resembles a credential/private key.")
 
+    if "GIT binary patch" in patch:
+        errors.append("Binary file changes are not allowed in the supervised pilot.")
     if not paths:
         errors.append("Patch contains no file changes.")
 
@@ -74,6 +78,8 @@ def validate_patch(patch: str) -> list[str]:
             errors.append(f"Protected path cannot be changed by the pilot agent: {path}")
         if path.startswith(_BLOCKED_PREFIXES):
             errors.append(f"Protected path cannot be changed by the pilot agent: {path}")
+        if path.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".zip", ".tar", ".gz", ".tgz")):
+            errors.append(f"Binary/generated file cannot be changed by the pilot agent: {path}")
         if path.endswith(_BLOCKED_SUFFIXES):
             errors.append(f"Sensitive/generated file cannot be changed by the pilot agent: {path}")
         if path.startswith(".env."):
