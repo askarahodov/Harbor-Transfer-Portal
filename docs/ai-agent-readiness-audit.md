@@ -41,9 +41,10 @@
 | Testing | Есть backend/frontend tests, protocol/security/integration tests, CI scope selection и правила выбора минимально достаточных проверок. | **Ready** |
 | CI | Есть scoped CI и агрегирующий `Quality Gate`; отдельные workflows отвечают за security scan, release и публикацию images. | **Ready** |
 | Roadmap / backlog | Есть `ROADMAP.md` и GitHub Issues. Но issue #575 требует внешних evidence/sign-offs и не является подходящей автономной coding-задачей. | **Partial** |
-| Issue templates / agent-ready contract | В tracked tree не обнаружен `.github/ISSUE_TEMPLATE`; нет явного opt-in контракта/label для задач, разрешённых агенту. | **Gap** |
+| Issue templates / agent-ready contract | В tracked tree не обнаружен `.github/ISSUE_TEMPLATE`; явная opt-in policy для допуска Issue к AI-исполнению в документации не зафиксирована. | **Gap** |
 | Branch protection | GitHub API показывает `main.protected=true`. ROADMAP фиксирует обязательный Quality Gate и запрет force-push/delete. Независимое approval не включено для single-maintainer; точные настройки защиты через доступную интеграцию прочитать не удалось. | **Partial** |
 | Agent execution workflow | В tracked `.github/workflows` есть CI/release/security/maintenance workflows, но нет workflow запуска coding agent. | **Gap** |
+| Agent role definitions | В репозитории есть общий `AGENTS.md`, но не обнаружены исполняемые профили/роли Coordinator, Architect, Developer, Test и Review с отдельными контрактами и передачей результатов. | **Gap** |
 | Autonomous repair loop | В `AGENTS.md` описан процесс исправления ошибок, но нет исполняемого цикла с лимитом попыток, классификацией blocker и сохранением evidence. | **Gap** |
 | Autonomous next-task selection | Есть правило выбора READY Issue по приоритету в `AGENTS.md`, но нет автоматического selector, который проверяет dependencies и допустимость задачи. | **Gap** |
 | Worktree orchestration | В tracked repository не обнаружен механизм создания/изоляции agent worktrees и блокировки пересекающихся файлов. | **Gap** |
