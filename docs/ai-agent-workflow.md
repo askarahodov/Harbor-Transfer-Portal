@@ -1,6 +1,6 @@
 # Supervised AI-разработка
 
-**Статус:** первый ограниченный intake gate для пилота; не автономный multi-agent runtime.
+**Статус:** supervised single-agent Codex runner подготовлен; secrets/App provisioning владельцем ещё требуется. Это не autonomous multi-agent runtime.
 
 Документ задаёт безопасный рабочий процесс одного AI-разработчика поверх существующих AGENTS.md, CONTRIBUTING.md, архитектуры, security policy и docs/testing.md.
 
