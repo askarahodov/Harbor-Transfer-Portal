@@ -18,6 +18,10 @@ Harbor Transfer Portal обеспечивает **офлайн** перенос 
 
 Токены и credentials для локальных агентских инструментов (GitHub MCP PAT, registry/API ключи) **не хранятся в отслеживаемых файлах и не попадают в проектные конфиги в открытом виде**. Для GitHub MCP используется 0600 env-file вне репозитория (`~/.config/kilo/secrets/github-mcp.env`), на который `.kilo/kilo.jsonc` ссылается только путём; за provisioning отвечает `tools/setup-github-mcp-secret.sh`. PAT должен быть read-only (`GITHUB_READ_ONLY=1`). Если токен всё же оказался в файле — отзовите его в GitHub, не полагайтесь только на удаление файла.
 
+## Допуск задач к AI-исполнению
+
+Брать в работу автоматически можно только Issues с label `ai-ready`. Правила допуска, запреты (production/physical acceptance, секреты, protocol/security contracts) и границы repair loop описаны в [CONTRIBUTING.md](CONTRIBUTING.md#ai-ready-задачи-и-границы-supervised-агента). Не назначайте агенту внешние acceptance-задачи и задачи без owner.
+
 ## Итерация реализации до полной готовности
 
 **Understand → root cause → design → implement → scoped tests → fix → independent diff review → docs → final verification → PR/checkpoint.**

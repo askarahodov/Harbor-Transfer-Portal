@@ -1,0 +1,32 @@
+name: Feature request
+description: Предложить новую возможность
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Какую проблему пользователя/оператора решает запрос. Без предположений о реализации.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Желаемое поведение. Опишите пользовательский сценарий, а не внутреннюю реализацию.
+    validations:
+      required: true
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: Boundaries
+      description: Что явно не входит в запрос и какие ограничения нельзя нарушать (офлайн SOURCE/TARGET, TLS/ACL, отсутствие перезаписи).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false

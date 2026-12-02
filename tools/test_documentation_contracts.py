@@ -308,6 +308,62 @@ def _self_triggering_workflows(workflows: dict[str, str]) -> list[str]:
     return sorted(offenders)
 
 
+class IssueTemplateContractTests(unittest.TestCase):
+    """Issue forms must stay valid and keep the ai-ready opt-in explicit."""
+
+    TEMPLATE_DIR = _REPOSITORY_ROOT / ".github" / "ISSUE_TEMPLATE"
+
+    def _load(self, name: str) -> dict:
+        path = self.TEMPLATE_DIR / name
+        self.assertTrue(path.is_file(), f"missing issue template {name}")
+        import yaml
+
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        self.assertIsInstance(data, dict, f"{name} is not a mapping")
+        return data
+
+    def test_issue_forms_are_valid_yaml_with_required_fields(self) -> None:
+        for name in ("ai-ready-task.yml", "bug_report.yml", "feature_request.yml"):
+            with self.subTest(template=name):
+                data = self._load(name)
+                self.assertIn("body", data)
+                self.assertTrue(data["description"])
+                for field in data["body"]:
+                    self.assertIn("type", field)
+                    if field["type"] != "markdown":
+                        self.assertIn("id", field)
+
+    def test_ai_ready_template_requires_guardrail_declaration(self) -> None:
+        data = self._load("ai-ready-task.yml")
+        self.assertIn("ai-ready", data.get("labels", []))
+        required_ids = {
+            "goal",
+            "scope",
+            "owner",
+            "dependencies",
+            "risks",
+            "acceptance",
+            "tests",
+            "docs",
+            "definition-of-done",
+        }
+        fields = {f.get("id"): f for f in data["body"] if f.get("id")}
+        self.assertTrue(required_ids <= set(fields), sorted(required_ids - set(fields)))
+        declaration = fields["ai-ready-declaration"]
+        self.assertEqual(declaration["type"], "checkboxes")
+        options = declaration["attributes"]["options"]
+        self.assertGreaterEqual(len(options), 4)
+        self.assertTrue(all(option.get("required") for option in options))
+
+    def test_contributing_and_agents_define_the_ai_ready_gate(self) -> None:
+        contributing = (_REPOSITORY_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        agents = (_REPOSITORY_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("`ai-ready`", contributing)
+        self.assertIn("repair loop", contributing)
+        self.assertIn("ai-ready", agents)
+        self.assertIn("CONTRIBUTING.md#ai-ready", agents)
+
+
 class DocumentationContractTests(unittest.TestCase):
     def read(self, relative: str) -> str:
         return (_REPOSITORY_ROOT / relative).read_text(encoding="utf-8")
