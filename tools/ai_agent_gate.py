@@ -20,7 +20,7 @@ _REQUIRED_SECTIONS = (
     "Goal", "Scope", "Owner / Role", "Dependencies", "Risk class", "Risks",
     "Acceptance Criteria", "Required Tests", "Documentation Impact", "Definition of Done",
 )
-_HEADING = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
+_HEADING = re.compile(r"^#{2,3}\s+(.+?)\s*$", re.MULTILINE)
 
 
 def _sections(body: str) -> dict[str, str]:
