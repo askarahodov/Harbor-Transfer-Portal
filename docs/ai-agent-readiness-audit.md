@@ -41,7 +41,7 @@
 | Testing | Есть backend/frontend tests, protocol/security/integration tests, CI scope selection и правила выбора минимально достаточных проверок. | **Ready** |
 | CI | Есть scoped CI и агрегирующий `Quality Gate`; отдельные workflows отвечают за security scan, release и публикацию images. | **Ready** |
 | Roadmap / backlog | Есть `ROADMAP.md` и GitHub Issues. Но issue #575 требует внешних evidence/sign-offs и не является подходящей автономной coding-задачей. | **Partial** |
-| Issue templates / agent-ready contract | Добавлены `.github/ISSUE_TEMPLATE/ai-ready.yml`, owner-only approval checkbox и read-only intake gate; runtime LLM не подключён. | **Partial** |
+| Issue templates / agent-ready contract | Добавлены `.github/ISSUE_TEMPLATE/ai-ready.yml`, owner-only approval checkbox, read-only intake и ручной Codex runner; запуск требует настройки repository secrets и GitHub App. | **Partial** |
 | Branch protection | GitHub API показывает `main.protected=true`. ROADMAP фиксирует обязательный Quality Gate и запрет force-push/delete. Независимое approval не включено для single-maintainer; точные настройки защиты через доступную интеграцию прочитать не удалось. | **Partial** |
 | Agent execution workflow | Добавлены owner-only intake и ручной Codex runner: isolated workspace, patch handoff и draft PR через отдельный GitHub App token. Требует secrets/App setup и ручного dispatch. | **Partial** |
 | Agent role definitions | В репозитории есть общий `AGENTS.md`, но не обнаружены исполняемые профили/роли Coordinator, Architect, Developer, Test и Review с отдельными контрактами и передачей результатов. | **Gap** |
