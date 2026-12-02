@@ -1,0 +1,131 @@
+name: AI-ready task
+description: Low-risk task eligible for one supervised local AI developer.
+title: "[AI] "
+labels:
+  - ai-ready
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is an explicit opt-in contract for the single-agent pilot.
+        Run `python3 tools/ai_agent.py setup` once before using this template so the `ai-ready` label exists.
+        High-risk, production, protocol, deployment, migration and external-acceptance work is not eligible.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: State the user or engineering outcome, not the implementation guess.
+      placeholder: What should become correct or possible when this task is complete?
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: Describe the smallest complete change. Keep affected files inside the selected areas below.
+      placeholder: What is included? What is explicitly out of scope?
+    validations:
+      required: true
+  - type: textarea
+    id: owner_role
+    attributes:
+      label: Owner / Role
+      description: Assign exactly one GitHub owner and state the responsibility (for example Backend Developer).
+      placeholder: Backend Developer
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies
+      description: Enter None or same-repository issue references. All referenced issues must be closed before execution.
+      placeholder: None
+    validations:
+      required: true
+  - type: dropdown
+    id: risk_level
+    attributes:
+      label: Risk level
+      description: Only Low-risk tasks can be executed by the pilot agent.
+      options:
+        - Low
+        - Medium
+        - High
+        - Critical
+    validations:
+      required: true
+  - type: textarea
+    id: risks
+    attributes:
+      label: Risks and mitigations
+      description: Describe realistic risks and how they are bounded. Write None if there are no material risks.
+      placeholder: Low blast radius; no production data, credentials or runtime boundary changes.
+    validations:
+      required: true
+  - type: checkboxes
+    id: risk_confirmation
+    attributes:
+      label: Risk confirmation
+      description: This confirmation is mandatory for the supervised pilot.
+      options:
+        - label: I confirm this task does not require production access, secrets, IAM/ACL/CA/firewall changes, destructive operations, protocol or trust-boundary changes, deployment, database migrations, or external acceptance.
+          required: true
+  - type: checkboxes
+    id: affected_areas
+    attributes:
+      label: Affected areas
+      description: Select every area the agent may edit. Changes outside these areas are rejected.
+      options:
+        - label: Backend application and tests (`backend/app/**`, `backend/tests/**`)
+        - label: Frontend source and tests (`frontend/src/**`, `frontend/tests/**`)
+        - label: Documentation (`docs/**`, `README.md`)
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance Criteria
+      description: Provide observable, verifiable criteria. Use one checklist item per criterion.
+      placeholder: |
+        - [ ] AC-1: ...
+        - [ ] AC-2: ...
+  - type: checkboxes
+    id: required_tests
+    attributes:
+      label: Required Tests
+      description: Select the checks required by the affected areas. The validator enforces the full scoped set.
+      options:
+        - label: "`make lint-backend`"
+        - label: "`make typecheck-backend`"
+        - label: "`make test-backend`"
+        - label: "`cd frontend && npm run lint`"
+        - label: "`cd frontend && npm run typecheck`"
+        - label: "`cd frontend && npm test`"
+        - label: "`cd frontend && npm run build`"
+        - label: "`make docs-check`"
+  - type: textarea
+    id: documentation_impact
+    attributes:
+      label: Documentation Impact
+      description: State what must change in documentation, or explicitly state that no documentation change is required.
+      placeholder: Update docs/... or None — no user-visible or operational contract changes.
+    validations:
+      required: true
+  - type: textarea
+    id: definition_of_done
+    attributes:
+      label: Definition of Done
+      description: List the concrete completion checks for this task.
+      placeholder: |
+        - [ ] Acceptance criteria are met.
+        - [ ] Required tests pass.
+        - [ ] No changes outside selected areas.
+        - [ ] Documentation impact is addressed.
+    validations:
+      required: true
+  - type: checkboxes
+    id: supervised_ai_approval
+    attributes:
+      label: Supervised AI execution approval
+      description: This is a separate explicit opt-in; the label alone does not authorize execution.
+      options:
+        - label: I explicitly authorize the supervised local AI developer to work on this issue in an isolated worktree.
+          required: true
