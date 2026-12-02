@@ -18,6 +18,14 @@ Harbor SOURCE → подписанный Offline Bundle v1 с `.sha256` и signe
 - [PR #594](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/594): failed preflight не запускает destructive Docker cleanup.
 - [#588](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/588): обязательный Quality Gate для защищённого `main`, запрет force-push/delete. Admin enforcement и обязательное независимое approval не включены для single-maintainer; это ограничение нужно учитывать при merge.
 
+## Инженерная стабилизация
+
+- [PR #590](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/590): UI logout вызывает серверный отзыв токенов.
+- [PR #591](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/591): устаревший CLI entry point удалён.
+- [PR #592](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/592): 10 независимых clean DB bootstrap regression cases. [#579](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/579) закрыт как невоспроизводимый после четырёх ручных чистых циклов и regression coverage; историческая причина не установлена. Это не десять чистых Docker/Windows установок.
+- [PR #594](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/594): failed preflight не запускает destructive Docker cleanup.
+- [#588](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/588): обязательный Quality Gate для защищённого `main`, запрет force-push/delete. Admin enforcement и обязательное независимое approval не включены для single-maintainer; это ограничение нужно учитывать при merge.
+
 ## Активные зависимости
 
 Единый источник актуального инженерного backlog — открытые [GitHub Issues](https://github.com/askarahodov/Harbor-Transfer-Portal/issues?q=is%3Aissue+is%3Aopen).
