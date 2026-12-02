@@ -76,6 +76,20 @@ class AIAgentGateTests(unittest.TestCase):
         self.assertIn("tools/ai_agent_gate.py", workflow)
         self.assertIn("persist-credentials: false", workflow)
 
+    def test_codex_runner_is_manual_owner_gated_and_split_privilege(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/ai-agent-run.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn("if: github.actor == github.repository_owner", workflow)
+        self.assertIn("openai/codex-action@", workflow)
+        self.assertIn("sandbox: workspace-write", workflow)
+        self.assertIn("safety-strategy: drop-sudo", workflow)
+        self.assertIn("permission-contents: write", workflow)
+        self.assertIn("permission-pull-requests: write", workflow)
+        self.assertNotIn("permission-administration: write", workflow)
+        self.assertIn("tools/ai_agent_patch_gate.py", workflow)
+        self.assertNotIn("OPENAI_API_KEY", workflow.split("  create_pr:", 1)[1])
+
     def test_issue_form_generated_heading_levels_are_supported(self) -> None:
         from tools.ai_agent_gate import _sections
         sections = _sections(chr(10).join(["### Goal", "A goal", "", "### Scope", "A scope"]))
