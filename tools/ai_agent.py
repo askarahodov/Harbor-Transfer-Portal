@@ -26,6 +26,7 @@ AI_READY_DECLARATIONS = (
     "Задача не меняет protocol/security contracts (bundle format, trust roots, import ordering, overwrite/conflict, runtime boundary)",
     "Merge и production-действия остаются за человеком",
     "У задачи есть владелец, который примет результат",
+    "Задача не требует breaking API/DB migrations, destructive operations или изменений IAM/ACL/CA/firewall",
 )
 AREAS = {
     "Backend application and tests": "backend",
