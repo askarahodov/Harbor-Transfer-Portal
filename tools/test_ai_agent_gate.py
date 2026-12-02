@@ -49,7 +49,7 @@ Update the relevant documentation.
 {approval}
 """
     return {
-        "issue": {"state": state, "body": body, "number": 123},
+        "issue": {"state": state, "body": body, "number": 123, "title": "[AI-READY] Test task"},
         "sender": {"login": sender},
     }
 
@@ -156,6 +156,13 @@ class AIAgentGateTests(unittest.TestCase):
     def test_owner_approved_low_risk_complete_issue_is_eligible(self) -> None:
         eligible, reason = evaluate_event(make_event(), "askarahodov")
         self.assertTrue(eligible, reason)
+
+    def test_issue_without_ai_ready_title_is_not_eligible(self) -> None:
+        event = make_event()
+        event["issue"]["title"] = "Regular issue"
+        eligible, reason = evaluate_event(event, "askarahodov")
+        self.assertFalse(eligible)
+        self.assertIn("[AI-READY]", reason)
 
     def test_unchecked_approval_is_a_noop(self) -> None:
         eligible, reason = evaluate_event(make_event(approved=False), "askarahodov")
