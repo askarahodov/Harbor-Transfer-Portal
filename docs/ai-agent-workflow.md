@@ -1,0 +1,110 @@
+# Supervised AI-разработка
+
+**Статус:** первый ограниченный intake gate для пилота; не автономный multi-agent runtime.
+
+Документ задаёт безопасный рабочий процесс одного AI-разработчика поверх существующих AGENTS.md, CONTRIBUTING.md, архитектуры, security policy и docs/testing.md.
+
+## 1. Поток задачи
+
+GitHub Issue (AI-ready form)
+→ владелец репозитория отмечает approval
+→ AI Agent Intake workflow
+→ неодобренная / невалидная / не Low-risk задача получает NO-OP
+→ один supervised AI developer
+→ inspect issue, ADR, code, tests
+→ isolated feature branch
+→ bounded implementation
+→ scoped checks
+→ bounded repair (не более 2 попыток на одну failing check)
+→ diff/security review
+→ PR с evidence
+→ human review + required CI Quality Gate
+→ ручное решение о merge.
+
+## 2. Допуск к исполнению
+
+Создавайте Issue через .github/ISSUE_TEMPLATE/ai-ready.yml. Обязательны:
+
+- Goal;
+- Scope;
+- Owner / Role — ровно один owner;
+- Dependencies;
+- Risk class;
+- Risks;
+- Acceptance Criteria;
+- Required Tests;
+- Documentation Impact;
+- Definition of Done.
+
+Автоматический допуск пока разрешён только для Risk class Low. Medium/High задачи, изменения protocol/security/trust boundaries, production/physical acceptance, secrets, IAM/ACL/CA/firewall, destructive operations, production deploy и migrations исключены из пилота.
+
+Галочка AI execution approval является opt-in. Её должен установить владелец репозитория. Workflow дополнительно проверяет, что GitHub event sender — владелец репозитория. Неодобренные Issue остаются обычными задачами.
+
+AI Agent Intake — только read-only gate: workflow имеет contents: read и issues: read, не получает write token, не читает secrets и не запускает сторонний LLM runtime.
+
+## 3. Исполнение одним агентом
+
+После успешного intake владелец запускает одного coding agent в отдельном рабочем пространстве. Агент обязан:
+
+1. Прочитать Issue, AGENTS.md, CONTRIBUTING.md, связанные ADR, docs/architecture.md, docs/security.md, docs/testing.md и фактическую реализацию.
+2. Зафиксировать единственного owner, affected files, dependencies, blast radius и минимальный implementation plan.
+3. Проверить актуальность base branch и создать отдельную feature branch/worktree. Не работать в main и не перезаписывать изменения других участников.
+4. Реализовать только scope Issue; не добавлять зависимости и unrelated refactoring без необходимости.
+5. Выбрать проверки по docs/testing.md, выполнить их и сохранить точные команды/результаты.
+6. При падении проверки читать первичный лог, определить root cause и выполнить не более двух repair attempts для одной failing check. После лимита, неясного root cause или security/protocol blocker — остановиться.
+7. Проверить diff, секреты, generated files, backward compatibility, security и документацию.
+8. Открыть PR с issue link, scope, acceptance criteria, точными проверками, CI run links, repair attempts и известными ограничениями.
+9. Остановиться перед merge и production действиями.
+
+## 4. PR evidence
+
+Каждый PR агента должен содержать:
+
+- Issue и acceptance criteria;
+- owner/role и affected files;
+- implementation summary и out-of-scope confirmation;
+- точные локальные команды и их exit status;
+- CI run URL и итоговый SHA;
+- количество repair attempts;
+- review findings и их статус;
+- известные ограничения / blockers;
+- подтверждение, что secrets и production data не использовались.
+
+CI на merge checkpoint — authoritative gate. Skipped допустим только при обоснованном scope selection. Заявления агента не заменяют CI evidence.
+
+## 5. Границы полномочий
+
+| Действие | Разрешение |
+| --- | --- |
+| Read Issue, docs, code, tests | Да |
+| Изменять code/tests/docs в отдельной feature branch | Да, только в одобренном scope |
+| Локальные scoped checks и ограниченный repair | Да |
+| Создать commit / push / PR | Через отдельно одобренный write-capable runner; текущий intake workflow write permissions не имеет |
+| Merge в main | Только человек |
+| Production deploy / production migrations | Запрещено агенту |
+| Production secrets, IAM/ACL/CA/firewall, destructive operations | Запрещено агенту |
+| Protocol/security/trust-boundary changes | Только отдельное решение и независимый review |
+
+Не расширяйте read-only GitHub MCP token. Перед подключением автоматического push/PR runner требуется отдельная ограниченная GitHub App или identity, scoped на feature branch/PR actions; credentials должны быть вне repository и не передаваться модели без необходимости.
+
+## 6. Ограничения текущей реализации
+
+Реализованы Issue Form и fail-closed GitHub Actions intake gate. Gate подтверждает структуру задачи и owner approval, но не запускает LLM и не создаёт ветку/PR. Это сознательное ограничение: в репозитории ещё не выбран и не настроен доверенный provider-specific runner, а существующий MCP token read-only.
+
+Первый supervised coding cycle выполняется одним внешним coding agent под контролем владельца; результат фиксируется в PR. Автоматический model invocation, repair orchestration и PR write adapter будут отдельным следующим шагом после выбора runner и отдельной write identity. Не выдавайте intake gate за готовый автономный runtime.
+
+## 7. Пилотная метрика
+
+Для 3–5 Low-risk задач фиксируйте в docs/ai-agent-pilot-results.md:
+
+| Метрика | Что записывать |
+| --- | --- |
+| Task / PR / SHA | Воспроизводимая ссылка на работу |
+| CI first-pass | SUCCESS/FAIL на первом CI run |
+| Repair attempts | Число попыток на каждую failing check |
+| Human interventions | Где и почему потребовалось вмешательство |
+| Review findings | Количество и severity замечаний |
+| Escaped defects | Дефекты, найденные после PR review/merge |
+| Security/CI policy violations | Должно быть 0 |
+
+Переход к M2 разрешается только после 3–5 завершённых циклов с evidence и отдельного решения владельца. До этого не создавать Coordinator, параллельные Developer agents или shared worktree orchestration.
