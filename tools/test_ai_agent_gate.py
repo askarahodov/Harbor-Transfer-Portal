@@ -86,6 +86,7 @@ class AIAgentGateTests(unittest.TestCase):
         self.assertIn("safety-strategy: drop-sudo", workflow)
         self.assertIn("permission-contents: write", workflow)
         self.assertIn("permission-pull-requests: write", workflow)
+        self.assertIn("git config --local http.https://github.com/.extraheader", workflow)
         self.assertNotIn("permission-administration: write", workflow)
         self.assertIn("tools/ai_agent_patch_gate.py", workflow)
         self.assertNotIn("OPENAI_API_KEY", workflow.split("  create_pr:", 1)[1])
