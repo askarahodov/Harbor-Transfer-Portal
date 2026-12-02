@@ -12,7 +12,7 @@ GitHub Issue (AI-ready form)
 → неодобренная / невалидная / не Low-risk задача получает NO-OP
 → один supervised AI developer
 → inspect issue, ADR, code, tests
-→ ephemeral isolated workspace (без GitHub write token)
+→ ephemeral isolated workspace + local feature branch (без GitHub write token)
 → bounded implementation
 → scoped checks
 → bounded repair (не более 2 попыток на одну failing check)
@@ -64,7 +64,7 @@ GitHub App устанавливается только на Harbor-Transfer-Port
 
 1. Прочитать Issue, AGENTS.md, CONTRIBUTING.md, связанные ADR, docs/architecture.md, docs/security.md, docs/testing.md и фактическую реализацию.
 2. Зафиксировать единственного owner, affected files, dependencies, blast radius и минимальный implementation plan.
-3. Работать только в отдельном ephemeral GitHub Actions workspace на trusted main checkout. Не создавать remote branch, не push и не перезаписывать изменения других участников. Отдельный PR job создаёт feature branch только после patch gate.
+3. Работать только в отдельном ephemeral GitHub Actions workspace на trusted main checkout; workflow заранее создаёт локальную feature branch. Не создавать remote branch, не push и не перезаписывать изменения других участников. Отдельный PR job создаёт remote branch только после patch gate.
 4. Реализовать только scope Issue; не добавлять зависимости и unrelated refactoring без необходимости.
 5. Выбрать проверки по docs/testing.md, выполнить их и сохранить точные команды/результаты.
 6. При падении проверки читать первичный лог, определить root cause и выполнить не более двух repair attempts для одной failing check. После лимита, неясного root cause или security/protocol blocker — остановиться.
