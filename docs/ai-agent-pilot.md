@@ -54,7 +54,7 @@ python3 tools/ai_agent.py setup
 
 1. Goal, Scope, Owner / Role, один GitHub assignee;
 2. Dependencies: `None` или same-repository `#123`; все зависимости закрыты;
-3. Risk level `Low`, все четыре AI-ready guardrail declarations checked;
+3. Risk level `Low`, все пять AI-ready guardrail declarations checked;
 4. выбранные affected areas и полный набор Required Tests;
 5. Acceptance Criteria, Documentation Impact и Definition of Done;
 6. отдельную checked approval для supervised AI execution.
