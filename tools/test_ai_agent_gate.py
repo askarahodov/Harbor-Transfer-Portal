@@ -13,37 +13,37 @@ def make_event(*, approved: bool = True, sender: str = "askarahodov",
         if approved else
         "- [ ] I, repository owner, approve supervised AI execution for this task."
     )
-    body = f"""## Goal
+    body = f"""### Goal
 Deliver a bounded documentation-only change.
 
-## Scope
+### Scope
 In scope: one docs page.
 
-## Owner / Role
+### Owner / Role
 @developer — Technical Writer
 
-## Dependencies
+### Dependencies
 None
 
-## Risk class
+### Risk class
 {risk}
 
-## Risks
+### Risks
 No runtime behavior or secrets are changed.
 
-## Acceptance Criteria
+### Acceptance Criteria
 {acceptance}
 
-## Required Tests
+### Required Tests
 {tests}
 
-## Documentation Impact
+### Documentation Impact
 Update the relevant documentation.
 
-## Definition of Done
+### Definition of Done
 - PR includes evidence.
 
-## AI execution approval
+### AI execution approval
 {approval}
 """
     return {
@@ -94,7 +94,7 @@ class AIAgentGateTests(unittest.TestCase):
     def test_missing_required_section_is_not_eligible(self) -> None:
         event = make_event()
         event["issue"]["body"] = event["issue"]["body"].replace(
-            "## Goal\nDeliver a bounded documentation-only change.\n\n", ""
+            "### Goal\nDeliver a bounded documentation-only change.\n\n", ""
         )
         eligible, reason = evaluate_event(event, "askarahodov")
         self.assertFalse(eligible)
