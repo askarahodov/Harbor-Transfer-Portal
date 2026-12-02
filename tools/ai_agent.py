@@ -71,6 +71,7 @@ BLOCKED_PATHS = (
     "backend/app/api/operations.py",
     "backend/app/domain/imports.py", "backend/app/services/export_", "backend/app/services/import_",
     "backend/app/services/transfer_policy.py", "backend/app/services/key_management.py",
+    "backend/app/services/harbor_profiles.py", "backend/app/services/harbor_browse.py",
     "backend/app/services/registry_client.py",
     "backend/app/services/harbor_client.py", "backend/app/services/skopeo_service.py",
     "backend/app/services/helm_oci_service.py",
@@ -103,7 +104,8 @@ SECRETS = (
 )
 ENV_FAILURES = (
     "command not found", "not recognized as an internal or external command",
-    "modulenotfounderror", "module not found", "npm err! enoent", "not installed",
+    "modulenotfounderror", "module not found", "no module named", "cannot find module",
+    "npm err! enoent", "not installed",
     "no matching distribution found",
 )
 
@@ -523,15 +525,16 @@ def save(root: Path, number: int, data: dict[str, Any]) -> None:
 
 
 def pr_title(task: Task) -> str:
+    title = re.sub(r"^\\[AI\\]\\s*", "", task.title, flags=re.I)
     match = re.match(
-        r"^(feat|fix|docs|chore|refactor|test|build|ci)(?:\([^)]*\))?:\s*(.+)$",
-        task.title,
+        r"^(feat|fix|docs|chore|refactor|test|build|ci)(?:\\([^)]*\\))?:\\s*(.+)$",
+        title,
         re.I,
     )
     if match:
         return f"{match.group(1).lower()}: {match.group(2).strip()}"
     prefix = "docs: " if task.areas == ("documentation",) else "feat: "
-    return prefix + task.title
+    return prefix + title
 
 
 def publish(root: Path, task: Task, worktree: Path, name: str, repairs: int) -> str:
