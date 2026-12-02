@@ -6,7 +6,7 @@ from pathlib import Path
 from tools.ai_agent import AUTH, RISK_OK, Blocked, Task, branch, prompt_file, safe_path, validate
 
 
-def issue(risk="Low", approved=True, safe=True, labels=("ai-ready",)):
+def issue(risk="Low", approved=True, safe=True, labels=("ai-ready",), deps="None", secret=False):
     body = f"""### Goal
 Fix a low-risk validation defect.
 
@@ -17,7 +17,7 @@ Update one backend validator and add a regression test.
 Backend Developer
 
 ### Dependencies
-None
+{deps}
 
 ### Risk level
 {risk}
@@ -49,6 +49,8 @@ Update the guide if behavior changes; otherwise no change.
 ### Supervised AI execution approval
 - [{'x' if approved else ' '}] {AUTH}
 """
+    if secret:
+        body += "\\nExample leaked credential: ghp_" + "a" * 30
     return {
         "number": 901, "title": "fix: validate scoped backend input",
         "url": "https://github.com/askarahodov/Harbor-Transfer-Portal/issues/901",
@@ -74,12 +76,22 @@ class AgentContractTests(unittest.TestCase):
             validate(issue(risk="High"))
         with self.assertRaisesRegex(Blocked, "approval must be checked"):
             validate(issue(approved=False))
+        multiple = issue()
+        multiple["assignees"].append({"login": "second"})
+        with self.assertRaisesRegex(Blocked, "Exactly one"):
+            validate(multiple)
+        with self.assertRaisesRegex(Blocked, "contain a secret"):
+            validate(issue(secret=True))
+        self.assertEqual(validate(issue(deps="Blocked by #77"), {77: "closed"}).deps, (77,))
+        with self.assertRaisesRegex(Blocked, "#77 is not closed"):
+            validate(issue(deps="Blocked by #77"), {77: "open"})
 
     def test_sensitive_paths_are_not_editable(self):
         self.assertTrue(safe_path("backend/app/services/example.py", ("backend",)))
         for path, area in (
             ("tools/ai_agent.py", "backend"),
             ("backend/app/auth/security.py", "backend"),
+            ("backend/app/Auth/security.py", "backend"),
             ("backend/tests/test_bundle_protocol.py", "backend"),
             ("frontend/src/stores/auth.ts", "frontend"),
             ("docs/security.md", "documentation"),
