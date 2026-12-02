@@ -33,6 +33,10 @@ _BLOCKED_PREFIXES = (
     "bundles/",
     "imports/",
     "exports/",
+    "secrets/",
+    "credentials/",
+    "private/",
+    "certs/",
     "docs/adr/",
     "backend/alembic/",
     "backend/app/domain/",
@@ -40,6 +44,11 @@ _BLOCKED_PREFIXES = (
     "backend/app/services/bundle_",
     "backend/app/services/import_",
     "backend/app/services/export_",
+    "backend/app/services/key_",
+    "backend/app/services/signature_",
+    "backend/app/services/crypto_",
+    "backend/tests/test_security_",
+    "backend/tests/test_bundle_",
     "tools/ai_agent_",
     "tools/test_ai_agent_",
 )
@@ -81,7 +90,7 @@ def validate_patch(patch: str) -> list[str]:
             errors.append(f"Binary/generated file cannot be changed by the pilot agent: {path}")
         if path.endswith(_BLOCKED_SUFFIXES):
             errors.append(f"Sensitive/generated file cannot be changed by the pilot agent: {path}")
-        if path.startswith(".env."):
+        if any(part == ".env" or part.startswith(".env.") for part in PurePosixPath(path).parts):
             errors.append(f"Environment file cannot be changed by the pilot agent: {path}")
 
     return errors
