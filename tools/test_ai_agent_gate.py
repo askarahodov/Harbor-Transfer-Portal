@@ -77,7 +77,7 @@ class AIAgentGateTests(unittest.TestCase):
 
     def test_issue_form_generated_heading_levels_are_supported(self) -> None:
         from tools.ai_agent_gate import _sections
-        sections = _sections("### Goal\\nA goal\\n\\n### Scope\\nA scope\\n")
+        sections = _sections(chr(10).join(["### Goal", "A goal", "", "### Scope", "A scope"]))
         self.assertEqual(sections["Goal"], "A goal")
         self.assertEqual(sections["Scope"], "A scope")
 
