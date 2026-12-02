@@ -1,6 +1,6 @@
 SHELL := /bin/sh
 
-.PHONY: help doctor images up start status down logs fmt lint lint-backend typecheck-backend test test-backend test-frontend test-ci-scope dependency-locks-check test-registry-integration test-offline-kit docs-check migrate build compose-config smoke-compose check-foundation
+.PHONY: help doctor images up start status down logs fmt lint lint-backend typecheck-backend test test-backend test-frontend test-ci-scope test-ai-agent ai-agent-setup ai-agent-validate ai-agent-run ai-agent-publish dependency-locks-check test-registry-integration test-offline-kit docs-check migrate build compose-config smoke-compose check-foundation
 
 help:
 	@printf '%s\n' \
@@ -18,6 +18,7 @@ help:
 	  'make test           Запустить backend и frontend tests' \
 	  'make test-backend   Запустить backend tests с application coverage >=70%' \
 	  'make test-frontend  Запустить только frontend tests' \
+	  'make test-ai-agent Запустить тесты контракта AI-агента' \
 	  'make test-ci-scope  Проверить regression-матрицу scoped CI selection' \
 	  'make dependency-locks-check Проверить согласованность dependency lockfiles' \
 	  'make test-registry-integration Проверить реальные Skopeo/Helm через local OCI registry' \
@@ -78,7 +79,10 @@ test-frontend:
 	@test -f frontend/package.json || { echo 'frontend/package.json отсутствует'; exit 2; }
 	cd frontend && npm test
 
-test-ci-scope:
+test-ai-agent:
+	python3 -m unittest tools.test_ai_agent
+
+test-ci-scope: test-ai-agent
 	python3 -m unittest tools.test_ci_scope tools.test_ci_workflow_contract
 
 dependency-locks-check:
@@ -113,6 +117,21 @@ compose-config:
 smoke-compose: test-offline-kit
 	./deploy/smoke-compose.sh
 
+ai-agent-setup:
+	python3 tools/ai_agent.py setup
+
+ai-agent-validate:
+	@test -n "$(ISSUE)" || { echo 'Использование: make ai-agent-validate ISSUE=123'; exit 2; }
+	python3 tools/ai_agent.py validate "$(ISSUE)"
+
+ai-agent-run:
+	@test -n "$(ISSUE)" || { echo 'Использование: make ai-agent-run ISSUE=123 [MAX_REPAIRS=0..2] [PUBLISH=1]'; exit 2; }
+	python3 tools/ai_agent.py run "$(ISSUE)" --max-repairs "$(or $(MAX_REPAIRS),2)" $(if $(filter 1 true yes,$(PUBLISH)),--publish,)
+
+ai-agent-publish:
+	@test -n "$(ISSUE)" || { echo 'Использование: make ai-agent-publish ISSUE=123'; exit 2; }
+	python3 tools/ai_agent.py publish "$(ISSUE)"
+
 check-foundation:
 	@test -f README.md
 	@test -f CONTRIBUTING.md
@@ -129,6 +148,12 @@ check-foundation:
 	@test -f docs/development.md
 	@test -f tools/ci_scope.py
 	@test -f tools/test_ci_scope.py
+	@test -f tools/ai_agent.py
+	@test -f tools/test_ai_agent.py
+	@test -f .github/ISSUE_TEMPLATE/ai-ready-task.yml
+	@test -f .github/ISSUE_TEMPLATE/config.yml
+	@test -f .kilo/agents/harbor-developer.md
+	@test -f docs/ai-agent-pilot.md
 	@test -f tools/check_dependency_locks.py
 	@test -f tools/test_dependency_locks.py
 	@test -f backend/requirements-runtime.lock
