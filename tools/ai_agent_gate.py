@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -78,18 +79,53 @@ def evaluate_event(event: dict[str, Any], repository_owner: str) -> tuple[bool, 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event-file", default=os.environ.get("GITHUB_EVENT_PATH"))
+    parser.add_argument("--issue-number", type=int)
+    parser.add_argument("--sender", default=os.environ.get("GITHUB_ACTOR", ""))
+    parser.add_argument("--context-file")
+    parser.add_argument("--require-eligible", action="store_true")
     parser.add_argument("--repository-owner",
                         default=os.environ.get("GITHUB_REPOSITORY", "").split("/", 1)[0])
     args = parser.parse_args(argv)
-    if not args.event_file:
-        parser.error("--event-file or GITHUB_EVENT_PATH is required")
-    try:
-        event = json.loads(Path(args.event_file).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"Cannot read GitHub event payload: {exc}", file=sys.stderr)
-        return 2
+    if args.issue_number is not None:
+        repository = os.environ.get("GITHUB_REPOSITORY", "")
+        if args.issue_number < 1 or not repository or not args.sender:
+            parser.error("--issue-number requires a positive number, GITHUB_REPOSITORY and --sender")
+        try:
+            response = subprocess.run(
+                ["gh", "api", f"repos/{repository}/issues/{args.issue_number}"],
+                check=True, capture_output=True, text=True,
+            )
+            issue = json.loads(response.stdout)
+        except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+            print(f"Cannot fetch GitHub issue: {exc}", file=sys.stderr)
+            return 2
+        event = {"issue": issue, "sender": {"login": args.sender}}
+    else:
+        if not args.event_file:
+            parser.error("--event-file or GITHUB_EVENT_PATH is required")
+        try:
+            event = json.loads(Path(args.event_file).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"Cannot read GitHub event payload: {exc}", file=sys.stderr)
+            return 2
 
     eligible, reason = evaluate_event(event, args.repository_owner)
+    if eligible and args.context_file:
+        issue = event["issue"]
+        context = {
+            "issue": {
+                "number": issue.get("number"),
+                "title": issue.get("title"),
+                "body": issue.get("body"),
+                "state": issue.get("state"),
+                "html_url": issue.get("html_url"),
+            },
+            "sender": event.get("sender"),
+        }
+        Path(args.context_file).write_text(
+            json.dumps(context, ensure_ascii=False, indent=2) + "\\n",
+            encoding="utf-8",
+        )
     summary = f"## AI Agent Intake\n\n- Eligible: **{'YES' if eligible else 'NO'}**\n- {reason}\n"
     print(summary, end="")
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -101,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
         with Path(output_path).open("a", encoding="utf-8") as handle:
             handle.write(f"eligible={'true' if eligible else 'false'}\n")
     # Unapproved and non-eligible tasks are safe no-ops; no write credentials exist.
-    return 0
+    return 1 if args.require_eligible and not eligible else 0
 
 
 if __name__ == "__main__":
