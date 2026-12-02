@@ -142,6 +142,7 @@ jobs:
           path: .ai-agent
 
       - name: Materialize Codex result without shell interpolation
+        id: materialize
         env:
           CODEX_RESULT: ${{ needs.codex.outputs.result }}
         run: |
@@ -153,15 +154,24 @@ jobs:
           result = json.loads(os.environ["CODEX_RESULT"])
           patch = result.get("patch")
           summary = result.get("summary")
-          if not isinstance(patch, str) or not patch.strip():
-              raise SystemExit("Codex returned an empty patch")
+          if not isinstance(patch, str):
+              raise SystemExit("Codex result has no patch string")
           if not isinstance(summary, str) or not summary.strip():
               raise SystemExit("Codex returned an empty summary")
+          if not patch.strip():
+              with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as handle:
+                  handle.write("## AI Agent Run\\n\\nCodex stopped without a patch. No PR was created.\\n\\n")
+                  handle.write(summary)
+              print("::notice::Codex returned no patch; no PR created.")
+              Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8").write("has_patch=false\\n")
+              raise SystemExit(0)
           Path("agent.patch").write_text(patch, encoding="utf-8")
           Path("agent-summary.md").write_text(summary, encoding="utf-8")
+          Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8").write("has_patch=true\\n")
           PY
 
       - name: Validate patch paths and added content
+        if: steps.materialize.outputs.has_patch == 'true'
         run: |
           set -euo pipefail
           python tools/ai_agent_patch_gate.py agent.patch
@@ -174,6 +184,7 @@ jobs:
           git diff --stat
 
       - name: Create least-privilege GitHub App token
+        if: steps.materialize.outputs.has_patch == 'true'
         id: app-token
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
@@ -185,6 +196,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Commit and open draft pull request
+        if: steps.materialize.outputs.has_patch == 'true'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
