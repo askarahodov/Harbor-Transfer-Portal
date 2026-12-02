@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from tools.ai_agent_gate import evaluate_event
+from tools.ai_agent_patch_gate import validate_patch
 
 
 def make_event(*, approved: bool = True, sender: str = "askarahodov",
@@ -80,6 +81,36 @@ class AIAgentGateTests(unittest.TestCase):
         sections = _sections(chr(10).join(["### Goal", "A goal", "", "### Scope", "A scope"]))
         self.assertEqual(sections["Goal"], "A goal")
         self.assertEqual(sections["Scope"], "A scope")
+
+    def test_patch_gate_allows_scoped_application_change(self) -> None:
+        patch = (
+            "diff --git a/backend/app/services/example.py b/backend/app/services/example.py\\n"
+            "--- a/backend/app/services/example.py\\n"
+            "+++ b/backend/app/services/example.py\\n"
+            "@@ -1 +1 @@\\n"
+            "-return 1\\n"
+            "+return 2\\n"
+        )
+        self.assertEqual(validate_patch(patch), [])
+
+    def test_patch_gate_blocks_protected_security_and_workflow_paths(self) -> None:
+        for path in ("docs/security.md", ".github/workflows/ci.yml",
+                     "backend/app/domain/model.py", "deploy/compose.yaml"):
+            patch = f"diff --git a/{path} b/{path}\\n--- a/{path}\\n+++ b/{path}\\n"
+            self.assertTrue(validate_patch(patch), path)
+
+    def test_patch_gate_blocks_private_keys_and_github_tokens(self) -> None:
+        for secret in ("-----BEGIN PRIVATE KEY-----", "github_pat_abcdefghijklmnopqrstuvwxyz123456"):
+            patch = (
+                "diff --git a/docs/example.md b/docs/example.md\\n"
+                "--- a/docs/example.md\\n+++ b/docs/example.md\\n"
+                f"+{secret}\\n"
+            )
+            self.assertTrue(validate_patch(patch), secret)
+
+    def test_patch_gate_blocks_traversal_paths(self) -> None:
+        patch = "diff --git a/../secret b/../secret\\n--- a/../secret\\n+++ b/../secret\\n"
+        self.assertTrue(validate_patch(patch))
 
     def test_owner_approved_low_risk_complete_issue_is_eligible(self) -> None:
         eligible, reason = evaluate_event(make_event(), "askarahodov")
