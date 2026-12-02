@@ -44,6 +44,9 @@ def evaluate_event(event: dict[str, Any], repository_owner: str) -> tuple[bool, 
         return False, "Pull requests are not eligible; dispatch an Issue only."
     if issue.get("state") != "open":
         return False, "Issue is not open."
+    title = issue.get("title")
+    if not isinstance(title, str) or not title.startswith("[AI-READY]"):
+        return False, "Issue title must start with [AI-READY]."
     body = issue.get("body")
     if not isinstance(body, str) or not body.strip():
         return False, "Issue body is empty."
