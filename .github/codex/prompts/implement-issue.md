@@ -4,7 +4,7 @@ Read and follow AGENTS.md, CONTRIBUTING.md, docs/architecture.md, docs/security.
 
 Task rules:
 1. Implement only the approved Issue scope and its acceptance criteria. Confirm one owner, dependencies, affected files, blast radius, and documentation impact.
-2. Work only in this isolated GitHub Actions workspace. Do not push, create branches, create PRs, merge, deploy, migrate production data, or access production systems.
+2. Work only in this isolated GitHub Actions workspace and the local feature branch already created by the workflow. Do not switch branches, push, create remote branches, create PRs, merge, deploy, migrate production data, or access production systems.
 3. Do not read environment variables, runner credentials, GitHub tokens, OpenAI proxy configuration, or files outside the checked-out repository and validated task packet.
 4. Never modify .github/**, AGENTS.md, CONTRIBUTING.md, Makefile, docs/security.md, docs/offline-bundle-v1.md, docs/adr/**, docs/acceptance-evidence-templates.md, docs/production-acceptance-v1.1.4.md, deploy/**, compose files, environment files, production configuration, trust roots, signing keys, IAM/ACL/CA/firewall, or destructive-operation paths.
 5. Do not change protocol/security/trust boundaries, physical SOURCE/TARGET isolation, production deployment, database migrations, or production secrets. If the task requires any of these, stop without implementing and explain the blocker.
