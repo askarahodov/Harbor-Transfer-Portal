@@ -66,6 +66,41 @@ chore: update developer tooling
 9. Обновляйте документацию в той же итерации, если изменился контракт, эксплуатация или архитектура.
 10. Останавливайтесь только при реальном blocker; не придумывайте реализацию для нерешённого security/protocol решения.
 
+## AI-ready задачи и границы supervised-агента
+
+Подключение AI-разработчика допускается только через явный opt-in. Задача попадает в очередь агента **только** при наличии label `ai-ready`; отсутствие label означает, что агент её не берёт, даже если она READY и высокоприоритетная.
+
+### Что допускается в `ai-ready`
+
+- низкорисковые инженерные изменения: багфиксы с воспроизведением, тесты, документация, CI/tooling, небольшие улучшения без смены контрактов;
+- задачи с известным owner, который примет результат;
+- задачи, где область изменений и required checks понятны из Issue.
+
+Шаблон: `.github/ISSUE_TEMPLATE/ai-ready-task.yml`.
+
+### Что не допускается в `ai-ready` (label снимается)
+
+- production/physical acceptance, реальные корпоративные контуры, чистые хосты и sign-offs;
+- работа с секретами: Harbor credentials, JWT secret, signing/CA private keys, production backups, credential-bearing URL;
+- изменения protocol/security contracts: Offline Bundle format, trust roots, signature verification, import ordering, overwrite/conflict behavior, runtime boundary;
+- breaking API/DB migrations и destructive операции;
+- задачи без owner или с неясным acceptance.
+
+Такие задачи оформляются обычным Issue и выполняются человеком с ревью.
+
+### Границы repair loop
+
+Агент исправляет ошибки ограниченно и останавливается, когда дальнейшая работа требует решения человека:
+
+- не более **3** итераций исправления одной и той же причины;
+- остановка при повторяющейся ошибке, неясном root cause, флаки-тесте или необходимости ослабить проверку;
+- запрещено «зеленить» CI удалением/ослаблением тестов, `continue-on-error`, skip и подавлением линтера;
+- merge в `main`, production deploy/migrations, изменение secrets/IAM/ACL/CA/firewall и объявление приёмки — всегда человек.
+
+### Write-доступ
+
+Локальный GitHub MCP token остаётся **read-only** (`GITHUB_READ_ONLY=1`, `tools/setup-github-mcp-secret.sh`). Автоматизация push/PR допустима только через отдельную ограниченную identity с минимальным scope; расширять read-only token ради удобства нельзя.
+
 ## Локальная конфигурация
 
 Для первого source-запуска используйте `run.sh` (Linux) или `run.cmd` (Windows): они создают `.env` из шаблона, если его нет. Для developer CLI можно предварительно выполнить `python3 tools/dev.py setup` (Windows `py -3 tools/dev.py setup`). Файл `.env` игнорируется Git. Placeholder значения из `.env.example` не являются действительными production credentials.

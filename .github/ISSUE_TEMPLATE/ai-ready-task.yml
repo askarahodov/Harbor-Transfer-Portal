@@ -1,0 +1,101 @@
+name: AI-ready engineering task
+description: Низкорисовая инженерная задача, допустимая к supervised AI-execution (label ai-ready)
+title: "[ai-ready] "
+labels: ["ai-ready"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Заполняйте только задачи, которые действительно можно отдать supervised AI-агенту.
+        Задачи с production/physical acceptance, секретами, protocol-breaking решениями и внешними зависимостями сюда не подходят — используйте обычный Issue.
+  - type: input
+    id: goal
+    attributes:
+      label: Goal
+      description: Одно предложение — какой результат должен быть достигнут.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: Что входит и что явно НЕ входит. Перечислите affected files/области.
+      placeholder: |
+        Входит: ...
+        Не входит: ...
+    validations:
+      required: true
+  - type: input
+    id: owner
+    attributes:
+      label: Owner / Role
+      description: Кто отвечает за задачу и приёмку (владелец изменения).
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies
+      description: Связанные issues/PR/ADR, блокеры. Напишите "нет", если зависимостей нет.
+    validations:
+      required: true
+  - type: textarea
+    id: risks
+    attributes:
+      label: Risks / Blast radius
+      description: Что может сломаться, какие trust boundaries затрагиваются.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Проверяемые пункты, по которым задача считается выполненной.
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: tests
+    attributes:
+      label: Required Tests
+      description: Какие scoped-проверки обязательны (см. docs/testing.md). Укажите, что остаётся на CI.
+      placeholder: |
+        Локально: ...
+        GitHub CI: ...
+    validations:
+      required: true
+  - type: textarea
+    id: docs
+    attributes:
+      label: Documentation Impact
+      description: Какие документы нужно обновить. Напишите "нет", если не требуется.
+    validations:
+      required: true
+  - type: checkboxes
+    id: ai-ready-declaration
+    attributes:
+      label: AI-ready declaration
+      description: Все пункты обязательны. Пункты делают задачу непригодной для автономного агента.
+      options:
+        - label: Задача не требует production/physical acceptance, реальных контуров и секретов
+          required: true
+        - label: Задача не меняет protocol/security contracts (bundle format, trust roots, import ordering, overwrite/conflict, runtime boundary)
+          required: true
+        - label: Merge и production-действия остаются за человеком
+          required: true
+        - label: У задачи есть владелец, который примет результат
+          required: true
+  - type: textarea
+    id: definition-of-done
+    attributes:
+      label: Definition of Done
+      description: Что должно быть истинно, чтобы задача закрылась.
+      placeholder: |
+        - [ ] scope выполнен полностью
+        - [ ] необходимые проверки и CI зелёные на итоговом SHA
+        - [ ] docs синхронизированы
+        - [ ] нет известных BLOCKER/HIGH
+    validations:
+      required: true

@@ -1,0 +1,53 @@
+name: Bug report
+description: Сообщить о воспроизводимой ошибке
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Не прикладывайте секреты: пароли, токены, приватные ключи, `.env`, credential-bearing URL и бэкапы. См. `docs/security.md`.
+  - type: input
+    id: version
+    attributes:
+      label: Version / SHA
+      description: Продуктовая версия (`/api/health`) и Git revision (`git rev-parse HEAD`).
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS/архитектура, Docker Desktop/Engine, контур (SOURCE/TARGET), способ запуска.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Что произошло фактически. Приложите безопасные фрагменты логов без секретов.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Suspected area / impact
+      description: Где, по вашему мнению, проблема и насколько она критична (data/security/UX).
+    validations:
+      required: false
