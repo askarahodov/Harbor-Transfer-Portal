@@ -25,6 +25,7 @@ _BLOCKED_EXACT = {
 }
 _BLOCKED_PREFIXES = (
     ".github/",
+    ".ai-agent/",
     "deploy/",
     "data/",
     "artifacts/",
