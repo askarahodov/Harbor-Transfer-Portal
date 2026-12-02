@@ -3,7 +3,9 @@
 Все заметные пользователю изменения Harbor Transfer Portal документируются здесь.
 Проект следует Semantic Versioning для продуктовых релизов.
 
-## 1.1.4 - готовится к выпуску
+## 1.1.4 - опубликован 2026-12-01
+
+[GitHub Release v1.1.4](https://github.com/askarahodov/Harbor-Transfer-Portal/releases/tag/v1.1.4) · tag `v1.1.4` → `bdf4306ba0d962974667f1be44e407381fe65378` · offline kit SHA-256 `9010abd53cffa31dd42657f6ea804892a660d250a4f6020a374ab4042b025a70`.
 
 ### Исправлено
 
@@ -20,7 +22,7 @@
 - Добавлен bounded signed bundle streaming profile (128 MiB в Protocol CI) и актуализирована документация (#606, #602).
 - Кандидат переводит backend на Alpine 3.24, Python 3.12.16, Skopeo 1.20.1 и Helm 4.3.2; обновляет метаданные offline kit, фиксирует пропущенную runtime зависимость и запрещает автоматическое разрешение неприкреплённых зависимостей при сборке (#610, #611).
 
-Независимая внешняя приёмка отслеживается в #575; релизная квалификация — в #607.
+Инженерная квалификация и публикация подтверждены CI `46632435357`, Security Scan `46632435341`, GHCR publish `46633626165` и Release workflow `46646590137`. Проверка опубликованных GHCR digest и HIGH/CRITICAL policy завершилась успешно. Независимая внешняя приёмка v1.1.4 отслеживается в [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575); production deployment не выполнялся.
 
 ## 1.1.3 - 2026-11-30
 
