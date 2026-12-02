@@ -117,7 +117,7 @@ jobs:
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
           prompt-file: .github/codex/prompts/implement-issue.md
           output-schema-file: .github/codex/schemas/agent-result.json
-          sandbox: workspace-write
+          permission-profile: ":workspace"
           safety-strategy: drop-sudo
           allow-users: askarahodov
 
