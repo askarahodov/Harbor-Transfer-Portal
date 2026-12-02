@@ -160,14 +160,14 @@ jobs:
               raise SystemExit("Codex returned an empty summary")
           if not patch.strip():
               with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as handle:
-                  handle.write("## AI Agent Run\\n\\nCodex stopped without a patch. No PR was created.\\n\\n")
+                  handle.write("## AI Agent Run\n\nCodex stopped without a patch. No PR was created.\n\n")
                   handle.write(summary)
               print("::notice::Codex returned no patch; no PR created.")
-              Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8").write("has_patch=false\\n")
+              Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8").write("has_patch=false\n")
               raise SystemExit(0)
           Path("agent.patch").write_text(patch, encoding="utf-8")
           Path("agent-summary.md").write_text(summary, encoding="utf-8")
-          Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8").write("has_patch=true\\n")
+          Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8").write("has_patch=true\n")
           PY
 
       - name: Validate patch paths and added content
