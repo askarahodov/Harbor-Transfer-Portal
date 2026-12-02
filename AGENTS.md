@@ -62,7 +62,6 @@ Issue можно считать **инженерно завершённой** т
 
 Для допуска задачи и порядка supervised single-agent исполнения следуйте [docs/ai-agent-workflow.md](docs/ai-agent-workflow.md). AI execution разрешается только для Low-risk Issue после явного одобрения владельца репозитория; intake workflow не выдаёт агенту write permissions и не заменяет ручной review/merge gate.
 
-
 Без дополнительного решения владельца допустимо: анализ, изменение кода/тестов/docs в feature branch, локальные targeted checks, создание commits/PR и исправление ошибок CI. Не выполнять автоматически: merge в `main`, production deploy, production DB migrations, destructive data operations, изменение production secrets/IAM/ACL/CA/firewall, ослабление security policy, breaking protocol/API changes и объявление региональной приёмки GO.
 
 После зелёной задачи выбирайте следующую **READY** Issue по приоритету P0 (data/security/production outage) → P1 (core failure) → P2 (feature) → P3 (debt), учитывая dependencies и release boundary. Если работа требует недоступной инфраструктуры/credentials или явно рискованного утверждения — остановитесь и предъявите конкретный blocker, а не имитируйте проверку.
