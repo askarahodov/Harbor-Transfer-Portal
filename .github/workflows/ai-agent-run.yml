@@ -1,0 +1,216 @@
+name: AI Agent Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Open, owner-approved Low-risk GitHub issue number
+        required: true
+        type: number
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: ai-agent-run-${{ inputs.issue_number }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate owner-approved task
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    outputs:
+      context_ready: ${{ steps.validate.outputs.eligible }}
+    steps:
+      - name: Checkout trusted workflow and gate
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - name: Check required repository secrets exist
+        env:
+          HAS_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY != '' }}
+          HAS_AGENT_APP_ID: ${{ secrets.AI_AGENT_APP_ID != '' }}
+          HAS_AGENT_APP_PRIVATE_KEY: ${{ secrets.AI_AGENT_APP_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          test "$HAS_OPENAI_API_KEY" = "true" || { echo "Missing OPENAI_API_KEY repository secret" >&2; exit 1; }
+          test "$HAS_AGENT_APP_ID" = "true" || { echo "Missing AI_AGENT_APP_ID repository secret" >&2; exit 1; }
+          test "$HAS_AGENT_APP_PRIVATE_KEY" = "true" || { echo "Missing AI_AGENT_APP_PRIVATE_KEY repository secret" >&2; exit 1; }
+
+      - name: Validate Issue and write task context
+        id: validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          python tools/ai_agent_gate.py \
+            --issue-number "$ISSUE_NUMBER" \
+            --sender "$GITHUB_ACTOR" \
+            --context-file "$RUNNER_TEMP/ai-agent-task.json" \
+            --require-eligible
+
+      - name: Upload validated task context
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ai-agent-task-context-${{ github.run_id }}
+          path: ${{ runner.temp }}/ai-agent-task.json
+          if-no-files-found: error
+          retention-days: 1
+
+  codex:
+    name: One supervised Codex developer
+    needs: validate
+    if: needs.validate.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.run_codex.outputs.final-message }}
+    steps:
+      - name: Checkout trusted base
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Download validated task context
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ai-agent-task-context-${{ github.run_id }}
+          path: .ai-agent
+
+      - name: Python 3.12 and backend dependencies
+        uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: '3.12'
+
+      - name: Install locked backend dependencies and documentation parser
+        run: |
+          set -euo pipefail
+          python -m pip install -r backend/requirements-dev.lock
+          python -m pip install --no-deps --no-build-isolation ./backend
+          python -m pip install pyyaml==6.0.3
+
+      - name: Node.js 20 and frontend dependencies
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Run one bounded Codex implementation
+        id: run_codex
+        uses: openai/codex-action@306c6a196a99dcc6582530c396a19d2672d5e9ec # v1.14
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          prompt-file: .github/codex/prompts/implement-issue.md
+          output-schema-file: .github/codex/schemas/agent-result.json
+          sandbox: workspace-write
+          safety-strategy: drop-sudo
+          allow-users: askarahodov
+
+  create_pr:
+    name: Validate patch and open draft PR
+    needs: [validate, codex]
+    if: needs.validate.result == 'success' && needs.codex.outputs.result != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted base
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Download validated task context
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ai-agent-task-context-${{ github.run_id }}
+          path: .ai-agent
+
+      - name: Materialize Codex result without shell interpolation
+        env:
+          CODEX_RESULT: ${{ needs.codex.outputs.result }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          result = json.loads(os.environ["CODEX_RESULT"])
+          patch = result.get("patch")
+          summary = result.get("summary")
+          if not isinstance(patch, str) or not patch.strip():
+              raise SystemExit("Codex returned an empty patch")
+          if not isinstance(summary, str) or not summary.strip():
+              raise SystemExit("Codex returned an empty summary")
+          Path("agent.patch").write_text(patch, encoding="utf-8")
+          Path("agent-summary.md").write_text(summary, encoding="utf-8")
+          PY
+
+      - name: Validate patch paths and added content
+        run: |
+          set -euo pipefail
+          python tools/ai_agent_patch_gate.py agent.patch
+          git apply --check agent.patch
+          git apply agent.patch
+          git add -N --all
+          git diff --check
+          test -n "$(git diff --name-only)"
+          git diff --stat
+
+      - name: Create least-privilege GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.AI_AGENT_APP_ID }}
+          private-key: ${{ secrets.AI_AGENT_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: Harbor-Transfer-Portal
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Commit and open draft pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          issue_title="$(python -c 'import json; print(json.load(open(".ai-agent/ai-agent-task.json"))["issue"]["title"].replace("\n", " "))')"
+          issue_url="$(python -c 'import json; print(json.load(open(".ai-agent/ai-agent-task.json"))["issue"]["html_url"])')"
+          branch="ai/issue-${ISSUE_NUMBER}-${RUN_ID}"
+
+          git switch -c "$branch"
+          git add --all
+          git diff --cached --check
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "feat: implement approved AI task #${ISSUE_NUMBER}"
+          git push origin "$branch"
+
+          {
+            printf 'Closes #%s\n\n' "$ISSUE_NUMBER"
+            printf 'Source Issue: %s\n\n' "$issue_url"
+            printf '## AI implementation summary\n\n'
+            cat agent-summary.md
+            printf '\n\n## Safety and validation\n\n'
+            printf '%s\n' '- Created by the supervised Codex workflow.'
+            printf '%s\n' '- Patch passed the pilot path/secret gate.'
+            printf '%s\n' '- CI and human review are required; no merge or deployment was performed.'
+          } > "$RUNNER_TEMP/pr-body.md"
+
+          gh pr create \
+            --draft \
+            --base main \
+            --head "$branch" \
+            --title "[AI] #${ISSUE_NUMBER}: ${issue_title}" \
+            --body-file "$RUNNER_TEMP/pr-body.md"
