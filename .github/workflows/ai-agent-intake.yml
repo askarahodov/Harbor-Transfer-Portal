@@ -23,8 +23,4 @@ jobs:
           persist-credentials: false
 
       - name: Validate explicit owner approval and task contract
-        env:
-          GITHUB_EVENT_PATH: ${{ github.event_path }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_STEP_SUMMARY: ${{ github.step_summary }}
         run: python3 tools/ai_agent_gate.py
