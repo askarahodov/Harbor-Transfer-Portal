@@ -69,3 +69,4 @@ Until every required gate is signed, production verdict remains **NO-GO**. No pr
 - Release engineering and public release notes reconciliation: [#607](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/607).
 - Detailed Windows procedure: [windows-offline-acceptance.md](windows-offline-acceptance.md).
 - Nexus regional procedure: [nexus-regional-acceptance-runbook.md](nexus-regional-acceptance-runbook.md).
+- Plain-language regional Gate C evidence collection: [gate-c-regional-evidence-guide.md](gate-c-regional-evidence-guide.md).

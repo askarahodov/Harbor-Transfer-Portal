@@ -5,6 +5,8 @@
 > Для опубликованного v1.1.4 внешняя региональная Gate C остаётся `BLOCKED / NOT VERIFIED` до evidence с корпоративных Nexus и подписей operator/security/owner; актуальный статус — [production acceptance v1.1.4](production-acceptance-v1.1.4.md) и [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575).
 > Документ остаётся исполняемым протоколом и формой сбора доказательств, но **не** свидетельством доступа к корпоративным системам. Nexus workflow выпущен в v1.1.0 ([PR #503](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/503)), наследующем #501.
 
+**Пошаговая инструкция по сбору и оформлению региональных доказательств простым языком:** [Gate C — regional evidence guide](gate-c-regional-evidence-guide.md). Она дополняет технический runbook и не меняет правила NO-GO без реальных evidence и подписей.
+
 Область: [#429](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/429),
 [#435](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/435),
 [#436](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/436).
