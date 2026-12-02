@@ -91,7 +91,8 @@ jobs:
         env:
           ISSUE_NUMBER: ${{ inputs.issue_number }}
           RUN_ID: ${{ github.run_id }}
-        run: git switch -c "ai/issue-${ISSUE_NUMBER}-${RUN_ID}"
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: git switch -c "ai/issue-${ISSUE_NUMBER}-${RUN_ID}-${RUN_ATTEMPT}"
 
       - name: Python 3.12 and backend dependencies
         uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
@@ -216,11 +217,12 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           issue_title="$(python -c 'import json; print(json.load(open(".ai-agent/ai-agent-task.json"))["issue"]["title"].replace("\n", " "))')"
           issue_url="$(python -c 'import json; print(json.load(open(".ai-agent/ai-agent-task.json"))["issue"]["html_url"])')"
-          branch="ai/issue-${ISSUE_NUMBER}-${RUN_ID}"
+          branch="ai/issue-${ISSUE_NUMBER}-${RUN_ID}-${RUN_ATTEMPT}"
 
           git switch -c "$branch"
           git add --all
