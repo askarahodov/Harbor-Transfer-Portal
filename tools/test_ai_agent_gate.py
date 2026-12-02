@@ -140,6 +140,13 @@ class AIAgentGateTests(unittest.TestCase):
         self.assertFalse(eligible)
         self.assertIn("only Low", reason)
 
+    def test_pull_request_payload_is_not_eligible(self) -> None:
+        event = make_event()
+        event["issue"]["pull_request"] = {"url": "https://api.github.com/pulls/123"}
+        eligible, reason = evaluate_event(event, "askarahodov")
+        self.assertFalse(eligible)
+        self.assertIn("Pull requests", reason)
+
     def test_closed_issue_is_not_eligible(self) -> None:
         eligible, reason = evaluate_event(make_event(state="closed"), "askarahodov")
         self.assertFalse(eligible)
