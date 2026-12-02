@@ -123,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
             "sender": event.get("sender"),
         }
         Path(args.context_file).write_text(
-            json.dumps(context, ensure_ascii=False, indent=2) + "\\n",
+            json.dumps(context, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
     summary = f"## AI Agent Intake\n\n- Eligible: **{'YES' if eligible else 'NO'}**\n- {reason}\n"
