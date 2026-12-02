@@ -30,6 +30,7 @@
   - [Offline lifecycle](/docs/offline-lifecycle.md)
   - [Development](/docs/development.md)
   - [Testing и CI](/docs/testing.md)\n  - [Supervised AI workflow](/docs/ai-agent-workflow.md)
+  - [AI pilot results](/docs/ai-agent-pilot-results.md)
   - [Release notes v1.0.0](/docs/release-notes-v1.0.0.md)
   - [Nexus setup для RC](/docs/nexus-setup.md)
   - [Nexus release candidate — статус и приёмка](/docs/nexus-release-readiness-2026-11-03.md)
