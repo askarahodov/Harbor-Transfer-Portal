@@ -195,6 +195,15 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
+      - name: Configure scoped GitHub App push authentication
+        if: steps.materialize.outputs.has_patch == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          auth_header="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_header"
+
       - name: Commit and open draft pull request
         if: steps.materialize.outputs.has_patch == 'true'
         env:
