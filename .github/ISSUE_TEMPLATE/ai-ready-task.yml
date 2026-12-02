@@ -112,6 +112,8 @@ body:
           required: true
         - label: У задачи есть владелец, который примет результат
           required: true
+        - label: Задача не требует breaking API/DB migrations, destructive operations или изменений IAM/ACL/CA/firewall
+          required: true
   - type: textarea
     id: definition-of-done
     attributes:
