@@ -100,8 +100,30 @@ class CiScopeTest(TestCase):
         root = self._root()
         self.assertEqual(
             classify_paths(["backend/app/__init__.py"], root=root),
-            Scope(backend=True, integration=True),
+            Scope(
+                backend=True,
+                frontend=True,
+                protocol=True,
+                security=True,
+                integration=True,
+                compose=True,
+                docs=True,
+                nexus_e2e=True,
+            ),
         )
+
+    def test_version_change_does_not_invent_missing_components(self):
+        root = self._root(
+            backend=False,
+            frontend=False,
+            protocol=False,
+            security=False,
+            integration=False,
+            compose=False,
+            docs=False,
+            nexus_e2e=False,
+        )
+        self.assertEqual(classify_paths(["backend/app/__init__.py"], root=root), Scope())
 
     def test_runtime_dependency_graph_runs_security_and_transfer_integration(self):
         root = self._root()

@@ -48,7 +48,7 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --break-system-packages 'pyyaml==6.0.3'
 
       - name: Проверить regression scoped CI и dev launcher
-        run: python3 -m unittest tools.test_ci_scope tools.test_dev tools.test_ci_workflow_contract tools.test_qualification_cleanup
+        run: python3 -m unittest tools.test_ci_scope tools.test_dev tools.test_ci_workflow_contract tools.test_qualification_cleanup tools.test_prepare_release
 
       - name: Install uv
         uses: astral-sh/setup-uv@v6
@@ -187,6 +187,11 @@ jobs:
 
       - name: Protocol тесты
         run: cd backend && python -m pytest tests/test_bundle_protocol.py tests/test_bundle_schema.py tests/test_bundle_package_service.py
+
+      - name: Profile signed bundle streaming (128 MiB)
+        env:
+          HTP_BUNDLE_PROFILE_MIB: '128'
+        run: cd backend && python -m pytest -s tests/test_bundle_package_performance.py
 
   security:
     name: Security — проверка уязвимостей
