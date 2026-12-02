@@ -328,10 +328,10 @@ def safe_path(path: str, areas: Sequence[str]) -> bool:
     if lowered.startswith("/") or ".." in Path(path).parts or lowered in blocked_files:
         return False
     if any(lowered.startswith(x.casefold()) for x in BLOCKED_PATHS) or re.match(
-        r"^docs/production-acceptance-.*\\.md$", lowered
+        r"^docs/production-acceptance-.*\.md$", lowered
     ):
         return False
-    if re.search(r"(^|/)\\.env($|\\.)|\\.(pem|key|p12|pfx|db|sqlite|sqlite3)$", lowered):
+    if re.search(r"(^|/)\.env($|\.)|\.(pem|key|p12|pfx|db|sqlite|sqlite3)$", lowered):
         return False
     return any(
         path == prefix or (prefix.endswith("/") and path.startswith(prefix))
@@ -529,9 +529,9 @@ def save(root: Path, number: int, data: dict[str, Any]) -> None:
 
 
 def pr_title(task: Task) -> str:
-    title = re.sub(r"^\\[AI\\]\\s*", "", task.title, flags=re.I)
+    title = re.sub(r"^\[AI\]\s*", "", task.title, flags=re.I)
     match = re.match(
-        r"^(feat|fix|docs|chore|refactor|test|build|ci)(?:\\([^)]*\\))?:\\s*(.+)$",
+        r"^(feat|fix|docs|chore|refactor|test|build|ci)(?:\([^)]*\))?:\s*(.+)$",
         title,
         re.I,
     )
