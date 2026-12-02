@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 
+import yaml
 from tools.ai_agent_gate import evaluate_event
 from tools.ai_agent_patch_gate import validate_patch
 
@@ -55,6 +57,26 @@ Update the relevant documentation.
 
 
 class AIAgentGateTests(unittest.TestCase):
+    def test_agent_workflows_and_issue_form_are_valid_yaml(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        for relative in (
+            ".github/ISSUE_TEMPLATE/ai-ready.yml",
+            ".github/workflows/ai-agent-intake.yml",
+            ".github/workflows/ai-agent-run.yml",
+        ):
+            with self.subTest(path=relative):
+                parsed = yaml.safe_load((root / relative).read_text(encoding="utf-8"))
+                self.assertIsInstance(parsed, dict)
+
+    def test_codex_result_schema_is_valid_json(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        schema = json.loads(
+            (root / ".github/codex/schemas/agent-result.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(schema["required"], ["patch", "summary"])
+        self.assertEqual(schema["properties"]["patch"]["type"], "string")
+        self.assertEqual(schema["properties"]["summary"]["type"], "string")
+
     def test_issue_form_contains_complete_agent_task_contract(self) -> None:
         root = Path(__file__).resolve().parents[1]
         form = (root / ".github/ISSUE_TEMPLATE/ai-ready.yml").read_text(encoding="utf-8")
