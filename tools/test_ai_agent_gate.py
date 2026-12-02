@@ -146,6 +146,34 @@ class AIAgentGateTests(unittest.TestCase):
         ])
         self.assertTrue(validate_patch(patch))
 
+    def test_patch_gate_blocks_git_metadata_and_symlinks(self) -> None:
+        for path in (".git/hooks/pre-commit", ".git/config"):
+            patch = chr(10).join([
+                f"diff --git a/{path} b/{path}",
+                f"--- a/{path}",
+                f"+++ b/{path}",
+            ])
+            self.assertTrue(validate_patch(patch), path)
+        symlink_patch = chr(10).join([
+            "diff --git a/link b/link",
+            "new file mode 120000",
+            "--- /dev/null",
+            "+++ b/link",
+            "+.git/hooks",
+        ])
+        self.assertTrue(validate_patch(symlink_patch))
+
+    def test_patch_gate_checks_both_sides_of_renames(self) -> None:
+        patch = chr(10).join([
+            "diff --git a/.github/workflows/ci.yml b/docs/ci-notes.md",
+            "similarity index 100%",
+            "rename from .github/workflows/ci.yml",
+            "rename to docs/ci-notes.md",
+            "--- a/.github/workflows/ci.yml",
+            "+++ b/docs/ci-notes.md",
+        ])
+        self.assertTrue(validate_patch(patch))
+
     def test_patch_gate_blocks_traversal_paths(self) -> None:
         patch = chr(10).join([
             "diff --git a/../secret b/../secret",
