@@ -11,6 +11,9 @@ _BLOCKED_EXACT = {
     "AGENTS.md",
     "CONTRIBUTING.md",
     "Makefile",
+    ".git",
+    ".gitmodules",
+    ".gitattributes",
     ".gitignore",
     "backend/pyproject.toml",
     "frontend/package.json",
@@ -30,6 +33,7 @@ _BLOCKED_EXACT = {
 }
 _BLOCKED_PREFIXES = (
     ".github/",
+    ".git/",
     ".ai-agent/",
     "deploy/",
     "data/",
@@ -76,10 +80,11 @@ def validate_patch(patch: str) -> list[str]:
     errors: list[str] = []
     paths: list[str] = []
     for line in patch.splitlines():
-        if line.startswith("+++ b/"):
+        if line.startswith("--- a/") or line.startswith("+++ b/"):
             raw_path = line[6:]
             path = PurePosixPath(raw_path)
-            if path.is_absolute() or ".." in path.parts or "\\" in raw_path:
+            if (path.is_absolute() or ".." in path.parts or "\\" in raw_path
+                    or not re.fullmatch(r"[A-Za-z0-9._/-]+", raw_path)):
                 errors.append(f"Unsafe patch path: {raw_path}")
                 continue
             paths.append(raw_path)
@@ -88,6 +93,8 @@ def validate_patch(patch: str) -> list[str]:
             if any(pattern.search(added_line) for pattern in _SECRET_PATTERNS):
                 errors.append("Added patch content resembles a credential/private key.")
 
+    if "new file mode 120000" in patch or "mode change 120000" in patch:
+        errors.append("Symlink changes are not allowed in the supervised pilot.")
     if "GIT binary patch" in patch:
         errors.append("Binary file changes are not allowed in the supervised pilot.")
     if not paths:
