@@ -6,8 +6,6 @@ services:
       args:
         RELEASE_VERSION: ${PORTAL_VERSION:-dev}
         VCS_REF: ${PORTAL_VCS_REF:-unknown}
-        SKOPEO_DEBIAN_VERSION: 1.9.3+ds1-1+b10
-        HELM_VERSION: v3.22.0
         HTTP_PROXY: ${HTTP_PROXY:-}
         HTTPS_PROXY: ${HTTPS_PROXY:-}
         NO_PROXY: ${NO_PROXY:-}
@@ -39,7 +37,7 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2).read()"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready', timeout=2).read()"
       interval: 10s
       timeout: 3s
       retries: 6

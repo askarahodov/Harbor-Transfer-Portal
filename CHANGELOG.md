@@ -3,6 +3,27 @@
 Все заметные пользователю изменения Harbor Transfer Portal документируются здесь.
 Проект следует Semantic Versioning для продуктовых релизов.
 
+## 1.1.4 - опубликован 2026-12-01
+
+[GitHub Release v1.1.4](https://github.com/askarahodov/Harbor-Transfer-Portal/releases/tag/v1.1.4) · tag `v1.1.4` → `bdf4306ba0d962974667f1be44e407381fe65378` · offline kit SHA-256 `9010abd53cffa31dd42657f6ea804892a660d250a4f6020a374ab4042b025a70`.
+
+### Исправлено
+
+- Logout вызывает серверный отзыв токенов; локальная сессия очищается даже при недоступном backend (#590).
+- Failed preflight чистой offline-квалификации не запускает destructive cleanup чужих Docker-ресурсов (#594).
+- Readiness проверяет локальную БД, доступность transfer storage и disk reserve; liveness сохраняет прежний контракт (#597).
+- Browser upload перепроверяет свободное место перед записью chunk, корректно обрабатывает ENOSPC/EDQUOT и очищает partial staging после отмены. Startup cleanup ограничен однозначными незавершёнными upload без ссылок в БД (#598).
+- SOURCE rollback сохраняет конфликтующий чужой signed handoff (#604).
+
+### Изменено
+
+- Удалён устаревший bootstrap CLI; добавлены 10 app-level clean DB regression cases (#591, #592).
+- Добавлен еженедельный/ручной Trivy scan зависимостей и локально собранных образов (#600).
+- Добавлен bounded signed bundle streaming profile (128 MiB в Protocol CI) и актуализирована документация (#606, #602).
+- Кандидат переводит backend на Alpine 3.24, Python 3.12.16, Skopeo 1.20.1 и Helm 4.3.2; обновляет метаданные offline kit, фиксирует пропущенную runtime зависимость и запрещает автоматическое разрешение неприкреплённых зависимостей при сборке (#610, #611).
+
+Инженерная квалификация и публикация подтверждены CI `46632435357`, Security Scan `46632435341`, GHCR publish `46633626165` и Release workflow `46646590137`. Проверка опубликованных GHCR digest и HIGH/CRITICAL policy завершилась успешно. Независимая внешняя приёмка v1.1.4 отслеживается в [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575); production deployment не выполнялся.
+
 ## 1.1.3 - 2026-11-30
 
 ### Исправлено

@@ -94,7 +94,7 @@ test-offline-kit:
 docs-check:
 	@test -f tools/check_doc_links.py || { echo 'tools/check_doc_links.py отсутствует'; exit 2; }
 	@test -f tools/test_documentation_contracts.py || { echo 'tools/test_documentation_contracts.py отсутствует'; exit 2; }
-	python3 -m unittest tools.test_check_doc_links tools.test_documentation_contracts
+	python3 -m unittest tools.test_check_doc_links tools.test_documentation_contracts tools.test_release_notes_sync_workflow
 	python3 tools/check_doc_links.py
 
 migrate:

@@ -6,7 +6,7 @@ from app.db.base import Base
 from app.db.models import Operation
 from app.db.session import create_db_engine, create_session_factory
 from app.domain.bundle import OperationStatus, OperationType
-from app.services.storage_retention import cleanup_transfer_storage
+from app.services.storage_retention import cleanup_incomplete_uploads, cleanup_transfer_storage
 
 
 def _session_factory(tmp_path: Path):  # type: ignore[no-untyped-def]
@@ -178,3 +178,41 @@ def test_retention_ignores_unsafe_storage_keys_and_unexpected_paths(tmp_path: Pa
 
     assert report.import_staging_removed == 0
     assert unexpected.is_dir()
+
+
+
+def test_startup_cleanup_only_removes_unreferenced_partial_uploads(tmp_path: Path) -> None:
+    database_url, session_factory = _session_factory(tmp_path)
+    staging = tmp_path / "staging"
+    settings = Settings(_env_file=None, database_url=database_url, import_staging_root=staging)
+    names = {
+        "a" * 48: ("bundle.htp.tar.gz.part",),
+        "b" * 48: ("bundle.htp.tar.gz.part",),
+        "c" * 48: ("bundle.htp.tar.gz",),
+        "d" * 48: ("bundle.htp.tar.gz.part", "other.txt"),
+        "manual-data": ("bundle.htp.tar.gz.part",),
+    }
+    for key, files in names.items():
+        directory = staging / key
+        directory.mkdir(parents=True)
+        for filename in files:
+            (directory / filename).write_bytes(b"payload")
+    _operation(
+        session_factory,
+        operation_type=OperationType.IMPORT,
+        status=OperationStatus.READY,
+        storage_key="b" * 48,
+    )
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "bundle.htp.tar.gz.part").write_bytes(b"keep")
+    (staging / ("e" * 48)).symlink_to(external, target_is_directory=True)
+
+    # Periodic cleanup must not race an active, unpersisted browser upload.
+    cleanup_transfer_storage(session_factory, settings)
+    assert (staging / ("a" * 48)).is_dir()
+    assert cleanup_incomplete_uploads(session_factory, settings) == 1
+    assert not (staging / ("a" * 48)).exists()
+    for key in ("b" * 48, "c" * 48, "d" * 48, "manual-data", "e" * 48):
+        assert (staging / key).exists()
+    assert (external / "bundle.htp.tar.gz.part").read_bytes() == b"keep"

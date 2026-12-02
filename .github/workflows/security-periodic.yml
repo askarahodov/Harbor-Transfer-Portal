@@ -1,0 +1,82 @@
+name: Periodic security scan
+
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - backend/app/__init__.py
+  push:
+    branches: [main]
+    paths:
+      - backend/app/__init__.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: periodic-security-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  filesystem:
+    name: Dependency vulnerability scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Trivy filesystem scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${PWD}:/workspace:ro" \
+            aquasec/trivy:0.65.0 fs \
+            --scanners vuln --exit-code 1 --severity CRITICAL,HIGH \
+            --format table /workspace
+
+  images:
+    name: Container vulnerability scan (${{ matrix.component }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [backend, frontend]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Build release-equivalent image from checked-out source
+        shell: bash
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^__version__ = "\([A-Za-z0-9._-][A-Za-z0-9._-]*\)"$/\1/p' backend/app/__init__.py)"
+          test -n "$version"
+          revision="$(git rev-parse HEAD)"
+          test "$revision" = "$GITHUB_SHA"
+          docker build \
+            --build-arg "RELEASE_VERSION=$version" \
+            --build-arg "VCS_REF=$revision" \
+            -f "$COMPONENT/Dockerfile" \
+            -t htp-periodic-scan:local .
+          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' htp-periodic-scan:local)" = "$revision"
+          mkdir -p "$RUNNER_TEMP/htp-security-scan"
+          docker save -o "$RUNNER_TEMP/htp-security-scan/image.tar" htp-periodic-scan:local
+      - name: Trivy container image scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$RUNNER_TEMP/htp-security-scan:/scan:ro" \
+            aquasec/trivy:0.65.0 image --input /scan/image.tar \
+            --scanners vuln --exit-code 1 --severity CRITICAL,HIGH \
+            --format table

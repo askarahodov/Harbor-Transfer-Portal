@@ -57,9 +57,23 @@ else
 fi
 
 helm_version=$(awk -F= '/^ARG HELM_VERSION=/{print $2; exit}' "$ROOT/backend/Dockerfile")
-skopeo_package=$(awk -F= '/^ARG SKOPEO_DEBIAN_VERSION=/{print $2; exit}' "$ROOT/backend/Dockerfile")
+skopeo_debian_package=$(awk -F= '/^ARG SKOPEO_DEBIAN_VERSION=/{print $2}' "$ROOT/backend/Dockerfile")
+skopeo_alpine_package=$(awk -F= '/^ARG SKOPEO_ALPINE_VERSION=/{print $2}' "$ROOT/backend/Dockerfile")
 [ -n "$helm_version" ] || fail 'cannot determine HELM_VERSION from backend/Dockerfile'
-[ -n "$skopeo_package" ] || fail 'cannot determine SKOPEO_DEBIAN_VERSION from backend/Dockerfile'
+# Retain the existing Debian manifest field for Debian builds; never label
+# an Alpine package as Debian. Require exactly one distribution-specific pin.
+if [ -n "$skopeo_debian_package" ] && [ -z "$skopeo_alpine_package" ]; then
+  skopeo_component_key=skopeo_debian_package
+  skopeo_package=$skopeo_debian_package
+elif [ -z "$skopeo_debian_package" ] && [ -n "$skopeo_alpine_package" ]; then
+  skopeo_component_key=skopeo_alpine_package
+  skopeo_package=$skopeo_alpine_package
+else
+  fail 'cannot determine exactly one Skopeo package pin from backend/Dockerfile'
+fi
+case "$skopeo_package" in
+  *[!A-Za-z0-9._+~-]*|'') fail 'invalid Skopeo package pin' ;;
+esac
 [ -f "$ROOT/CHANGELOG.md" ] || fail 'CHANGELOG.md is required for a release kit'
 RELEASE_NOTES_REL="docs/release-notes-v${VERSION}.md"
 [ -f "$ROOT/$RELEASE_NOTES_REL" ] || fail "release notes are required: $RELEASE_NOTES_REL"
@@ -112,7 +126,7 @@ cat > "$STAGE/release-manifest.json" <<EOF
   ],
   "components": {
     "helm": "$helm_version",
-    "skopeo_debian_package": "$skopeo_package"
+    "$skopeo_component_key": "$skopeo_package"
   },
   "release_notes": "$RELEASE_NOTES_REL"
 }

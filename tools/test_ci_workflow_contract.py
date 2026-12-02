@@ -498,5 +498,85 @@ class CiWorkflowContractTest(unittest.TestCase):
         )
 
 
+class PeriodicSecurityWorkflowTests(unittest.TestCase):
+    def test_schedule_is_read_only_and_scans_both_images(self) -> None:
+        workflow = _load_workflow(_WORKFLOW_PATH.with_name("security-periodic.yml"))
+        triggers = workflow.get("on", workflow.get(True))
+        self.assertEqual(set(triggers), {"schedule", "workflow_dispatch", "pull_request", "push"})
+        for event in ("pull_request", "push"):
+            self.assertEqual(triggers[event]["branches"], ["main"])
+            self.assertEqual(triggers[event]["paths"], ["backend/app/__init__.py"])
+        self.assertTrue(triggers["schedule"])
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        jobs = workflow["jobs"]
+        images = jobs["images"]
+        self.assertEqual(set(images["strategy"]["matrix"]["component"]), {"backend", "frontend"})
+        self.assertIs(images["strategy"]["fail-fast"], False)
+        for key in ("filesystem", "images"):
+            steps = jobs[key]["steps"]
+            commands = "\n".join(step.get("run", "") for step in steps)
+            self.assertIn("--scanners vuln", commands)
+            self.assertIn("--exit-code 1", commands)
+            self.assertIn("--severity CRITICAL,HIGH", commands)
+            self.assertNotIn("docker push", commands)
+            self.assertNotIn("continue-on-error", jobs[key])
+            self.assertTrue(all(not step.get("continue-on-error") for step in steps))
+        self.assertIn("--input /scan/image.tar", images["steps"][-1]["run"])
+
+
+class RuntimeToolVersionContractTests(unittest.TestCase):
+    def test_runtime_image_installs_only_locked_wheels_and_checks_dependencies(self) -> None:
+        dockerfile = (_REPOSITORY_ROOT / "backend/Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("--only-binary=:all: --no-deps -r requirements-runtime.lock", dockerfile)
+        self.assertIn("python -m pip check", dockerfile)
+
+    def test_source_compose_uses_dockerfile_pins_and_smokes_match(self) -> None:
+        root = _WORKFLOW_PATH.parents[2]
+        dockerfile = (root / "backend/Dockerfile").read_text(encoding="utf-8")
+        args = dict(
+            line.removeprefix("ARG ").split("=", 1)
+            for line in dockerfile.splitlines()
+            if line.startswith("ARG ") and "=" in line
+        )
+        self.assertIn("SKOPEO_ALPINE_VERSION", args)
+        self.assertIn("HELM_VERSION", args)
+        skopeo_version = args["SKOPEO_ALPINE_VERSION"].split("-r", 1)[0]
+        helm_version = args["HELM_VERSION"]
+        for path in ("compose.yaml", "deploy/compose-registry-integration.yml",
+                     "deploy/compose-isolated-transfer-acceptance.yml"):
+            compose = _load_workflow(root / path)
+            for service in compose["services"].values():
+                build = service.get("build")
+                if isinstance(build, dict):
+                    build_args = build.get("args", {})
+                    self.assertNotIn("SKOPEO_DEBIAN_VERSION", build_args, path)
+                    self.assertNotIn("SKOPEO_ALPINE_VERSION", build_args, path)
+                    self.assertNotIn("HELM_VERSION", build_args, path)
+        for path in ("deploy/smoke-compose.sh", "deploy/qualify-clean-offline-install.sh"):
+            script = (root / path).read_text(encoding="utf-8")
+            self.assertIn(f"skopeo --version | grep -F '{skopeo_version}'", script, path)
+            self.assertIn(f"helm version --short | grep -F '{helm_version}'", script, path)
+
+
+class GitHubReleaseWorkflowTests(unittest.TestCase):
+    def test_release_is_owner_dispatch_only_and_verification_precedes_write(self):
+        workflow = _load_workflow(_WORKFLOW_PATH.with_name("release.yml"))
+        triggers = workflow.get("on", workflow.get(True))
+        self.assertEqual(set(triggers), {"workflow_dispatch"})
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        job = workflow["jobs"]["release"]
+        self.assertIn("github.ref == 'refs/heads/main'", job["if"])
+        self.assertIn("github.actor == github.repository_owner", job["if"])
+        self.assertIn("github.triggering_actor == github.repository_owner", job["if"])
+        self.assertEqual(job["permissions"], {"contents": "write", "actions": "read", "packages": "read"})
+        commands = [s.get("run", "") for s in job["steps"]]
+        self.assertIn("tools/prepare_release.py", commands[1])
+        self.assertIn("--severity CRITICAL,HIGH", commands[2])
+        self.assertIn("--exit-code 1", commands[2])
+        self.assertIn("--verify-tag --draft", commands[3])
+        self.assertIn("--draft=false", commands[3])
+        self.assertTrue(all(not s.get("continue-on-error") for s in job["steps"]))
+
+
 if __name__ == "__main__":
     unittest.main()

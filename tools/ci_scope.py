@@ -223,10 +223,12 @@ def _is_package_protocol_path(path_text: str) -> bool:
 def _classify_path(path_text: str) -> tuple[set[str], bool]:
     path = PurePosixPath(path_text)
     areas: set[str] = set()
-    workflow_changed = path in {
+    full_scope = path in {
         PurePosixPath(".github/workflows/ci.yml"),
         PurePosixPath(".github/workflows/publish-images.yml"),
         PurePosixPath("tools/ci_scope.py"),
+        # Every product version change requires full release qualification.
+        PurePosixPath("backend/app/__init__.py"),
     }
 
     if _under(path, "backend") or path_text == "Makefile":
@@ -317,7 +319,7 @@ def _classify_path(path_text: str) -> tuple[set[str], bool]:
     ):
         areas.add("docs")
 
-    return areas, workflow_changed
+    return areas, full_scope
 
 
 def _integration_markers_exist(root: Path) -> bool:
@@ -346,17 +348,17 @@ def _nexus_e2e_markers_exist(root: Path) -> bool:
 
 def classify_paths(paths: Iterable[str], *, root: Path = Path(".")) -> Scope:
     areas: set[str] = set()
-    workflow_changed = False
+    full_scope = False
 
     for raw_path in paths:
         path = raw_path.strip()
         if not path:
             continue
-        path_areas, changed_workflow = _classify_path(path)
+        path_areas, requires_full_scope = _classify_path(path)
         areas.update(path_areas)
-        workflow_changed = workflow_changed or changed_workflow
+        full_scope = full_scope or requires_full_scope
 
-    if workflow_changed:
+    if full_scope:
         areas.update({"backend", "protocol", "security", "docs"})
         if (root / "frontend/package.json").is_file():
             areas.add("frontend")
