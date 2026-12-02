@@ -82,7 +82,7 @@ class AIAgentGateTests(unittest.TestCase):
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("if: github.actor == github.repository_owner", workflow)
         self.assertIn("openai/codex-action@", workflow)
-        self.assertIn("sandbox: workspace-write", workflow)
+        self.assertIn('permission-profile: ":workspace"', workflow)
         self.assertIn("safety-strategy: drop-sudo", workflow)
         self.assertIn("permission-contents: write", workflow)
         self.assertIn("permission-pull-requests: write", workflow)
