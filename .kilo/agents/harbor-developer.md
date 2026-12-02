@@ -61,6 +61,8 @@ permission:
     "backend/app/services/import_*.py": deny
     "backend/app/services/transfer_policy.py": deny
     "backend/app/services/key_management.py": deny
+    "backend/app/services/harbor_profiles.py": deny
+    "backend/app/services/harbor_browse.py": deny
     "backend/app/services/registry_client.py": deny
     "backend/app/services/harbor_client.py": deny
     "backend/app/services/skopeo_service.py": deny
@@ -77,6 +79,7 @@ permission:
     "frontend/src/api/client.ts": deny
     "frontend/src/api/exports.ts": deny
     "frontend/src/api/imports.ts": deny
+    "frontend/src/stores/auth*": deny
     "frontend/src/stores/exportWizard*": deny
     "frontend/src/stores/importWizard*": deny
     "frontend/src/components/Export*": deny
