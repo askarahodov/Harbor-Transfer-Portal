@@ -8,7 +8,8 @@
 | --- | --- |
 | Работа с экспортом/импортом | [User guide](user-guide.md) |
 | Пользователи, ключи, политики, резервные копии | [Admin guide](admin-guide.md) |
-| Запуск source checkout (Windows/Linux) | [Development](development.md) |\n| Подготовка AI-задач и supervised agent workflow | [AI agent workflow](ai-agent-workflow.md), [Pilot results](ai-agent-pilot-results.md) |
+| Запуск source checkout (Windows/Linux) | [Development](development.md) |
+| Подготовка AI-задач и supervised agent workflow | [AI agent workflow](ai-agent-workflow.md), [Pilot results](ai-agent-pilot-results.md) |
 | Установка готового offline kit | [Offline installation](../deploy/offline/README.md) |
 | Диагностика ошибок | [Troubleshooting](troubleshooting.md) |
 | Оценка безопасности | [Security](security.md) |
