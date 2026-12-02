@@ -75,6 +75,7 @@ class AIAgentGateTests(unittest.TestCase):
         )
         self.assertEqual(schema["required"], ["patch", "summary"])
         self.assertEqual(schema["properties"]["patch"]["type"], "string")
+        self.assertEqual(schema["properties"]["patch"]["maxLength"], 500000)
         self.assertEqual(schema["properties"]["summary"]["type"], "string")
 
     def test_issue_form_contains_complete_agent_task_contract(self) -> None:
