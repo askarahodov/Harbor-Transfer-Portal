@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
 from tools.ai_agent_gate import evaluate_event
 
@@ -53,6 +54,33 @@ Update the relevant documentation.
 
 
 class AIAgentGateTests(unittest.TestCase):
+    def test_issue_form_contains_complete_agent_task_contract(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        form = (root / ".github/ISSUE_TEMPLATE/ai-ready.yml").read_text(encoding="utf-8")
+        for field in (
+            "Goal", "Scope", "Owner / Role", "Dependencies", "Risk class",
+            "Risks", "Acceptance Criteria", "Required Tests",
+            "Documentation Impact", "Definition of Done", "AI execution approval",
+        ):
+            self.assertIn(field, form)
+        self.assertIn("required: false", form)
+
+    def test_intake_workflow_is_read_only_and_owner_gated(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/ai-agent-intake.yml").read_text(encoding="utf-8")
+        self.assertIn("contents: read", workflow)
+        self.assertIn("issues: read", workflow)
+        self.assertNotIn("contents: write", workflow)
+        self.assertNotIn("issues: write", workflow)
+        self.assertIn("tools/ai_agent_gate.py", workflow)
+        self.assertIn("persist-credentials: false", workflow)
+
+    def test_issue_form_generated_heading_levels_are_supported(self) -> None:
+        from tools.ai_agent_gate import _sections
+        sections = _sections("### Goal\\nA goal\\n\\n### Scope\\nA scope\\n")
+        self.assertEqual(sections["Goal"], "A goal")
+        self.assertEqual(sections["Scope"], "A scope")
+
     def test_owner_approved_low_risk_complete_issue_is_eligible(self) -> None:
         eligible, reason = evaluate_event(make_event(), "askarahodov")
         self.assertTrue(eligible, reason)
