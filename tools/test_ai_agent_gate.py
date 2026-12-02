@@ -127,6 +127,24 @@ class AIAgentGateTests(unittest.TestCase):
             ])
             self.assertTrue(validate_patch(patch), secret)
 
+    def test_patch_gate_blocks_agent_context_and_binary_assets(self) -> None:
+        for path in (".ai-agent/ai-agent-task.json", "docs/logo.png"):
+            patch = chr(10).join([
+                f"diff --git a/{path} b/{path}",
+                f"--- a/{path}",
+                f"+++ b/{path}",
+            ])
+            self.assertTrue(validate_patch(patch), path)
+
+    def test_patch_gate_blocks_openai_api_keys(self) -> None:
+        patch = chr(10).join([
+            "diff --git a/docs/example.md b/docs/example.md",
+            "--- a/docs/example.md",
+            "+++ b/docs/example.md",
+            "+sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+        ])
+        self.assertTrue(validate_patch(patch))
+
     def test_patch_gate_blocks_traversal_paths(self) -> None:
         patch = chr(10).join([
             "diff --git a/../secret b/../secret",
