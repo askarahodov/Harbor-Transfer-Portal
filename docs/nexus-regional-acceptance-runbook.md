@@ -1,7 +1,8 @@
 # Региональная приёмка Nexus Docker + обычного Helm HTTP — SOURCE → TARGET
 
 > **Исторический статус:** owner-attested PASS относился к v1.1.0 и не является независимой приёмкой v1.1.4.
-> Для опубликованного v1.1.4 реальная региональная Gate C остаётся `BLOCKED/NOT RUN` до evidence с корпоративных Nexus и подписей operator/security/owner; актуальный статус — [production acceptance v1.1.4](production-acceptance-v1.1.4.md) и [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575).
+> **Локальное обновление 2026-12-02:** владелец сообщил, что региональная приёмка проверена локально. Подробный sanitized evidence и подписи не приложены; это фиксируется как operator-reported local check, а не как подтверждённый Gate C PASS.
+> Для опубликованного v1.1.4 внешняя региональная Gate C остаётся `BLOCKED / NOT VERIFIED` до evidence с корпоративных Nexus и подписей operator/security/owner; актуальный статус — [production acceptance v1.1.4](production-acceptance-v1.1.4.md) и [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575).
 > Документ остаётся исполняемым протоколом и формой сбора доказательств, но **не** свидетельством доступа к корпоративным системам. Nexus workflow выпущен в v1.1.0 ([PR #503](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/503)), наследующем #501.
 
 Область: [#429](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/429),
@@ -583,6 +584,7 @@ read-only диагностику; не удаляет данные и не об�
 | Версии/редакции Nexus и HTTP Helm совместимость | CI baseline 3.69 OSS, не матрица регионов | **НЕ ПРОВЕРЕНО** |
 | Физический handoff, approval, browser и operator receipt | Изолированные Portal API в тестах | **НЕ ПРОВЕРЕНО** |
 | TARGET write policy, conflict/replay/recovery | Disposable E2E | **НЕ ПРОВЕРЕНО** |
+| Owner-reported local regional check (2026-12-02) | Заявлена локальная проверка; подробный transcript/report не приложен | **НЕ ПОДТВЕРЖДЕНО EVIDENCE** | Требуются sanitized report и конкретные результаты проверок |
 
 Ссылки CI относятся к предыдущему уже зелёному SHA
 \`c55fc355823306ada9b5f9536fca4508ff675f2d\` и **не**
@@ -592,6 +594,7 @@ read-only диагностику; не удаляет данные и не об�
 
 | Поле | Факт |
 | --- | --- |
+| Локальная проверка | Владелец сообщил о выполнении региональной локальной проверки 2026-12-02; подробности/evidence не приложены |
 | Регион, дата, change approval | **НЕ ПРЕДОСТАВЛЕНО** |
 | Оператор, reviewer, security/owner | **НЕ ПРЕДОСТАВЛЕНО** |
 | SHA развернутой ревизии Portal + версии Nexus | **НЕ УСТАНОВЛЕНО** |
