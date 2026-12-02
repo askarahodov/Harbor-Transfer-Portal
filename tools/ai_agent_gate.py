@@ -40,6 +40,8 @@ def evaluate_event(event: dict[str, Any], repository_owner: str) -> tuple[bool, 
     issue = event.get("issue")
     if not isinstance(issue, dict):
         return False, "No issue payload; nothing to validate."
+    if "pull_request" in issue:
+        return False, "Pull requests are not eligible; dispatch an Issue only."
     if issue.get("state") != "open":
         return False, "Issue is not open."
     body = issue.get("body")
