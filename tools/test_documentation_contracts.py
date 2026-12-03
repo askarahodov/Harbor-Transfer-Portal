@@ -1013,3 +1013,24 @@ class DocumentationContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BuildInCiPolicyContractTests(unittest.TestCase):
+    """AGENTS.md must keep the build-and-tests-in-CI rule explicit."""
+
+    def test_agents_requires_builds_and_full_tests_in_github_actions(self) -> None:
+        agents = (_REPOSITORY_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("сборка и тесты — в github actions", agents.lower())
+        for phrase in (
+            "только в GitHub Actions",
+            "не запускают на локальном хосте полные suite",
+            "gh pr checks",
+            "windows-latest",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, agents)
+        # The old table must not advertise local full runs as the norm.
+        self.assertNotIn(
+            "npm run lint && npm run typecheck && npm test && npm run build` |",
+            agents,
+        )
