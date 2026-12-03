@@ -10,6 +10,17 @@ Harbor SOURCE → подписанный Offline Bundle v1 с `.sha256` и signe
 
 **Текущий релиз v1.1.4 опубликован** ([GitHub Release](https://github.com/askarahodov/Harbor-Transfer-Portal/releases/tag/v1.1.4)); он включает Harbor и Nexus Docker v2 + classic Helm HTTP. Инженерная квалификация linux/amd64 пройдена. Owner-attested Windows-региональная приёмка, упоминаемая в истории v1.1.0, не является независимым evidence для v1.1.4; актуальные Gate A/B/C остаются открытыми в [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575). См. [production acceptance status](docs/production-acceptance-v1.1.4.md).
 
+## 2.0 — Native & Simple Edition
+
+Дизайн зафиксирован в [ADR-010](docs/adr/ADR-010-native-simple-2.0.md) (issue [#634](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/634)):
+
+- Bundle v2 = `.tar.gz` + JSON-манифест с per-artifact SHA-256, **без подписи и trust**;
+- импорт legacy подписанного Bundle v1 отклоняется типизированной ошибкой;
+- signing/trust не используются и затем выводятся отдельной задачей;
+- Native Edition поставляется как **готовый portable-архив без установки** (Windows x64, Linux x86_64); RPM/DEB/MSI — опционально; Docker/Compose остаётся доступным;
+- per-artifact state и retry конкретного артефакта;
+- SHA-256 документируется как проверка целостности, а не подлинности источника.
+
 ## Инженерная стабилизация
 
 - [PR #590](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/590): UI logout вызывает серверный отзыв токенов.

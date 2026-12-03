@@ -28,7 +28,7 @@
 ## Нормативные источники и порядок доверия
 
 1. **Формат/подпись:** [Offline Bundle v1](offline-bundle-v1.md), `docs/schema/` и protocol tests. Текстовые примеры не переопределяют schema.
-2. **Принятые решения:** [ADR registry](decisions.md), [ADR-004](adr/ADR-004-auth-session.md), [ADR-005](adr/ADR-005-harbor-secrets-tls.md), [ADR-008](adr/ADR-008-frontend-ui-kit.md), [ADR-009](adr/ADR-009-oci-layout-payload.md).
+2. **Принятые решения:** [ADR registry](decisions.md), [ADR-004](adr/ADR-004-auth-session.md), [ADR-005](adr/ADR-005-harbor-secrets-tls.md), [ADR-008](adr/ADR-008-frontend-ui-kit.md), [ADR-009](adr/ADR-009-oci-layout-payload.md), [ADR-010](adr/ADR-010-native-simple-2.0.md).
 3. **Текущее поведение:** code/tests + [Architecture](architecture.md) + специализированные инструкции.
 4. **Установка:** [deploy/README](../deploy/README.md) (source Compose), [offline kit](../deploy/offline/README.md) (готовая поставка). Это разные сценарии.
 5. **История и прошлые планы:** исходные design notes не считаются рабочей документацией.
