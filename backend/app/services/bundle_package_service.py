@@ -27,6 +27,7 @@ from app.domain.bundle import (
 )
 from app.domain.bundle_v2 import (
     BUNDLE_FORMAT_NAME,
+    PAYLOAD_CHECKSUM_MISMATCH_CODE,
     BundleV2Artifact,
     BundleV2Manifest,
     BundleV2Portal,
@@ -970,18 +971,40 @@ class BundlePackageService:
             else:
                 paths = [root_name]
             actual: dict[str, tuple[str, int]] = {}
+            unreadable = False
             for path in paths:
                 member = inspection.file_members[path]
-                stream = archive.extractfile(member)
-                if stream is None:
-                    raise BundlePackageError(
-                        "bundle_archive_invalid",
-                        f"Не удалось прочитать {path}",
-                    )
-                digest = hashlib.sha256()
-                while chunk := stream.read(1024 * 1024):
-                    digest.update(chunk)
+                try:
+                    stream = archive.extractfile(member)
+                    if stream is None:
+                        raise tarfile.TarError("member stream unavailable")
+                    digest = hashlib.sha256()
+                    while chunk := stream.read(1024 * 1024):
+                        digest.update(chunk)
+                except (tarfile.TarError, OSError):
+                    # A single unreadable payload member is treated exactly like a
+                    # checksum mismatch: only this artifact becomes invalid, the
+                    # rest of the readable archive stays importable.
+                    unreadable = True
+                    break
                 actual[path] = (digest.hexdigest(), member.size)
+            if unreadable:
+                results.append(
+                    ArtifactIntegrity(
+                        index=index,
+                        artifact_id=artifact.id,
+                        payload_path=root_name,
+                        valid=False,
+                        checksum_verified=False,
+                        size_bytes=0,
+                        error_code=PAYLOAD_CHECKSUM_MISMATCH_CODE,
+                        error_message=(
+                            "Payload артефакта не читается из архива: "
+                            f"{root_name}"
+                        ),
+                    )
+                )
+                continue
             stats = self._payload_stats(root_name, actual)
             if (
                 stats.sha256 == artifact.payload_sha256
@@ -1006,7 +1029,7 @@ class BundlePackageService:
                         valid=False,
                         checksum_verified=False,
                         size_bytes=stats.size,
-                        error_code="bundle_payload_checksum_mismatch",
+                        error_code=PAYLOAD_CHECKSUM_MISMATCH_CODE,
                         error_message=(
                             "SHA-256 payload не совпадает с manifest: "
                             f"{root_name}"

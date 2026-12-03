@@ -14,6 +14,10 @@ BUNDLE_FORMAT_NAME: Final = "htp-bundle"
 BUNDLE_MAJOR_VERSION = 2
 BUNDLE_SCHEMA_VERSION: Final = "2.0"
 REQUIRED_MANIFEST_PATH = "manifest.json"
+# Per-artifact integrity failure that is contained to a single artifact: the
+# archive structure and every other payload stay verifiable, so the remaining
+# valid artifacts can be imported while this one is reported as invalid.
+PAYLOAD_CHECKSUM_MISMATCH_CODE: Final = "bundle_payload_checksum_mismatch"
 
 _ArtifactBase = ContainerImageArtifact | HelmChartArtifact
 
