@@ -663,6 +663,74 @@ describe('TARGET import wizard view', () => {
     expect(prepareRetry).toHaveBeenCalledWith(51, 'e'.repeat(64), expect.any(Number))
   })
 
+  it('explains a retry payload_missing failure in operator language with a next step', async () => {
+    sessionStorage.setItem('htp.import.operation-id', '51')
+    const failed = operation('FAILED')
+    failed.error_code = 'import_partial_failure'
+    failed.error_message = 'Часть артефактов не импортирована'
+    failed.artifacts = [
+      {
+        id: 11,
+        artifact_type: 'container-image',
+        repository: 'project/app',
+        name: null,
+        reference: '1.0.0',
+        version: null,
+        source_digest: `sha256:${'a'.repeat(64)}`,
+        target_digest: null,
+        status: 'FAILED',
+        error_code: 'harbor_unavailable',
+        error_message: 'Registry недоступен',
+        size_bytes: 4096,
+        started_at: '2026-09-14T05:01:00Z',
+        finished_at: '2026-09-14T05:05:00Z',
+      },
+    ]
+    vi.spyOn(importsApi, 'getOperation').mockResolvedValue(failed)
+    vi.spyOn(importsApi, 'prepareImportRetry').mockRejectedValue({
+      isAxiosError: true,
+      response: {
+        status: 409,
+        data: { error: { code: 'import_retry_payload_missing', message: 'payload is gone' } },
+      },
+    })
+    vi.spyOn(importsApi, 'getImportReceipt').mockResolvedValue({
+      operation_id: 51,
+      source_delivery_id: 'DELIVERY-20260914-IMPORT01',
+      bundle_sha256: 'c'.repeat(64),
+      actor_username: 'operator',
+      started_at: '2026-09-14T05:00:00Z',
+      finished_at: '2026-09-14T05:05:00Z',
+      overwrite_conflicts: false,
+      skip_conflicts: false,
+      destination_plan_id: 'e'.repeat(64),
+      result: 'FAILED',
+      artifacts: [],
+    })
+    const runtime = useRuntimeStore(pinia)
+    runtime.setContour('TARGET')
+    const auth = useAuthStore(pinia)
+    auth.initialized = true
+    auth.user = { id: 1, username: 'operator', role: 'operator', is_active: true }
+
+    const wrapper = mount(ImportView, {
+      global: {
+        plugins: [pinia],
+        stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      },
+    })
+    await flushPromises()
+
+    const retryAll = wrapper.findAll('button').find((item) =>
+      item.text().includes('Повторить все неудачные'),
+    )
+    await retryAll!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Payload артефакта больше недоступен для повтора')
+    expect(wrapper.text()).toContain('Загрузите исходный bundle заново')
+  })
+
   it('renders SOURCE fallback and does not restore TARGET operations', async () => {
     sessionStorage.setItem('htp.import.operation-id', '51')
     const getOperation = vi.spyOn(importsApi, 'getOperation')

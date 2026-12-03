@@ -67,6 +67,17 @@ export type ImportArtifactPreview = {
   message: string | null
 }
 
+export type ImportArtifactIntegrity = {
+  index: number
+  artifact_id: string
+  payload_path: string
+  valid: boolean
+  checksum_verified: boolean
+  size_bytes: number
+  error_code: string | null
+  error_message: string | null
+}
+
 export type ImportPreview = {
   operation_id: number
   status: OperationStatus
@@ -74,6 +85,11 @@ export type ImportPreview = {
   bundle_sha256: string
   bundle_size_bytes: number
   verified_at: string
+  // Bundle v2 per-artifact integrity. SHA-256 proves integrity against
+  // manifest.json, not source authenticity (ADR-010).
+  bundle_format?: string | null
+  manifest_verified?: boolean
+  artifact_integrity?: ImportArtifactIntegrity[]
   bundle_filename: string | null
   intake_mode: ImportIntakeMode | null
   source_harbor: string | null

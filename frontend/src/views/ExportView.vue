@@ -31,7 +31,7 @@ import HarborProfileSelector from '@/components/HarborProfileSelector.vue'
 import SearchCombobox from '@/components/SearchCombobox.vue'
 import NexusDockerBrowser from '@/components/NexusDockerBrowser.vue'
 import WizardStepper from '@/components/WizardStepper.vue'
-import { buildArtifactRows, isArtifactRetryable } from '@/presentation/artifacts'
+import { buildArtifactRows, describeOperatorError, isArtifactRetryable } from '@/presentation/artifacts'
 import { formatBytes, shortDigest as formatShortDigest } from '@/presentation/format'
 import { useExportWizardStore } from '@/stores/exportWizard'
 import { useRuntimeStore } from '@/stores/runtime'
@@ -343,6 +343,16 @@ const resultRows = computed(() =>
   ),
 )
 
+const errorDetail = computed(() =>
+  describeOperatorError(wizard.error?.code, wizard.error?.message),
+)
+const retryErrorDetail = computed(() =>
+  describeOperatorError(wizard.retryError?.code, wizard.retryError?.message),
+)
+const operationErrorDetail = computed(() =>
+  describeOperatorError(wizard.operation?.error_code, wizard.operation?.error_message),
+)
+
 const elapsed = computed(() => {
   const started = wizard.operation?.started_at
   if (!started) return '—'
@@ -482,7 +492,9 @@ onBeforeUnmount(() => {
       <div v-if="wizard.error" class="notice notice--danger" role="alert">
         <AlertTriangle :size="22" aria-hidden="true" />
         <div>
-          <strong>{{ wizard.error.message }}</strong>
+          <strong>{{ errorDetail.title ?? wizard.error.message }}</strong>
+          <p>{{ errorDetail.message }}</p>
+          <p v-if="errorDetail.hint" class="notice__hint">{{ errorDetail.hint }}</p>
           <p class="error-code">Код: {{ wizard.error.code }}</p>
         </div>
       </div>
@@ -927,8 +939,9 @@ onBeforeUnmount(() => {
         <div v-if="wizard.retryError" class="notice notice--warning" role="alert">
           <AlertTriangle :size="22" aria-hidden="true" />
           <div>
-            <strong>Повтор артефакта не запущен.</strong>
-            <p>{{ wizard.retryError.message }}</p>
+            <strong>{{ retryErrorDetail.title ?? 'Повтор артефакта не запущен.' }}</strong>
+            <p>{{ retryErrorDetail.message }}</p>
+            <p v-if="retryErrorDetail.hint" class="notice__hint">{{ retryErrorDetail.hint }}</p>
             <p v-if="wizard.retryError.code" class="error-code">Код: {{ wizard.retryError.code }}</p>
           </div>
         </div>
@@ -936,8 +949,9 @@ onBeforeUnmount(() => {
         <div v-if="wizard.isTerminalFailure && wizard.operation" class="notice notice--danger" role="alert">
           <AlertTriangle :size="22" aria-hidden="true" />
           <div>
-            <strong>{{ wizard.operation.status === 'CANCELLED' ? 'Экспорт отменён.' : 'Экспорт завершился ошибкой.' }}</strong>
-            <p v-if="wizard.operation.error_message">{{ wizard.operation.error_message }}</p>
+            <strong>{{ operationErrorDetail.title ?? (wizard.operation.status === 'CANCELLED' ? 'Экспорт отменён.' : 'Экспорт завершился ошибкой.') }}</strong>
+            <p v-if="operationErrorDetail.message">{{ operationErrorDetail.message }}</p>
+            <p v-if="operationErrorDetail.hint" class="notice__hint">{{ operationErrorDetail.hint }}</p>
             <p v-if="wizard.operation.error_code" class="error-code">Код: {{ wizard.operation.error_code }}</p>
             <p>Частичный archive не считается готовым и не предлагается для переноса.</p>
             <RouterLink to="/history">Перейти к истории операций</RouterLink>

@@ -58,6 +58,19 @@ function preview(): ImportPreview {
   }
 }
 
+function integrityEntry(index: number, valid: boolean) {
+  return {
+    index,
+    artifact_id: `sha256:${String(index).repeat(64)}`.slice(0, 71),
+    payload_path: `artifacts/${index}/payload`,
+    valid,
+    checksum_verified: valid,
+    size_bytes: 1024,
+    error_code: valid ? null : 'bundle_payload_checksum_mismatch',
+    error_message: valid ? null : 'payload sha256 mismatch',
+  }
+}
+
 describe('ImportVerificationCard', () => {
   it('shows live verification state and emits refresh/cancel', async () => {
     const wrapper = mount(ImportVerificationCard, {
@@ -115,5 +128,55 @@ describe('ImportVerificationCard', () => {
 
     expect(wrapper.text()).toContain('не подтверждена')
     expect(wrapper.find('button.button--danger').exists()).toBe(false)
+  })
+
+  it('shows per-artifact integrity as confirmed when all match the manifest', () => {
+    const wrapper = mount(ImportVerificationCard, {
+      props: {
+        operation: operation('READY'),
+        preview: {
+          ...preview(),
+          bundle_format: 'v2-unsigned',
+          manifest_verified: true,
+          artifact_integrity: [integrityEntry(0, true), integrityEntry(1, true)],
+        },
+        phaseLabel: 'Готово к импорту',
+        activeFilename: 'bundle.htp.tar.gz',
+        activeSize: 4096,
+        canCancel: false,
+        busy: false,
+      },
+    })
+
+    const row = wrapper.get('[data-testid="artifact-integrity"]')
+    expect(row.text()).toContain('Целостность подтверждена')
+    expect(row.text()).toContain('Подтверждено 2 из 2')
+    expect(row.text()).toContain('v2-unsigned')
+    // It may deny authenticity, but never claims it.
+    expect(wrapper.text()).not.toContain('подлинность подтверждена')
+  })
+
+  it('shows per-artifact integrity as broken with a recovery hint on checksum mismatch', () => {
+    const wrapper = mount(ImportVerificationCard, {
+      props: {
+        operation: operation('READY'),
+        preview: {
+          ...preview(),
+          bundle_format: 'v2-unsigned',
+          manifest_verified: true,
+          artifact_integrity: [integrityEntry(0, true), integrityEntry(1, false)],
+        },
+        phaseLabel: 'Готово к импорту',
+        activeFilename: 'bundle.htp.tar.gz',
+        activeSize: 4096,
+        canCancel: false,
+        busy: false,
+      },
+    })
+
+    const row = wrapper.get('[data-testid="artifact-integrity"]')
+    expect(row.text()).toContain('Целостность нарушена')
+    expect(row.text()).toContain('Подтверждено 1 из 2')
+    expect(wrapper.text()).toContain('повторите экспорт из SOURCE')
   })
 })

@@ -504,6 +504,38 @@ describe('export wizard store', () => {
     store.stopPolling()
   })
 
+  it('resumes the saved operation after a transient profile reconnect without losing progress', async () => {
+    sessionStorage.setItem('htp.harbor.profile-id', 'profile-b')
+    sessionStorage.setItem('htp.export.operation-id', '42')
+    // First profile fetch fails (registry unreachable); reconnect retries it.
+    vi.mocked(exportsApi.listHarborProfiles)
+      .mockRejectedValueOnce(new Error('registry unavailable'))
+      .mockResolvedValueOnce({
+        items: [
+          { id: 'default', name: 'Default Harbor', url: 'https://harbor.local', is_default: true },
+          { id: 'profile-b', name: 'Harbor B', url: 'https://harbor-b.local', is_default: false },
+        ],
+      })
+    vi.spyOn(exportsApi, 'getOperation').mockResolvedValue({
+      ...operation('RUNNING'),
+      harbor_profile_id: 'profile-b',
+    })
+    vi.useFakeTimers()
+    const store = useExportWizardStore()
+
+    await store.initialize()
+    expect(store.error).not.toBeNull()
+    // The chosen profile survives the failed load instead of falling back.
+    expect(store.selectedHarborProfileId).toBe('profile-b')
+
+    await store.initialize()
+    expect(store.selectedHarborProfileId).toBe('profile-b')
+    expect(store.operation?.id).toBe(42)
+    expect(store.step).toBe(3)
+    expect(sessionStorage.getItem('htp.export.operation-id')).toBe('42')
+    store.stopPolling()
+  })
+
   it('drops a saved operation that no longer exists and resets to step 1', async () => {
     sessionStorage.setItem('htp.export.operation-id', '42')
     vi.spyOn(exportsApi, 'getOperation').mockRejectedValue({

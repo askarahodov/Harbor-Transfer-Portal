@@ -689,6 +689,16 @@ export const useImportWizardStore = defineStore('import-wizard', () => {
 
   function selectHarborProfile(profileId: string): void {
     if (harborProfileLocked.value || profileId === selectedHarborProfileId.value) return
+    // The wizard's initial hydrate applies the shared/fallback profile. When a
+    // preview was already restored for that same profile, that is not an
+    // operator switch and must not discard the loaded bundle/preview (#640).
+    const isHydration =
+      preview.value !== null &&
+      mappingDraft.value.harbor_profile_id === profileId
+    if (isHydration) {
+      harborProfilesStore.select(profileId)
+      return
+    }
     if (!harborProfilesStore.select(profileId)) return
     selectedFile.value = null
     uploadProgress.value = null

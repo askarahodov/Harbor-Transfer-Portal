@@ -72,8 +72,9 @@ export const useHarborProfilesStore = defineStore('harbor-profiles', () => {
       saveProfileId(fallback.id)
       return true
     } catch (requestError) {
-      profiles.value = []
-      selectedId.value = null
+      // A transient failure (registry unreachable) is not proof that the
+      // profile is gone. Keep the loaded list and the operator's selection so
+      // reconnect/retry resumes the same workflow instead of losing it (#640).
       error.value = apiErrorInfo(requestError, 'Не удалось загрузить доступные профили Harbor/Nexus.')
       return false
     } finally {
