@@ -1,6 +1,6 @@
 SHELL := /bin/sh
 
-.PHONY: help doctor images up start status down logs fmt lint lint-backend typecheck-backend test test-backend test-frontend test-ci-scope dependency-locks-check native-tooling-check test-registry-integration test-offline-kit docs-check migrate build compose-config smoke-compose check-foundation
+.PHONY: help doctor images up start status down logs fmt lint lint-backend typecheck-backend test test-backend test-frontend test-ci-scope dependency-locks-check native-tooling-check test-native-bundle test-registry-integration test-offline-kit docs-check migrate build compose-config smoke-compose check-foundation
 
 help:
 	@printf '%s\n' \
@@ -22,6 +22,7 @@ help:
 	  'make dependency-locks-check Проверить согласованность dependency lockfiles' \
 	  'make test-registry-integration Проверить реальные Skopeo/Helm через local OCI registry' \
 	  'make test-offline-kit Проверить packaging/install contract offline release kit' \
+	  'make test-native-bundle Проверить portable Native Edition bundle (#645/#646)' \
 	  'make docs-check     Проверить Markdown-ссылки и current documentation contracts' \
 	  'make migrate        Применить backend Alembic migrations' \
 	  'make build          Собрать backend/frontend artifacts' \
@@ -87,6 +88,11 @@ dependency-locks-check:
 
 native-tooling-check:
 	python3 -m unittest tools.test_native_tooling_manifest
+	python3 tools/native_tooling_manifest.py
+
+test-native-bundle:
+	@test -f deploy/native/test-build-portable.sh || { echo 'deploy/native/test-build-portable.sh отсутствует'; exit 2; }
+	sh deploy/native/test-build-portable.sh
 	python3 tools/native_tooling_manifest.py
 
 test-registry-integration:

@@ -458,6 +458,9 @@ jobs:
       - name: Offline release kit packaging smoke
         run: make test-offline-kit
 
+      - name: Native portable bundle contract (#645/#646)
+        run: make test-native-bundle
+
       - name: Docker Compose
         run: |
           set -euo pipefail
