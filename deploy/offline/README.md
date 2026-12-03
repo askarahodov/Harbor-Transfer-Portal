@@ -82,7 +82,7 @@ PORTAL_BROWSER_SCHEME=https
 
 После первого запуска настройте через admin UI **только Harbor profiles локального security-контура этой installation**, их CA/credentials и требуемое key material. В одной installation может быть несколько именованных profiles, но SOURCE credentials не должны ссылаться на TARGET-контур и наоборот. В universal installation SOURCE private signing key и TARGET trusted public keys могут сосуществовать в persistent storage, но active semantics жёстко разделяются текущим runtime mode.
 
-Полный штатный пользовательский перенос выполняется через browser: в SOURCE role выбирается SOURCE Harbor profile и артефакты, затем скачиваются **три файла одной delivery** — bundle, `.sha256` и signed `.htp-handoff.json`. В TARGET role выбирается TARGET Harbor profile, переносится полный triplet, signed handoff проверяется до Bundle v1 preview, после чего Portal выполняет verify/preview/import через UI. Пошаговая процедура находится прямо в release kit: `docs/user-guide.md`.
+Полный штатный пользовательский перенос выполняется через browser: в SOURCE role выбирается SOURCE Harbor profile и артефакты, затем скачиваются **два файла одной delivery** — unsigned Bundle v2 (`.htp.tar.gz` с `manifest.json` и per-artifact SHA-256) и `.sha256` sidecar. В TARGET role выбирается TARGET Harbor profile, переносится эта пара, Bundle v2 проверяется (per-artifact SHA-256, безопасная структура архива) до preview, после чего Portal выполняет verify/preview/import через UI. Импорт legacy Bundle v1 отклоняется ошибкой `legacy_bundle_unsupported`. Пошаговая процедура находится прямо в release kit: `docs/user-guide.md`.
 
 ## Windows 10/11 — offline lifecycle
 

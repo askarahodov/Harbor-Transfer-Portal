@@ -577,15 +577,15 @@ class DocumentationContractTests(unittest.TestCase):
         self.assertIn("Windows CMD:", deploy)
         self.assertIn("./run.sh", deploy)
         self.assertIn("run.cmd", deploy)
-        self.assertIn("bundle + .sha256 + signed .htp-handoff.json download", deploy)
-        self.assertIn("полного delivery triplet", deploy)
+        self.assertIn("unsigned Bundle v2 (tar.gz + manifest.json) + .sha256 download", deploy)
+        self.assertIn("delivery (archive + .sha256)", deploy)
 
         self.assertIn("Harbor profiles локального security-контура", offline)
-        self.assertIn("три файла одной delivery", offline)
-        self.assertIn("signed `.htp-handoff.json`", offline)
+        self.assertIn("два файла одной delivery", offline)
+        self.assertIn("legacy Bundle v1 отклоняется ошибкой `legacy_bundle_unsupported`", offline)
 
-        self.assertIn("полный signed delivery triplet", testing)
-        self.assertIn("handoff verification до Bundle preview", testing)
+        self.assertIn("unsigned Bundle v2 delivery", testing)
+        self.assertIn("Bundle v2 verification", testing)
 
     def test_docsify_sidebar_loader_uses_discovery_and_shared_alias(self) -> None:
         docs_index = self.read("docs/index.html")

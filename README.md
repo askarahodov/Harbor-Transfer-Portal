@@ -153,7 +153,7 @@ Harbor SOURCE
     ↓
 Portal (SOURCE)
     ↓
-подписанный Offline Bundle v1 + `.sha256` + signed handoff
+unsigned Bundle v2 (tar.gz + manifest.json) + `.sha256`
     ↓
 разрешённый физический носитель
     ↓
@@ -164,19 +164,19 @@ Portal (TARGET)
 Harbor TARGET
 ```
 
-Оператор сначала выбирает SOURCE Harbor profile и точные версии image/chart. Для browser physical handoff переносится комплект одной delivery: bundle, `.sha256` и подписанный `.htp-handoff.json`. На TARGET оператор выбирает TARGET Harbor profile, а handoff проверяется до Bundle v1 preview и разрешённого импорта. Подробный сценарий описан в [пользовательском руководстве](docs/user-guide.md).
+Оператор сначала выбирает SOURCE Harbor profile и точные версии image/chart. Portal 2.0 переносит unsigned Bundle v2: `.htp.tar.gz` (с `manifest.json` и per-artifact SHA-256) и readiness `.sha256` sidecar. Signed handoff в формате 2.0 отсутствует; на TARGET оператор выбирает TARGET Harbor profile, а Bundle v2 проверяется (per-artifact SHA-256, безопасная структура архива) до preview и разрешённого импорта. Импорт legacy Bundle v1 отклоняется ошибкой `legacy_bundle_unsupported`. Подробный сценарий описан в [пользовательском руководстве](docs/user-guide.md).
 
 ## Ключевые гарантии
 
 - SOURCE и TARGET не требуют прямого portal-to-portal или Harbor-to-Harbor соединения.
 - Полученный bundle считается недоверенным до успешной проверки на TARGET.
-- Bundle v1 использует Ed25519 для подписи и SHA-256 для контроля целостности.
-- Signed handoff дополнительно связывает физически перенесённые bundle/sidecar с SOURCE identity.
+- Bundle v2 (2.0) использует per-artifact SHA-256 для контроля целостности относительно `manifest.json`; это **не** подтверждает подлинность источника.
+- Signed handoff/Ed25519 относятся к legacy Bundle v1 и в формате 2.0 не используются (выводятся в #636).
 - Конфликт не приводит к неявной перезаписи target artifact.
 - Credentials, JWT secrets и signing private keys не включаются в bundle/handoff и не должны храниться в Git.
 - Уже созданная transfer operation привязана к immutable Harbor profile snapshot и не «переезжает» на другой registry при изменении Settings.
 
-Подробнее: [модель безопасности](docs/security.md), [Harbor profiles](docs/harbor-profiles.md), [Physical handoff](docs/physical-handoff.md) и [Offline Bundle v1](docs/offline-bundle-v1.md).
+Подробнее: [модель безопасности](docs/security.md), [Harbor profiles](docs/harbor-profiles.md), [Physical handoff](docs/physical-handoff.md), [Bundle v2](docs/offline-bundle-v2.md) и [Offline Bundle v1 (legacy)](docs/offline-bundle-v1.md).
 
 ## Документация
 
