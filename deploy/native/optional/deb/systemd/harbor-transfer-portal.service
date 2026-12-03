@@ -1,0 +1,28 @@
+# OPTIONAL TEMPLATE - untested. systemd unit shared by the RPM and DEB recipes.
+# The unit runs the portable bundle launcher in foreground mode; the bundle
+# owns its embedded runtime, tools and data directory.
+[Unit]
+Description=Harbor Transfer Portal (Native Edition)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=harbor-transfer-portal
+Group=harbor-transfer-portal
+EnvironmentFile=-/etc/sysconfig/harbor-transfer-portal
+EnvironmentFile=-/etc/default/harbor-transfer-portal
+WorkingDirectory=/opt/harbor-transfer-portal
+ExecStart=/opt/harbor-transfer-portal/run.sh foreground
+Restart=on-failure
+RestartSec=5
+# Keep the portal loopback-only by default (TLS terminates in front of it).
+Environment=HTP_BIND_HOST=127.0.0.1
+Environment=HTP_PORT=8000
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/harbor-transfer-portal/data
+
+[Install]
+WantedBy=multi-user.target

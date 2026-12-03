@@ -89,6 +89,19 @@ make test-offline-kit
 
 Проверяет packaging/install contract versioned offline kit.
 
+### Native portable bundle (#645/#646)
+
+```bash
+make test-native-bundle
+```
+
+Собирает portable Native Edition bundle (`deploy/native/build-portable.sh`),
+проверяет структуру, `bundle-manifest.json` (SHA-256 каждого файла), детекцию
+изменённых/добавленных файлов и guard rails; при наличии встроенного runtime
+запускает портал и проверяет `/api/health`, SPA и API 404. Windows-артефакт
+здесь только раскладывается (не собирается/не запускается), RPM/DEB/EXE —
+шаблоны без сборки. См. [Native portable bundle](native-portable-bundle.md).
+
 ### Compose/runtime
 
 ```bash
@@ -125,7 +138,7 @@ make smoke-compose
 | `Protocol — проверка совместимости` | Bundle v1/schema/package pytest |
 | `Security — проверка уязвимостей` | Bandit (high/medium) и Trivy filesystem scan (CRITICAL/HIGH) |
 | `Integration — интеграционные тесты` | real Skopeo/Helm boundary (`make test-registry-integration`), clean-host offline qualification, isolated SOURCE → TARGET acceptance и gated-шаги `Nexus … — Docker v2 transport` |
-| `Compose — проверка docker-compose` | `make test-offline-kit`, config, build, запуск стека и `/api/health` |
+| `Compose — проверка docker-compose` | `make test-offline-kit`, `make test-native-bundle`, config, build, запуск стека и `/api/health` |
 | `Windows CMD — launcher regression (mock Docker)` | CMD launcher regression с mock Docker (Windows runner) |
 | `Windows Offline — install and lifecycle contracts` | PowerShell prebuilt-installer и lifecycle safety contracts с mock Docker (Windows runner) |
 | `Docs — проверка документации` | `make docs-check`: local Markdown links и documentation contracts |
