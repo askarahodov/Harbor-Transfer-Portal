@@ -454,3 +454,106 @@ Linux + сохранение digest):
 - Portable-архив должен поставлять `regctl` для обеих платформ с pinned
   SHA-256 из §5; точная упаковка launcher — вне scope (см. #645).
 - Windows-путь требует отдельной приёмки на чистом Windows (§7.4).
+
+## 8. Реализация backend-интеграции regctl (#644)
+
+Раздел §7.6 оставлял интеграцию в backend «следующей задачей». Здесь она
+реализована как **параллельный сервис** `backend/app/services/regctl_service.py`,
+включаемый конфигурацией. Skopeo **не удаляется и не рефакторится**:
+Docker/Compose Edition продолжает работать через `SkopeoService` без изменений.
+
+### 8.1 Конфигурация
+
+| Переменная | Default | Назначение |
+| --- | --- | --- |
+| `REGISTRY_TOOL` | `skopeo` | Выбор image-транспорта: `skopeo` \| `regctl`. Default сохраняет обратную совместимость. |
+| `REGCTL_BINARY` | `regctl` | Путь к бинарнику; в portable-архиве — абсолютный путь к встроенному `regctl(.exe)`. |
+| `REGCTL_TIMEOUT_SECONDS` | `300` | Bounded timeout на вызов. |
+| `REGCTL_OUTPUT_LIMIT_BYTES` | `65536` | Bounded stdout/stderr. |
+| `REGCTL_TEMP_ROOT` | `./data/tmp/regctl` | Изолированный temp root (auth config, CA bundle, cwd). |
+
+`REGCTL_BINARY` имеет смысл только при `REGISTRY_TOOL=regctl`; значение
+`REGISTRY_TOOL` вне `{skopeo, regctl}` отклоняется валидацией `Settings`.
+
+### 8.2 Точные флаги regctl (проверено по документации regclient v0.11.7)
+
+| Назначение | Команда |
+| --- | --- |
+| Export: registry → локальный OCI layout | `regctl image copy --digest-tags --referrers --force-recursive <registry>/<repo>:<ref> ocidir://<dir>:<tag>` |
+| Import: локальный OCI layout → registry | `regctl image copy --digest-tags --referrers --force-recursive ocidir://<dir>:<tag> <registry>/<repo>:<ref>` |
+| Digest реестра/локального layout | `regctl manifest head <ref>` → digest в plain text; вывод `--format '{{json .}}'` пустой для HEAD (проверено) |
+| Architecture/OS | `regctl image config --platform local <ref>` → `architecture`, `os` |
+
+Соответствие Skopeo-семантике:
+
+- `--all --preserve-digests` (Skopeo) → `ocidir://` копирует манифест как есть
+  (digest не переписывается) + `--referrers` (attestations) +
+  `--force-recursive` (все дочерние манифесты multi-arch index). После копии
+  сервис **сам сверяет** `manifest head` локального layout с исходным digest и
+  падает с `regctl_digest_mismatch` при расхождении — так же, как Skopeo-путь.
+- `--digest-tags` сохраняет тег, указывающий на скопированный digest. Для
+  digest-ссылки (`@sha256:…`) OCI-тег не может содержать `:`, поэтому в
+  `ocidir://` используется производный тег `sha-<первые 32 hex>`.
+- `oci:<path>` (Skopeo) → `ocidir://<path>:<tag>` (regctl).
+- `--src/dest-authfile`, `--tls-verify`, `--cert-dir` → см. §8.3.
+
+### 8.3 Auth и TLS
+
+- **Credentials** никогда не попадают в argv. Пишется изолированный
+  Docker-style `config.json` (`auths: {<host>: {auth: base64}}`, права `0600`)
+  во временном каталоге и передаётся через `DOCKER_CONFIG`. Значения
+  username/password/base64 добавляются в redaction stdout/stderr.
+- **TLS-настройки хоста** пишутся в изолированный `REGCTL_CONFIG` (regctl не
+  принимает `--cacert`/`--tls-verify` per-invocation):
+  - custom CA (`HARBOR_CA_FILE`) → `hosts.<registry>.cacert` с PEM-контентом;
+  - HTTP-origin Harbor — единственный случай без проверки TLS, поэтому для
+    такого хоста пишется `hosts.<registry>.tls = "disabled"`.
+  Файл создаётся с правами `0600` в temp root и удаляется после вызова; кроме
+  того, custom CA также добавляется в `SSL_CERT_FILE` как fallback.
+- **HTTPS без проверки TLS не поддерживается** regctl-путём: при
+  `HARBOR_VERIFY_TLS=false` и `https://`-origin сервис возвращает
+  типизированную ошибку `regctl_tls_verify_disabled` и не запускает команду.
+  Это осознанный отказ от скрытого insecure-режима; такие профили должны
+  оставаться на Skopeo.
+- Прокси: `HTTP(S)_PROXY`/`NO_PROXY` пробрасываются в окружение процесса.
+
+### 8.4 Ошибки, таймауты, отмена, bounded output
+
+- Коды ошибок повторяют таксономию Skopeo с префиксом `regctl_`:
+  `regctl_auth_failed`, `regctl_tls_failed`, `regctl_not_found`,
+  `regctl_registry_connect_timeout`, `regctl_registry_connection_failed`,
+  `regctl_digest_preservation_failed`, `regctl_invalid_output`,
+  `regctl_output_truncated`, `regctl_timeout`, `regctl_command_failed`.
+  Транзиентные (`*_timeout`, `*_connection_failed`) ретраятся через общий
+  `RetryPolicy`, как и у Skopeo.
+- **Cancellation**: процесс запускается в отдельной session; при отмене
+  asyncio-задачи или по таймауту в группу отправляется `SIGINT` (regctl
+  штатно прерывает передачу, не публикуя недокачанный blob), а при
+  не-завершении за 5 с — `SIGKILL` всей группы.
+- **Bounded output**: stdout/stderr ограничены `REGCTL_OUTPUT_LIMIT_BYTES`,
+  при превышении добавляется `[output truncated]`, и разбор JSON возвращает
+  типизированную ошибку.
+
+### 8.5 Что regctl-путь НЕ покрывает
+
+- **Helm OCI**: chart pull/push остаются на Helm (`helm_oci_service`,
+  `nexus_service`). regctl технически копирует chart-манифесты, но паритет
+  `helm push/pull` (тегирование, зависимости, `helm show chart`) не
+  гарантируется — поэтому `REGISTRY_TOOL=regctl` не подменяет Helm-операции.
+- **Nexus Docker v2**: `nexus_service` не переключается на regctl в этой задаче;
+  переключение — отдельная задача с собственными e2e-тестами.
+- **Insecure TLS**: см. §8.3.
+- **Windows runtime**: `.exe` по-прежнему не запускался на реальном Windows
+  (§7.4); путь argv/окружения не зависит от ОС, но приёмка — отдельная.
+
+### 8.6 Проверки
+
+- Unit-тесты `backend/tests/test_regctl_service.py` фиксируют точный argv
+  (флаги `--digest-tags --referrers --force-recursive`, `ocidir://`-транспорт,
+  `manifest head --format`, `image config --platform local`), классификацию
+  ошибок, digest-mismatch, auth/CA через окружение, таймаут, отмену и bounded
+  output.
+- Интеграционный round-trip (`registry:2`/локальный OCI) требует Docker и
+  `regctl` в PATH и gated переменной `HTP_REGCTL_INTEGRATION`; без Docker он
+  пропускается с явной причиной.
+- Авторитетная проверка — GitHub Actions CI (Quality Gate).

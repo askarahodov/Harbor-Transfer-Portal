@@ -22,6 +22,11 @@ class BrowserScheme(StrEnum):
     HTTPS = "https"
 
 
+class RegistryTool(StrEnum):
+    SKOPEO = "skopeo"
+    REGCTL = "regctl"
+
+
 def validate_harbor_base_url(value: AnyHttpUrl | None) -> AnyHttpUrl | None:
     if value is None:
         return None
@@ -83,6 +88,15 @@ class Settings(BaseSettings):
     skopeo_output_limit_bytes: int = Field(default=65_536, ge=4096, le=1_048_576)
     skopeo_payload_root: Path = Path("./data")
     skopeo_temp_root: Path = Path("./data/tmp")
+
+    # Image transport tool selection (#644). Docker Edition keeps skopeo; the
+    # Native Edition portable archive sets REGISTRY_TOOL=regctl and points
+    # REGCTL_BINARY at the bundled static binary.
+    registry_tool: RegistryTool = RegistryTool.SKOPEO
+    regctl_binary: str = "regctl"
+    regctl_timeout_seconds: float = Field(default=300.0, gt=0, le=3600)
+    regctl_output_limit_bytes: int = Field(default=65_536, ge=4096, le=1_048_576)
+    regctl_temp_root: Path = Path("./data/tmp/regctl")
 
     helm_binary: str = "helm"
     helm_timeout_seconds: float = Field(default=300.0, gt=0, le=3600)
