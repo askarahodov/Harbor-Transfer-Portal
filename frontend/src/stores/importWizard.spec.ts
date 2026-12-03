@@ -372,6 +372,24 @@ describe('import wizard store', () => {
     expect(store.busy).toBeNull()
   })
 
+  it('keeps a restored preview when the initial profile hydrate re-applies the same profile', async () => {
+    sessionStorage.setItem('htp.harbor.profile-id', 'default')
+    const store = useImportWizardStore()
+    await store.initialize()
+    store.preview = preview()
+    store.mappingDraft = { ...store.mappingDraft, harbor_profile_id: 'default' }
+
+    // The wizard hydrating the shared/fallback profile is not an operator
+    // switch and must not discard the loaded bundle/preview (#640).
+    store.selectHarborProfile('default')
+    expect(store.preview).not.toBeNull()
+
+    // A real operator switch to a different profile still resets the workflow.
+    store.selectHarborProfile('profile-b')
+    expect(store.preview).toBeNull()
+    expect(store.mappingDraft.harbor_profile_id).toBe('profile-b')
+  })
+
   it('blocks conflict by default but can safely skip existing and import only missing artifacts', async () => {
     sessionStorage.setItem('htp.import.operation-id', '51')
     vi.spyOn(importsApi, 'getOperation')
