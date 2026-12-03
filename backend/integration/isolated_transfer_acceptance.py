@@ -287,7 +287,10 @@ def settings_for(root: Path, contour: PortalContour) -> Settings:
         bundle_outgoing_root=data / "outgoing",
         bundle_extract_root=data / "verified",
         import_discovery_root=data / "incoming",
-        import_staging_root=data / "staged",
+        # Discovery re-stages the same physical media for replay/alternate
+        # mapping; staging under the discovery root lets a previously claimed
+        # copy (now owned by the TARGET runtime) be replaced atomically.
+        import_staging_root=data / "incoming",
         import_receipt_root=data / "receipts" / "imports",
         import_max_upload_bytes=128 * 1024 * 1024,
         bundle_max_archive_bytes=128 * 1024 * 1024,
@@ -375,11 +378,13 @@ def transfer_bundle() -> tuple[Path, Path]:
 
 def stage_incoming(settings: Settings, archive: Path, sidecar: Path) -> None:
     # Bundle v2 (unsigned): only the archive and its readiness sidecar are
-    # claimed. Signed handoff no longer exists in the 2.0 delivery.
+    # claimed. Signed handoff no longer exists in the 2.0 delivery. The same
+    # physical media is re-staged for replay/alternate mapping, so a previously
+    # claimed copy (now owned by the TARGET runtime) is removed first.
     incoming = settings.import_discovery_root
     incoming.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(archive, incoming / archive.name)
-    shutil.copy2(sidecar, incoming / sidecar.name)
+    for physical_file in (archive, sidecar):
+        shutil.copy2(physical_file, incoming / physical_file.name)
 
 
 async def discover_one(
