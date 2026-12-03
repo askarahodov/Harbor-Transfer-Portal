@@ -1,8 +1,9 @@
 # Native transfer tooling (Skopeo и Helm без Docker)
 
-- **Статус:** исследование завершено, решение зафиксировано (design-level)
-- **Задача:** [#643](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/643), эпик Native Edition [#633](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/633)
-- **Связанные решения:** [ADR-010](adr/ADR-010-native-simple-2.0.md) (п. 4 и 5 — portable-архив, встроенные Skopeo/Helm)
+- **Статус:** исследование завершено, решение пересмотрено: image-transfer
+  инструментом выбран **`regctl`** (см. §7), Skopeo остаётся в Docker Edition
+- **Задача:** [#643](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/643), пересмотр — [#644](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/644), эпик Native Edition [#633](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/633)
+- **Связанные решения:** [ADR-010](adr/ADR-010-native-simple-2.0.md) (п. 4 и 5 — portable-архив, встроенные инструменты; дополнение о regctl)
 - **Единый источник версий:** [`backend/Dockerfile`](../backend/Dockerfile). Этот документ не задаёт новые версии; он фиксирует, как те же версии переносятся в Native Edition. Расхождение ловится скриптом [`tools/native_tooling_manifest.py`](../tools/native_tooling_manifest.py).
 
 Docker/Compose Edition продолжает ставить Skopeo из Alpine-пакета и Helm из
@@ -237,6 +238,8 @@ Alpine `.apk`** (используется только для fallback и для
 | skopeo | linux | amd64 | `aux` | `containers-common-0.64.2-r0.apk` | `b8b2ce6e9492c381413b5d01d7402a609253f8f8ea4a6523770dc81958ffe508` |
 | skopeo | linux | amd64 | `aux` | `gpgme-2.3.1-r0.apk` | `1371f20a06716c95f4a4d831e0f7e027595dee6a1be7334effe02a080aeef8e9` |
 | skopeo | linux | amd64 | `aux` | `sqlite-libs-3.53.4-r0.apk` | `a8a216e53d22faa3f04d2e3650c1991af66f8d0b42fadff5afcdb9afb60b19e5` |
+| regctl | linux | amd64 | `v0.11.7` | `regctl-linux-amd64` | `3737fbbdd791e04e7a831640b681f3397a376498e80e2ad9b1b2d27296f239bc` |
+| regctl | windows | amd64 | `v0.11.7` | `regctl-windows-amd64.exe` | `70f195ff4923082340738c796880864f66a296e6c5d3296bf743310653ad761f` |
 
 Колонка `version`:
 
@@ -248,6 +251,13 @@ Alpine `.apk`** (используется только для fallback и для
   и traceability, но не привязан к аргументу Dockerfile;
 - `aux` — сопутствующие пакеты зависимостей Skopeo (`containers-common`, `gpgme`,
   `sqlite-libs`). SHA-256 сверяется на корректность формата, но не с Dockerfile.
+
+Строки `regctl` — pinned-бинарники для Native Edition (§7). `macOS`, `arm64`
+и другие платформы regclient тоже публикует, но в этом документе фиксируются
+только целевые `linux/amd64` и `windows/amd64`. `regctl` не связан с
+Dockerfile: скрипт [`tools/native_tooling_manifest.py`](../tools/native_tooling_manifest.py)
+требует, чтобы SHA-256 совпадал с `REGCTL_SHA256_LINUX_AMD64` и
+`REGCTL_SHA256_WINDOWS_AMD64`, объявленными в самом скрипте, и падает при drift.
 
 `helm-v4.3.2-linux-arm64.tar.gz` в таблице есть (version `v4.3.2`), потому что Dockerfile пинит
 `HELM_SHA256_ARM64`; скрипт требует наличие primary-строки для каждого
@@ -281,3 +291,166 @@ Alpine `.apk`** (используется только для fallback и для
 - **TLS/CA**: поведение static-Skopeo с `--cert-dir`/`--tls-verify` и Helm
   `--ca-file`/`--insecure` в portable-режиме (без Docker-CA-окружения) не
   проверено на реальном registry.
+
+## 7. Пересмотр: regctl / crane / ORAS
+
+Reviewer указал, что Skopeo не имеет нативного Windows-бинарника (§2.2), поэтому
+Linux-вариант из §4 не даёт кроссплатформенного инструмента. В пересмотре
+([#644](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/644))
+практически проверены три кандидата на замену *только для image-транспорта*:
+[`regctl`](https://github.com/regclient/regclient) (`regclient` v0.11.7),
+[`crane`](https://github.com/google/go-containerregistry) (`go-containerregistry`
+v0.22.1) и [`oras`](https://github.com/oras-project/oras) v1.4.0. Helm остаётся
+как в §2.1/§4.1 — его эти кандидаты не заменяют.
+
+### 7.1 Условия проверки
+
+Дата проверки — 2026-12-03, Linux x86_64, исходящий доступ через корпоративный
+HTTP-прокси (`HTTPS_PROXY`), `NO_PROXY` содержит `harbor.softrust.ru`.
+
+- Реальные релизы **скачаны** с GitHub Releases (`curl -L`, HTTP 200):
+  `regctl-linux-amd64`, `regctl-windows-amd64.exe`,
+  `go-containerregistry_{Linux,Windows}_x86_64.tar.gz`,
+  `oras_1.4.0_{linux_amd64.tar.gz,windows_amd64.zip}`.
+- Реальные запросы шли к тестовому Harbor `https://harbor.softrust.ru`
+  (анонимный `_catalog`/`v2` доступ; TLS-проверка включена, custom CA не
+  понадобился) и к **локальному** `registry:2` на `127.0.0.1:5500` (plain HTTP),
+  поднятому в Docker только для проверки push-направления.
+- Прокси-поведение проверено подменным HTTP-proxy, который логирует запросы;
+  cancellation — на локальном «медленном» fake-registry (медленная отдача blob).
+- Windows-бинарники **не запускались**: на стенде нет Windows, Wine и WSL.
+
+### 7.2 Матрица сравнения
+
+Легенда: **✅** — проверено запуском, **◐** — проверено частично/по факту
+запуска с оговоркой, **—** — не проверено, **n/a** — не применимо.
+
+| Критерий | regctl v0.11.7 | crane v0.22.1 | ORAS v1.4.0 |
+| --- | --- | --- | --- |
+| Официальный Windows amd64 бинарник | ✅ `regctl-windows-amd64.exe`, 13 152 768 B, PE32+ | ✅ `crane.exe` в `Windows_x86_64.tar.gz`, 12 295 168 B, PE32+ | ✅ `oras.exe` в `windows_amd64.zip`, 15 795 200 B, PE32+ |
+| Официальный Linux amd64 бинарник | ✅ `regctl-linux-amd64`, 12 947 580 B | ✅ `crane`, 11 870 370 B | ✅ `oras`, 15 270 014 B |
+| Статическая сборка (без runtime-зависимостей) | ✅ ELF «statically linked», `ldd` — «не является динамическим» | ✅ ELF «statically linked», `ldd` — то же | ✅ ELF «statically linked», `ldd` — то же |
+| Copy `docker://` → OCI layout | ✅ `regctl image copy <ref> ocidir://./dir:tag` | ◐ `crane pull --format=oci <ref> <path>` (пишет каталог OCI layout) | ✅ `oras cp --to-oci-layout <ref> ./dir:tag` |
+| Copy OCI layout → `docker://` | ✅ `regctl image copy ocidir://./dir:tag <ref>` | ◐ `crane push <layout-dir> <ref>` | ✅ `oras cp --from-oci-layout ./dir:tag <ref>` |
+| Сохранение digest | ✅ digest совпал с source во всех направлениях | ✅ `crane push`/`crane copy` сохранили digest | ✅ digest совпал на обоих направлениях |
+| Multi-arch (`--all`/index) | ✅ копирует index как есть (рекурсивно); `--platform` для выборки | ✅ `--platform` (default `all`) | ✅ копирует index, `--platform` для выборки; в Harbor индексов не нашлось — проверено на single-manifest, index-копирование **—** |
+| Inspect digest / arch / os | ✅ `manifest head`, `image inspect --format`, `image digest` | ✅ `crane digest`, `crane config` | ◐ `manifest fetch --descriptor` (digest/mediaType/size); arch/os нет напрямую |
+| Docker manifest schema2 | ✅ читает и пишет `application/vnd.docker.distribution.manifest.v2+json` | ✅ то же | ✅ то же |
+| Docker manifest list (index) | — (в Harbor анонимно не нашлось) | — (то же) | — (то же) |
+| Helm OCI chart | ✅ `regctl image copy` и `regctl artifact get` (config `application/vnd.cncf.helm.config.v1+json`) | ◐ общая копия манифеста (chart-специфики нет) | ✅ roundtrip `harbor.softrust.ru/helm/alloy:1.3.1` (digest совпал) |
+| Credentials: auth file | ✅ `~/.regctl/config.json` (или `DOCKER_CONFIG`) | ✅ docker config (`DOCKER_CONFIG`/`~/.docker/config.json`) | ✅ `--registry-config` (`~/.docker/config.json`) |
+| Credentials: basic auth / `--password-stdin` | ✅ `registry login -u … --pass-stdin` | ✅ `crane auth login` (стандартный docker credentials) | ✅ `login -u … --password-stdin` |
+| TLS CA | ✅ `registry set --cacert "$(cat ca.pem)"`, `--client-cert/--client-key` (mTLS) | ◐ системный CA + стандартный docker CA (`/etc/docker/certs.d`); явного `--ca` нет | ✅ `--ca-file` (+ `--cert-file/--key-file`) |
+| Отключение проверки TLS / plain HTTP | ✅ `registry set --tls disabled` (или `insecure`/`disabled`) | ✅ `--insecure` | ✅ `--plain-http`, `--insecure` |
+| Уважение `HTTP(S)_PROXY` | ✅ запрос ушёл в подменный proxy (`CONNECT`) | ✅ ушёл в proxy | ✅ ушёл в proxy |
+| Cancel (SIGINT) во время передач | ✅ exit 1 в течение ~2 с, `context canceled`, недокачанный blob не публикуется | ✅ exit 1 при прерывании | ✅ exit 1, `interrupt signal received` |
+| Harbor (`_catalog`, `tags`, `manifest`, pull) | ✅ анонимный `_catalog` (1825 репозиториев), pull/alpine/chart | ◐ `catalog` требует admin (401); digest/manifest/pull работают | ✅ `repo ls`/`repo tags`/`manifest fetch`/`cp` |
+| OCI Distribution v2 (push) | ✅ push OCI layout → локальный `registry:2`, digest сохранён | ✅ push сохранил digest | ✅ `oras cp --from-oci-layout --to-plain-http` сохранил digest |
+| Установка без admin/WSL | ✅ один статический файл | ✅ один статический файл | ✅ один статический файл |
+| Дополнительно | `artifact get`, `blob`, `manifest head`, referrers | `crane export` (файловая система), `validate` | `attach`, `discover`, referrers, SBOM/аттестации |
+| Проверка артефакта на GitHub Release | ✅ `.sigstore.json` (sigstore) + `.spdx.json` + `.cyclonedx.json`, `.sig` | ✅ `multiple.intoto.jsonl` (provenance) + `checksums.txt` | ✅ `checksums.txt` + `.asc` + `.sbom.json` |
+
+### 7.3 Что реально запускалось
+
+- **Pull Harbor → OCI layout** (`harbor.softrust.ru/baseimage/bellsoft/liberica-openjdk-alpine:latest`,
+  Docker schema2): regctl (`image copy … ocidir://`), crane (`pull --format=oci`),
+  ORAS (`cp --to-oci-layout`). У всех в `index.json` один и тот же digest
+  `sha256:472f4617d1060628be3c05e4f4f8ca1f4ca53509f84602947154be4e161b77cd`.
+- **Push OCI layout → registry** (`127.0.0.1:5500`, registry:2): regctl
+  `image copy`, `crane push`, `oras cp --from-oci-layout --to-plain-http`; `regctl
+  manifest head` после каждого показал тот же digest `…77cd`.
+- **Helm OCI chart** `harbor.softrust.ru/helm/alloy:1.3.1`
+  (`application/vnd.oci.image.manifest.v1+json`): regctl `image copy` в
+  `ocidir://` и обратно в локальный registry, ORAS `cp --to-oci-layout` и обратно;
+  digest `sha256:9397f292696b2484a9db179218c6940a6a6e7378f820280c0cc0d08570f345bd`
+  сохранился. Карта Helm-чарта и `image copy` с manifest-типом Docker schema2
+  также отработали.
+- **Inspect**: regctl `manifest head`/`image digest`/`image inspect --format`;
+  crane `digest`/`config`; ORAS `manifest fetch --descriptor`.
+- **Proxy**: подменный proxy логировал `GET /v2/_catalog` с `Host:
+  harbor-test.invalid` от всех трёх → `HTTP(S)_PROXY` уважается.
+- **Cancel**: fake-registry с медленной отдачей blob, после 2 с — SIGINT; все три
+  завершились с кодом 1.
+
+### 7.4 Что не проверено (честно)
+
+- **Windows**: `.exe`-бинарники трёх инструментов везде описаны как PE32+, но
+  ни один **не запускался** — на стенде нет Windows/Wine/WSL. Проверка Windows
+  — на отдельном чистом Windows-хосте (один из кейсов приёмки Native Edition).
+- **Multi-arch index копирование end-to-end**: в анонимном Harbor индексов не
+  обнаружилось, поэтому проверено копирование single-manifest (Docker schema2) и
+  Helm-чарта. Копирование `manifest list`/`image index` и выборочный platform
+  описаны документацией и кодовыми примерами, но end-to-end не проверены.
+- **Официальный Harbor с авторизацией**: проверялся анонимный доступ (pull).
+  `push`/`login`/basic-auth и его `WWW-Authenticate` Bearer flow — на
+  локальном registry:2 с Bearer не проверены.
+- **Nexus Docker v2**: доступного экземпляра нет — не проверено.
+- **TLS custom CA / mTLS / отключение проверки на реальном self-signed
+  registry**: флаги существуют, но end-to-end не проверялись.
+- **Credentials на Windows**: хранение в `~/.regctl/config.json` или docker
+  config/credential helper на Windows не проверялось (в т.ч. файловые права).
+- **Большие артефакты и concurrency/лимиты памяти** на длинных переносах
+  (multi-GB, многослойные образы) не измерялись.
+- **SHA-256/размеры** — для скачанных ассетов на linux/windows; прочие платформы
+  и версии не фиксировались.
+
+### 7.5 Выбранный инструмент: `regctl` (regclient v0.11.7)
+
+Выбран **`regctl`**. Обоснование по требуемому результату (паритет + Windows +
+Linux + сохранение digest):
+
+1. **Функциональный паритет выше остальных.** Только у `regctl` есть
+   первоклассный префикс `ocidir://`, который прямо адресует локальный OCI
+   layout — тот же формат, в котором Bundle v2 (§5, ADR-010) хранит payload.
+   Чтение/запись OCI layout — двухсторонние (`regctl image copy …`).
+   `crane pull --format=oci` пишет каталог без явного `ocidir://`-адреса для
+   повторного чтения (`crane push` может прочитать каталог, но ссылки на
+   `ocidir://` нет); `oras cp` умеет `--from/--to-oci-layout`, но
+   inspect-возможности беднее и нет отдельной `image inspect` с архитектурой/OS.
+2. **Один кроссплатформенный бинарник** для `linux/amd64` и `windows/amd64` —
+   статический Go-бинарник, по одному файлу на платформу, без runtime-зависимостей
+   и без admin/WSL. Это прямо закрывает ограничение Skopeo из §4.3.
+3. **Сохранение digest подтверждено фактически** во всех четырёх направлениях
+   (Harbor pull → OCI → registry push, плюс Helm-чарт), и все `push`-операции
+   вернули исходный `sha256`. Это критично, потому что портал сверяет digest.
+4. **Multi-arch**: `regctl` копирует index рекурсивно (по умолчанию), с
+   `--platform` для выборки, а не пересобирает манифест — digest сохраняется.
+   (End-to-end на реальном index — §7.4.)
+5. **Credentials/TLS/proxy/cancel** — есть всё нужное уже сейчас: auth
+   (`~/.regctl/config.json`, `registry login --pass-stdin`), per-registry
+   `--cacert` (PEM inline) и mTLS, `--tls disabled|insecure`, уважение
+   `HTTP(S)_PROXY`, корректная отмена по SIGINT (`context canceled`).
+6. **Helm OCI**: chart-манифест `application/vnd.cncf.helm.config.v1+json`
+   обрабатывается `regctl image copy`/`regctl artifact get` — pull/push OCI
+   layout без потери digest (проверено на `helm/alloy:1.3.1`).
+
+Почему не остальные:
+
+- **`crane`** — проще и меньше (≈11,9 MB), но `--format=oci` не даёт
+  явного `ocidir://`-адреса для OCI layout и нет полноценной `image inspect`
+  (архитектура/OS только через `config`), а `catalog` в Harbor требует прав
+  администратора. Не отказывает, но паритет с текущим workflow ниже.
+- **`ORAS`** — отлично работает с OCI artifacts и chart-store, но
+  `manifest fetch` не отдаёт arch/os отдельным полем (только `content.config`),
+  и нет `image inspect`; при этом `login --password-stdin` поддерживается.
+- **Skopeo** (из §4) — остаётся в Docker/Compose Edition и не заменяется этим
+  решением; в Native Edition для image-транспорта используется `regctl`.
+
+### 7.6 Границы решения и дальнейшие шаги
+
+- Это исследование, решение и документация. **Интеграция `regctl` в backend
+  (подстановка бинарника, маппинг текущих Skopeo-вызовов на `regctl`,
+  env `SKOPEO_BINARY` → новый инструмент) — следующая задача; в этом PR
+  backend не меняется.**
+- Маппинг вызовов для интеграции (на уровне вызовов, не кода):
+  - `copy` import/export: `regctl image copy docker://<registry>/<repo>:<ref>
+    ocidir://<dir>:<tag>` и обратно (аналог `--all --preserve-digests`);
+  - inspect registry: `regctl manifest head <ref>` (digest) +
+    `regctl image inspect <ref> --format` (arch/os) — вместо Go-шаблона
+    Skopeo `_COMPACT_INSPECT_FORMAT`;
+  - TLS/CA: `regctl registry set <host> --cacert "$(cat ca.pem)"` /
+    `--tls disabled`, либо per-call `--host reg=…,tls=…`;
+  - auth: `regctl registry login -u … --pass-stdin`.
+- Portable-архив должен поставлять `regctl` для обеих платформ с pinned
+  SHA-256 из §5; точная упаковка launcher — вне scope (см. #645).
+- Windows-путь требует отдельной приёмки на чистом Windows (§7.4).

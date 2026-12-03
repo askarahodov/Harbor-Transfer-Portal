@@ -59,7 +59,8 @@ legacy signature как подтверждённую.
 - Поставка — **самодостаточный архив** (portable), который запускается без
   установки и без прав администратора:
   - встроенный Python runtime и зависимости backend;
-  - статически собранные Skopeo и Helm;
+  - статически собранные **regctl** (image-транспорт, Linux и Windows) и Helm
+    (`v4.3.2`, Linux и Windows) — решение о замене Skopeo на regctl см. ниже;
   - frontend отдаётся самим backend (без Nginx);
   - SQLite и файловые данные — внутри каталога приложения (переносимо).
 - Доменные ограничения на установку: никаких MSI/RPM как обязательного шага.
@@ -71,10 +72,31 @@ legacy signature как подтверждённую.
 ### 5. Runtime и границы
 
 - Backend остаётся на Python/FastAPI; frontend — Vue, статика отдаётся backend.
-- Transfer tools (Skopeo, Helm) вызываются как встроенные бинарники, без Docker
-  и без сетевой установки на целевой хост.
+- Transfer tools (`regctl`, Helm) вызываются как встроенные бинарники, без
+  Docker и без сетевой установки на целевой хост.
 - Офлайн SOURCE↔TARGET остаётся физической изоляцией; никакого прямого сетевого
   канала между контурами.
+
+### Дополнение: image-транспорт Native Edition — regctl вместо Skopeo (#644)
+
+У Skopeo нет нативного Windows-бинарника, а собственная musl-static сборка
+(первый вариант для Linux) не даёт кроссплатформенного инструмента. В пересмотре
+[#644](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/644)
+практически проверены `regctl` (regclient v0.11.7), `crane` (go-containerregistry
+v0.22.1) и `ORAS` v1.4.0. Выбран **`regctl`**: статический бинарник для
+`linux/amd64` и `windows/amd64`, первоклассный `ocidir://` для локального OCI
+layout, сохранение digest (доказано pull/push → registry и Helm OCI chart),
+TLS CA/mTLS, auth, уважение `HTTP(S)_PROXY`, корректная отмена.
+
+Границы решения:
+
+- Docker/Compose Edition продолжает использовать Skopeo; это дополнение касается
+  только Native Edition.
+- Helm остаётся `v4.3.2`; `regctl` не заменяет Helm для chart-операций.
+- Интеграция `regctl` в backend (маппинг вызовов, env) — отдельная задача, в
+  #644 не выполняется.
+- Детали, матрица и «не проверено» (в т.ч. запуск `.exe` на Windows и
+  multi-arch index end-to-end) — в [docs/native-transfer-tooling.md §7](../native-transfer-tooling.md).
 
 ### 6. Partial failure и per-artifact retry
 
