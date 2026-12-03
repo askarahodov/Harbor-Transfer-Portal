@@ -35,6 +35,7 @@
   - [Региональный runbook Nexus 3.69 OSS](/docs/nexus-regional-acceptance-runbook.md)
   - [Docker Compose deployment](/deploy/README.md)
   - [Offline install kit](/deploy/offline/README.md)
+  - [Native portable bundle](/docs/native-portable-bundle.md)
   - [Backup и upgrade](/docs/offline-lifecycle.md)
   - [Тестирование и CI](/docs/testing.md)
 

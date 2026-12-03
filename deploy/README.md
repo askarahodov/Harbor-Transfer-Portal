@@ -9,6 +9,8 @@
 
 Production/offline процедура: [deploy/offline/README.md](offline/README.md). Этот документ в основном описывает topology, configuration и development Compose.
 
+Native Edition (2.0) поставляется отдельно — как portable bundle без Docker/установки: [deploy/native](../docs/native-portable-bundle.md). Опциональные RPM/DEB/EXE-шаблоны — [deploy/native/optional](native/optional/README.md), не протестированы.
+
 ## 1. Runtime-модель
 
 Одна установка содержит два application services:
