@@ -252,7 +252,7 @@ def test_handoff_failure_rolls_back_only_owned_publication(
     monkeypatch.setattr(os, "link", link)
     service = orchestrator._package_service()
     with pytest.raises(BundlePackageError) as exc_info:
-        service.build_bundle(
+        service.build_bundle_legacy_v1(
             source=BundleSource(contour="SOURCE", harbor="harbor.local"),
             created_by="operator",
             artifacts=[

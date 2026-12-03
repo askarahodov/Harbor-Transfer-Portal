@@ -102,7 +102,7 @@ def _build_chart_bundle(settings: Settings, delivery_id: str):
     payload = settings.bundle_payload_root / "packages" / f"{delivery_id}.tgz"
     payload.parent.mkdir(parents=True, exist_ok=True)
     payload.write_bytes(b"key-hardening-chart-" + delivery_id.encode("ascii"))
-    return BundlePackageService(settings).build_bundle(
+    return BundlePackageService(settings).build_bundle_legacy_v1(
         source=BundleSource(
             contour="SOURCE",
             harbor="harbor.source.local",
@@ -330,12 +330,12 @@ def test_replace_at_full_limit_switches_real_verifier_trust(tmp_path: Path) -> N
 
         verifier = BundlePackageService(target_app.state.settings)
         with pytest.raises(BundlePackageError) as exc_info:
-            verifier.verify_bundle(
+            verifier.verify_bundle_legacy_v1(
                 old_bundle.archive_path,
                 sidecar_path=old_bundle.sidecar_path,
             )
         assert exc_info.value.code == "bundle_signature_untrusted"
-        assert verifier.verify_bundle(
+        assert verifier.verify_bundle_legacy_v1(
             new_bundle.archive_path,
             sidecar_path=new_bundle.sidecar_path,
         ).signing_key_fingerprint == new_fingerprint

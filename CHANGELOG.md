@@ -3,6 +3,15 @@
 Все заметные пользователю изменения Harbor Transfer Portal документируются здесь.
 Проект следует Semantic Versioning для продуктовых релизов.
 
+## Unreleased — 2.0 (in progress)
+
+### Изменено
+
+- Экспорт/импорт переведены на **Bundle v2 (unsigned)** по [ADR-010](docs/adr/ADR-010-native-simple-2.0.md): `.tar.gz` + canonical `manifest.json` с per-artifact SHA-256, media type, размером и payload path. Подпись, trust fingerprint, key metadata и signed handoff в новом формате отсутствуют (#635).
+- Повреждённый `manifest.json` отклоняет весь пакет; повреждённый payload одного артефакта помечается `invalid`, остальные валидные артефакты импортируются (#635).
+- Импорт подписанного Bundle v1 отклоняется типизированной ошибкой `legacy_bundle_unsupported`; legacy signature не показывается как подтверждённая (#635).
+- Внешний `.sha256` sidecar архива сохранён как дополнительная проверка копирования (#635).
+
 ## 1.1.4 - опубликован 2026-12-01
 
 [GitHub Release v1.1.4](https://github.com/askarahodov/Harbor-Transfer-Portal/releases/tag/v1.1.4) · tag `v1.1.4` → `bdf4306ba0d962974667f1be44e407381fe65378` · offline kit SHA-256 `9010abd53cffa31dd42657f6ea804892a660d250a4f6020a374ab4042b025a70`.

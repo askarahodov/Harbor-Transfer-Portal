@@ -48,7 +48,7 @@ class _BlockingPackage:
     def allocate_delivery_id(self) -> str:
         return DELIVERY_ID
 
-    def build_bundle(self, **_kwargs):  # type: ignore[no-untyped-def]
+    def build_bundle_unsigned_v2(self, **_kwargs):  # type: ignore[no-untyped-def]
         self.started.set()
         assert self.release.wait(timeout=5)
         root = self.settings.bundle_outgoing_root

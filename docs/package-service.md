@@ -1,6 +1,16 @@
 # Package service офлайн-пакета v1
 
-`BundlePackageService` реализует protocol-critical границу между уже подготовленными OCI/Helm payload и переносимым `.htp.tar.gz`. Нормативный формат остаётся в `docs/offline-bundle-v1.md` и `docs/schema/manifest-v1.schema.json`.
+`BundlePackageService` реализует protocol-critical границу между уже подготовленными OCI/Helm payload и переносимым `.htp.tar.gz`.
+
+> **Portal 2.0:** действующий экспорт/импорт использует **Bundle v2 (unsigned)** —
+> `build_bundle_unsigned_v2` / `verify_bundle`, нормативно в
+> [offline-bundle-v2.md](offline-bundle-v2.md) и `docs/schema/manifest-v2.schema.json`.
+> Signed Bundle v1 (`build_bundle_legacy_v1` / `verify_bundle_legacy_v1`) сохранён
+> только для legacy-тестов и будет удалён в #636; production `verify_bundle`
+> отклоняет v1 ошибкой `legacy_bundle_unsupported`. Раздел «v1» ниже описывает
+> подписанный формат 1.x.
+
+`BundlePackageService` реализует protocol-critical границу между уже подготовленными OCI/Helm payload и переносимым `.htp.tar.gz`. Нормативный формат v1 остаётся в `docs/offline-bundle-v1.md` и `docs/schema/manifest-v1.schema.json`.
 
 ## Build на SOURCE
 

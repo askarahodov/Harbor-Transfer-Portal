@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
@@ -31,15 +31,42 @@ from app.domain.bundle import (
     ContainerImageArtifact,
     HelmChartArtifact,
 )
-from app.domain.protocol import canonical_manifest_bytes, validate_archive_members
+from app.domain.bundle_v2 import (
+    BUNDLE_FORMAT_NAME,
+    BundleV2Artifact,
+    BundleV2Manifest,
+    BundleV2Portal,
+    ContainerImageV2Artifact,
+    HelmChartV2Artifact,
+)
+from app.domain.protocol import (
+    canonical_manifest_bytes,
+    canonical_v2_manifest_bytes,
+    validate_archive_members,
+    validate_v2_archive_members,
+)
 from app.services.key_material import ed25519_public_key_fingerprint
 from app.services.media_handoff import MediaHandoffError, MediaHandoffService
 
 _CRITICAL_FILES = ("manifest.json", "manifest.sig", "checksums.sha256")
+# Bundle v2 (unsigned, ADR-010) only has a single canonical manifest member.
+_V2_CRITICAL_FILES = ("manifest.json",)
+_V2_PAYLOAD_ROOT = "artifacts"
+_V2_IMAGE_MEDIA_TYPE = "application/vnd.oci.image.layout.v1+tar"
+_V2_HELM_MEDIA_TYPE = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
 _ALLOWED_PAYLOAD_ROOTS = {"images", "charts"}
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 _DELIVERY_ID_RE = re.compile(r"^DELIVERY-[0-9]{8}-[A-Z0-9]{6,32}$")
 _SAFE_TOKEN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+# Typed rejection for signed Bundle v1 (ADR-010 §2). Legacy bundles are not
+# silently downgraded and their signature is never shown as verified.
+LEGACY_BUNDLE_UNSUPPORTED_CODE = "legacy_bundle_unsupported"
+LEGACY_BUNDLE_UNSUPPORTED_MESSAGE = (
+    "Bundle формата 1.x подписанный и не поддерживается Portal 2.0: "
+    "доверие к подписи удалено. Повторите экспорт из SOURCE с Bundle v2 "
+    "(unsigned, per-artifact SHA-256)."
+)
 
 
 @dataclass(slots=True)
@@ -88,11 +115,43 @@ class BundleBuildResult:
 
 @dataclass(frozen=True, slots=True)
 class BundleVerificationResult:
+    # `manifest` mirrors the signed v1 shape used by downstream classifier/import
+    # code. For Bundle v2 it is projected from the unsigned v2 manifest; the
+    # signing fingerprint stays empty because v2 carries no signature.
     manifest: BundleManifest
     archive_sha256: str
     archive_size: int
     signing_key_fingerprint: str
     extracted_root: Path | None = None
+    schema_version: str = "1.0"
+    manifest_v2: BundleV2Manifest | None = None
+    # Per-artifact payload integrity outcome keyed by manifest order. Only
+    # invalid payload entries are listed here; valid entries are importable.
+    artifact_integrity: tuple[ArtifactIntegrity, ...] = ()
+    # True only for the unsigned v2 path whose checksum proves integrity relative
+    # to the manifest, not source authenticity.
+    integrity_sha256_verified: bool = False
+
+    @property
+    def is_bundle_v2(self) -> bool:
+        return self.manifest_v2 is not None
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactIntegrity:
+    index: int
+    artifact_id: str
+    payload_path: str
+    valid: bool
+    checksum_verified: bool
+    size_bytes: int
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+class _ArchiveInspectionV2(NamedTuple):
+    members: tuple[tarfile.TarInfo, ...]
+    file_members: dict[str, tarfile.TarInfo]
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,12 +329,97 @@ class BundlePackageService:
         sidecar_path: Path | None = None,
         extract_to: Path | None = None,
     ) -> BundleVerificationResult:
+        # Auto-detect the bundle generation. Bundle v2 (unsigned) is the
+        # supported 2.0 format; a signed Bundle v1 is rejected with a typed
+        # error instead of falling back to legacy signature verification.
+        try:
+            self._reject_legacy_v1(archive_path)
+        except BundlePackageError as exc:
+            # Preserve archive-limit/bomb diagnostics that only the v2
+            # inspection surfaces (e.g. member count, compression ratio).
+            if exc.code != LEGACY_BUNDLE_UNSUPPORTED_CODE:
+                raise
+            try:
+                self._probe_v2_archive(archive_path)
+            except BundlePackageError as probe:
+                if probe.code in {
+                    "bundle_member_limit_exceeded",
+                    "bundle_archive_size_exceeded",
+                    "bundle_extracted_size_exceeded",
+                    "bundle_compression_ratio_exceeded",
+                }:
+                    raise probe from exc
+            raise
+        return self._verify_bundle_v2(
+            archive_path,
+            sidecar_path=sidecar_path,
+            extract_to=extract_to,
+        )
+
+    def _probe_v2_archive(self, archive_path: Path) -> None:
+        archive = archive_path.resolve()
+        archive_size = archive.stat().st_size
+        self._check_archive_size(archive_size)
+        with tarfile.open(archive, mode="r:gz") as bundle:
+            self._inspect_archive_v2(bundle, archive_size)
+
+    def verify_bundle_legacy_v1(
+        self,
+        archive_path: Path,
+        *,
+        sidecar_path: Path | None = None,
+        extract_to: Path | None = None,
+    ) -> BundleVerificationResult:
+        """Signed Bundle v1 verifier kept ONLY for legacy tests/fixtures.
+
+        The production 2.0 import path never calls this. Signing/trust code is
+        removed separately in #636.
+        """
         return self._verify_bundle(
             archive_path,
             sidecar_path=sidecar_path,
             trusted_keys=self._load_trusted_public_keys(),
             extract_to=extract_to,
         )
+
+    def _reject_legacy_v1(self, archive_path: Path) -> None:
+        archive = archive_path.resolve()
+        if not archive.is_file() or archive.is_symlink():
+            # Let the v2 path raise the canonical "not found" error.
+            return
+        try:
+            with tarfile.open(archive, mode="r:gz") as bundle:
+                names = {member.name for member in bundle}
+                if "manifest.json" not in names:
+                    return
+                member = bundle.getmember("manifest.json")
+                if not member.isfile() or member.size > self.settings.bundle_max_metadata_bytes:
+                    return
+                stream = bundle.extractfile(member)
+                if stream is None:
+                    return
+                raw = stream.read(self.settings.bundle_max_metadata_bytes + 1)
+        except (tarfile.TarError, OSError, KeyError):
+            # Unreadable archives are reported by the v2 verifier.
+            return
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return
+        if not isinstance(payload, dict):
+            return
+        version = payload.get("schema_version")
+        legacy = (
+            "manifest.sig" in names
+            or "checksums.sha256" in names
+            or (isinstance(version, str) and version.startswith("1."))
+            or ("format" not in payload and isinstance(version, str))
+        )
+        if legacy:
+            raise BundlePackageError(
+                LEGACY_BUNDLE_UNSUPPORTED_CODE,
+                LEGACY_BUNDLE_UNSUPPORTED_MESSAGE,
+            )
 
     def _verify_bundle(
         self,
@@ -353,6 +497,726 @@ class BundlePackageService:
             archive_size=archive_size,
             signing_key_fingerprint=fingerprint,
             extracted_root=extracted,
+        )
+
+    # ------------------------------------------------------------------
+    # Bundle v2 (unsigned, ADR-010): tar.gz + canonical manifest.json.
+    # No signature, trust fingerprint, key metadata or signed handoff.
+    # ------------------------------------------------------------------
+    def build_bundle_legacy_v1(
+        self,
+        *,
+        source: BundleSource,
+        created_by: str,
+        artifacts: Sequence[PackageArtifactInput],
+        delivery_id: str | None = None,
+        created_at: datetime | None = None,
+        comment: str | None = None,
+    ) -> BundleBuildResult:
+        """Signed Bundle v1 builder kept ONLY for legacy tests/fixtures (#636)."""
+        return self.build_bundle(
+            source=source,
+            created_by=created_by,
+            artifacts=artifacts,
+            delivery_id=delivery_id,
+            created_at=created_at,
+            comment=comment,
+        )
+
+    def build_bundle_v2(
+        self,
+        *,
+        source: BundleSource,
+        created_by: str,
+        artifacts: Sequence[PackageArtifactInput],
+        delivery_id: str | None = None,
+        created_at: datetime | None = None,
+        comment: str | None = None,
+        portal_version: str | None = None,
+        media_types: Sequence[str | None] | None = None,
+    ) -> BundleBuildResult:
+        if not artifacts:
+            raise BundlePackageError(
+                "bundle_artifacts_empty",
+                "Bundle должен содержать артефакты",
+            )
+        if source.contour != "SOURCE":
+            raise BundlePackageError(
+                "bundle_source_invalid",
+                "Bundle source contour должен быть SOURCE",
+            )
+        if media_types is not None and len(media_types) != len(artifacts):
+            raise BundlePackageError(
+                "bundle_media_type_invalid",
+                "media_types должен совпадать по длине с artifacts",
+            )
+
+        now = (created_at or datetime.now(UTC)).astimezone(UTC)
+        identifier = delivery_id or self.allocate_delivery_id(now)
+        if _DELIVERY_ID_RE.fullmatch(identifier) is None:
+            raise BundlePackageError(
+                "bundle_delivery_id_invalid",
+                "delivery_id имеет неверный формат",
+            )
+
+        self._ensure_private_directory(self.temp_root)
+        self.outgoing_root.mkdir(parents=True, exist_ok=True)
+        archive_name = f"{identifier}.htp.tar.gz"
+        final_archive = self.outgoing_root / archive_name
+        final_sidecar = self.outgoing_root / f"{archive_name}.sha256"
+        if final_archive.exists() or final_sidecar.exists():
+            raise BundlePackageError(
+                "bundle_delivery_exists",
+                "Bundle с таким delivery_id уже опубликован",
+            )
+
+        version = portal_version or source.portal_version or self.settings.app_version
+        reservation = self._reserve_delivery(identifier)
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix="bundle-build-v2-",
+                dir=self.temp_root,
+            ) as name:
+                workspace = Path(name)
+                os.chmod(workspace, 0o700)
+                content_root = workspace / "content"
+                content_root.mkdir(mode=0o700)
+                staged_inputs = self._stage_payloads_v2(content_root, artifacts)
+                checksum_entries = self._checksum_payload_files(
+                    content_root,
+                    staged_inputs,
+                )
+                descriptors = self._build_descriptors_v2(
+                    staged_inputs,
+                    checksum_entries,
+                    media_types=media_types,
+                )
+                manifest = self._build_manifest_v2(
+                    identifier=identifier,
+                    created_at=now,
+                    created_by=created_by,
+                    portal_version=version,
+                    source=source,
+                    comment=comment,
+                    descriptors=descriptors,
+                )
+                manifest_bytes = canonical_v2_manifest_bytes(manifest)
+                (content_root / "manifest.json").write_bytes(manifest_bytes)
+
+                temporary_archive = workspace / archive_name
+                self._write_deterministic_archive(content_root, temporary_archive)
+                archive_sha = self._sha256_file(temporary_archive)
+                archive_size = temporary_archive.stat().st_size
+                self._check_archive_size(archive_size)
+                self._verify_bundle_v2(
+                    temporary_archive,
+                    sidecar_path=None,
+                    extract_to=None,
+                )
+                self._atomic_publish(
+                    temporary_archive,
+                    final_archive,
+                    final_sidecar,
+                    archive_sha,
+                )
+        except BundlePackageError:
+            raise
+        except OSError as exc:
+            raise BundlePackageError(
+                "bundle_io_error",
+                "Ошибка файловой системы при создании bundle",
+            ) from exc
+        finally:
+            reservation.unlink(missing_ok=True)
+
+        return BundleBuildResult(
+            manifest=BundleManifest(
+                schema_version="1.1" if source.registry_type == "nexus" else "1.0",
+                delivery_id=manifest.delivery_id,
+                created_at=manifest.created_at,
+                created_by=manifest.portal.created_by,
+                source=manifest.source,
+                comment=manifest.comment,
+                artifacts=manifest.to_v1_artifacts(),
+            ),
+            archive_path=final_archive,
+            sidecar_path=final_sidecar,
+            handoff_path=final_archive,
+            archive_sha256=archive_sha,
+            archive_size=archive_size,
+            handoff_sha256=archive_sha,
+            handoff_size=archive_size,
+            signing_key_fingerprint="",
+        )
+
+    def build_bundle_unsigned_v2(
+        self,
+        *,
+        source: BundleSource,
+        created_by: str,
+        artifacts: Sequence[PackageArtifactInput],
+        delivery_id: str | None = None,
+        created_at: datetime | None = None,
+        comment: str | None = None,
+        media_types: Sequence[str | None] | None = None,
+    ) -> BundleBuildResult:
+        return self.build_bundle_v2(
+            source=source,
+            created_by=created_by,
+            artifacts=artifacts,
+            delivery_id=delivery_id,
+            created_at=created_at,
+            comment=comment,
+            media_types=media_types,
+        )
+
+    def build_unsigned_bundle(
+        self,
+        *,
+        source: BundleSource,
+        created_by: str,
+        artifacts: Sequence[PackageArtifactInput],
+        delivery_id: str | None = None,
+        created_at: datetime | None = None,
+        comment: str | None = None,
+        portal_version: str | None = None,
+        media_types: Sequence[str | None] | None = None,
+    ) -> BundleBuildResult:
+        """Build an unsigned Bundle v2 (production export path, ADR-010)."""
+        return self.build_bundle_v2(
+            source=source,
+            created_by=created_by,
+            artifacts=artifacts,
+            delivery_id=delivery_id,
+            created_at=created_at,
+            comment=comment,
+            portal_version=portal_version,
+            media_types=media_types,
+        )
+
+    def verify_bundle_v2(
+        self,
+        archive_path: Path,
+        *,
+        sidecar_path: Path | None = None,
+        extract_to: Path | None = None,
+    ) -> BundleVerificationResult:
+        return self._verify_bundle_v2(
+            archive_path,
+            sidecar_path=sidecar_path,
+            extract_to=extract_to,
+        )
+
+    def _verify_bundle_v2(
+        self,
+        archive_path: Path,
+        *,
+        sidecar_path: Path | None,
+        extract_to: Path | None,
+    ) -> BundleVerificationResult:
+        archive = archive_path.resolve()
+        if not archive.is_file() or archive.is_symlink():
+            raise BundlePackageError("bundle_not_found", "Bundle archive не найден")
+        archive_size = archive.stat().st_size
+        self._check_archive_size(archive_size)
+        archive_sha = self._sha256_file(archive)
+        if sidecar_path is not None:
+            self._verify_sidecar(sidecar_path, archive, archive_sha)
+
+        extracted: Path | None = None
+        integrity: tuple[ArtifactIntegrity, ...] = ()
+        try:
+            with tarfile.open(archive, mode="r:gz") as bundle:
+                inspection = self._inspect_archive_v2(bundle, archive_size)
+                manifest_bytes = self._read_small_member(
+                    bundle,
+                    "manifest.json",
+                    inspection,
+                )
+                manifest_payload = self._parse_canonical_v2_manifest(manifest_bytes)
+                self._require_v2_schema(manifest_payload)
+                self._validate_json_schema_v2(manifest_payload)
+                try:
+                    manifest = BundleV2Manifest.model_validate(manifest_payload)
+                except ValidationError as exc:
+                    raise BundlePackageError(
+                        "bundle_manifest_invalid",
+                        "Manifest v2 не прошёл semantic validation",
+                    ) from exc
+                self._validate_payload_layout_v2(manifest, inspection)
+                integrity = self._verify_payload_checksums_v2(
+                    bundle,
+                    inspection,
+                    manifest,
+                )
+                if extract_to is not None:
+                    valid_paths = {
+                        item.payload_path for item in integrity if item.valid
+                    }
+                    extracted = self._extract_verified_members_v2(
+                        bundle,
+                        inspection,
+                        extract_to,
+                        valid_paths=valid_paths,
+                    )
+        except BundlePackageError:
+            raise
+        except (tarfile.TarError, OSError) as exc:
+            raise BundlePackageError(
+                "bundle_archive_invalid",
+                "Bundle archive повреждён или не читается",
+            ) from exc
+
+        projected = BundleManifest(
+            schema_version="1.1" if manifest.source.registry_type == "nexus" else "1.0",
+            delivery_id=manifest.delivery_id,
+            created_at=manifest.created_at,
+            created_by=manifest.portal.created_by,
+            source=manifest.source,
+            comment=manifest.comment,
+            artifacts=manifest.to_v1_artifacts(),
+        )
+        return BundleVerificationResult(
+            manifest=projected,
+            archive_sha256=archive_sha,
+            archive_size=archive_size,
+            signing_key_fingerprint="",
+            extracted_root=extracted,
+            schema_version=manifest.schema_version,
+            manifest_v2=manifest,
+            artifact_integrity=integrity,
+            integrity_sha256_verified=True,
+        )
+
+    def _stage_payloads_v2(
+        self,
+        workspace: Path,
+        artifacts: Sequence[PackageArtifactInput],
+    ) -> tuple[PackageArtifactInput, ...]:
+        roots: list[PurePosixPath] = []
+        staged: list[PackageArtifactInput] = []
+        for artifact in artifacts:
+            payload_path = PurePosixPath(artifact.payload_path)
+            normalized = payload_path.as_posix()
+            self._validate_member_name(normalized)
+            if normalized != artifact.payload_path or len(payload_path.parts) < 2:
+                raise BundlePackageError(
+                    "bundle_payload_path_invalid",
+                    "Payload path должен быть нормализованным relative POSIX path",
+                )
+            if any(self._paths_overlap(payload_path, existing) for existing in roots):
+                raise BundlePackageError(
+                    "bundle_payload_overlap",
+                    "Payload paths разных артефактов не должны пересекаться",
+                )
+            roots.append(payload_path)
+            source = artifact.source_path.resolve()
+            self._require_under_payload_root(source)
+            destination = workspace.joinpath(*payload_path.parts)
+            if isinstance(artifact, ContainerImagePackageInput):
+                if not source.is_dir() or source.is_symlink():
+                    raise BundlePackageError(
+                        "bundle_image_payload_invalid",
+                        "Container image payload должен быть каталогом OCI image-layout",
+                    )
+                self._copy_directory_snapshot(source, destination)
+            else:
+                if (
+                    not source.is_file()
+                    or source.is_symlink()
+                    or source.suffix != ".tgz"
+                ):
+                    raise BundlePackageError(
+                        "bundle_chart_payload_invalid",
+                        "Helm payload должен быть обычным .tgz файлом",
+                    )
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, destination)
+                os.chmod(destination, 0o600)
+            staged.append(artifact)
+        return tuple(staged)
+
+    @staticmethod
+    def _v2_artifact_id(artifact: PackageArtifactInput, index: int) -> str:
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", artifact.payload_path).strip("-")
+        if len(safe) > 96:
+            safe = safe[:96]
+        return f"artifact-{index + 1}-{safe}" if safe else f"artifact-{index + 1}"
+
+    def _build_descriptors_v2(
+        self,
+        artifacts: Sequence[PackageArtifactInput],
+        checksums: dict[str, tuple[str, int]],
+        *,
+        media_types: Sequence[str | None] | None,
+    ) -> list[BundleV2Artifact]:
+        descriptors: list[BundleV2Artifact] = []
+        for index, artifact in enumerate(artifacts):
+            stats = self._payload_stats(artifact.payload_path, checksums)
+            declared = media_types[index] if media_types is not None else None
+            identifier = self._v2_artifact_id(artifact, index)
+            if isinstance(artifact, ContainerImagePackageInput):
+                descriptors.append(
+                    ContainerImageV2Artifact(
+                        id=identifier,
+                        type="container-image",
+                        media_type=declared or _V2_IMAGE_MEDIA_TYPE,
+                        repository=artifact.repository,
+                        reference=artifact.reference,
+                        source_reference=f"{artifact.repository}:{artifact.reference}",
+                        source_digest=artifact.source_digest,
+                        digest=artifact.source_digest,
+                        size_bytes=stats.size,
+                        payload_path=artifact.payload_path,
+                        payload_sha256=stats.sha256,
+                        payload_size=stats.size,
+                    )
+                )
+            else:
+                descriptors.append(
+                    HelmChartV2Artifact(
+                        id=identifier,
+                        type="helm-chart",
+                        media_type=declared or _V2_HELM_MEDIA_TYPE,
+                        repository=artifact.repository,
+                        name=artifact.name,
+                        version=artifact.version,
+                        source_reference=f"{artifact.repository}/{artifact.name}:{artifact.version}",
+                        source_digest=artifact.source_digest,
+                        digest=artifact.source_digest or stats.sha256,
+                        size_bytes=stats.size,
+                        payload_path=artifact.payload_path,
+                        payload_sha256=stats.sha256,
+                        payload_size=stats.size,
+                    )
+                )
+        return descriptors
+
+    @staticmethod
+    def _build_manifest_v2(
+        *,
+        identifier: str,
+        created_at: datetime,
+        created_by: str,
+        portal_version: str,
+        source: BundleSource,
+        comment: str | None,
+        descriptors: list[BundleV2Artifact],
+    ) -> BundleV2Manifest:
+        try:
+            return BundleV2Manifest(
+                format=BUNDLE_FORMAT_NAME,
+                schema_version="2.0",
+                delivery_id=identifier,
+                created_at=created_at,
+                portal=BundleV2Portal(version=portal_version, created_by=created_by),
+                source=source,
+                comment=comment,
+                artifacts=descriptors,
+            )
+        except ValidationError as exc:
+            raise BundlePackageError(
+                "bundle_manifest_invalid",
+                "Не удалось сформировать корректный manifest v2",
+            ) from exc
+
+    def _inspect_archive_v2(
+        self,
+        archive: tarfile.TarFile,
+        archive_size: int,
+    ) -> _ArchiveInspectionV2:
+        collected: list[tarfile.TarInfo] = []
+        for member in archive:
+            if len(collected) >= self.settings.bundle_max_member_count:
+                raise BundlePackageError(
+                    "bundle_member_limit_exceeded",
+                    "Bundle содержит слишком много archive members",
+                )
+            collected.append(member)
+        members = tuple(collected)
+        try:
+            validate_v2_archive_members(members)
+        except ValueError as exc:
+            raise BundlePackageError("bundle_archive_unsafe", str(exc)) from exc
+
+        file_members: dict[str, tarfile.TarInfo] = {}
+        total_size = 0
+        for member in members:
+            normalized = member.name.rstrip("/") if member.isdir() else member.name
+            self._validate_member_name(normalized)
+            if member.isfile():
+                total_size += member.size
+                if total_size > self.settings.bundle_max_extracted_bytes:
+                    raise BundlePackageError(
+                        "bundle_extracted_size_exceeded",
+                        "Распакованный размер bundle превышает настроенный лимит",
+                    )
+                file_members[normalized] = member
+        if archive_size > 0:
+            ratio = total_size / archive_size
+            if ratio > self.settings.bundle_max_compression_ratio:
+                raise BundlePackageError(
+                    "bundle_compression_ratio_exceeded",
+                    "Bundle отклонён по лимиту коэффициента распаковки",
+                )
+        return _ArchiveInspectionV2(members=members, file_members=file_members)
+
+    def _parse_canonical_v2_manifest(self, manifest_bytes: bytes) -> dict[str, Any]:
+        try:
+            payload = json.loads(manifest_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise BundlePackageError(
+                "bundle_manifest_invalid",
+                "manifest.json содержит неверный JSON",
+            ) from exc
+        if not isinstance(payload, dict):
+            raise BundlePackageError(
+                "bundle_manifest_invalid",
+                "manifest.json должен быть JSON object",
+            )
+        canonical = json.dumps(
+            self._drop_nulls(payload),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        if manifest_bytes != canonical:
+            raise BundlePackageError(
+                "bundle_manifest_not_canonical",
+                "manifest.json не соответствует canonical serialization v2",
+            )
+        version = payload.get("schema_version")
+        if isinstance(version, str) and version.startswith("1."):
+            raise BundlePackageError(
+                "legacy_bundle_unsupported",
+                LEGACY_BUNDLE_UNSUPPORTED_MESSAGE,
+            )
+        return payload
+
+    @staticmethod
+    def _require_v2_schema(payload: dict[str, Any]) -> None:
+        version = payload.get("schema_version")
+        fmt = payload.get("format")
+        if fmt != BUNDLE_FORMAT_NAME or version != "2.0":
+            raise BundlePackageError(
+                "bundle_schema_unsupported",
+                "Неподдерживаемая версия bundle schema (ожидается Bundle v2)",
+            )
+
+    def _validate_json_schema_v2(self, payload: dict[str, Any]) -> None:
+        validator = Draft202012Validator(
+            self._load_manifest_schema_v2(),
+            format_checker=FormatChecker(),
+        )
+        errors = sorted(
+            validator.iter_errors(payload),
+            key=lambda error: list(error.absolute_path),
+        )
+        if errors:
+            raise BundlePackageError(
+                "bundle_schema_invalid",
+                "manifest.json v2 не прошёл JSON Schema validation",
+            )
+
+    @staticmethod
+    def _load_manifest_schema_v2() -> dict[str, Any]:
+        schema_file = resources.files("app.domain").joinpath(
+            "manifest-v2.schema.json"
+        )
+        try:
+            payload = json.loads(schema_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise BundlePackageError(
+                "bundle_schema_runtime_invalid",
+                "Runtime JSON Schema v2 недоступна или повреждена",
+            ) from exc
+        if not isinstance(payload, dict):
+            raise BundlePackageError(
+                "bundle_schema_runtime_invalid",
+                "Runtime JSON Schema v2 некорректна",
+            )
+        return payload
+
+    def _validate_payload_layout_v2(
+        self,
+        manifest: BundleV2Manifest,
+        inspection: _ArchiveInspectionV2,
+    ) -> None:
+        payload_files = set(inspection.file_members) - set(_V2_CRITICAL_FILES)
+        roots: list[PurePosixPath] = []
+        covered: set[str] = set()
+        for artifact in manifest.artifacts:
+            root = PurePosixPath(artifact.payload_path)
+            self._validate_member_name(artifact.payload_path)
+            if artifact.payload_path != root.as_posix():
+                raise BundlePackageError(
+                    "bundle_payload_path_invalid",
+                    "Payload path должен быть нормализованным relative POSIX path",
+                )
+            if any(self._paths_overlap(root, existing) for existing in roots):
+                raise BundlePackageError(
+                    "bundle_payload_overlap",
+                    "Manifest содержит пересекающиеся payload paths",
+                )
+            roots.append(root)
+            root_name = root.as_posix()
+            if isinstance(artifact, ContainerImageV2Artifact):
+                if root_name in inspection.file_members:
+                    raise BundlePackageError(
+                        "bundle_image_payload_invalid",
+                        "Container image payload должен быть каталогом",
+                    )
+                matches = {
+                    path
+                    for path in payload_files
+                    if path.startswith(root_name + "/")
+                }
+            else:
+                if not root_name.endswith(".tgz"):
+                    raise BundlePackageError(
+                        "bundle_chart_payload_invalid",
+                        "Helm payload должен быть .tgz файлом",
+                    )
+                matches = {root_name} if root_name in payload_files else set()
+            if not matches:
+                raise BundlePackageError(
+                    "bundle_payload_missing",
+                    f"Payload отсутствует: {root_name}",
+                )
+            covered.update(matches)
+        if covered != payload_files:
+            raise BundlePackageError(
+                "bundle_payload_undeclared",
+                "Archive содержит payload, не объявленный в manifest",
+            )
+
+    def _verify_payload_checksums_v2(
+        self,
+        archive: tarfile.TarFile,
+        inspection: _ArchiveInspectionV2,
+        manifest: BundleV2Manifest,
+    ) -> tuple[ArtifactIntegrity, ...]:
+        # Compute the checksum of the whole payload of every artifact. A corrupt
+        # payload only invalidates its own artifact; other valid payloads remain
+        # importable. Damage to the declared file set (missing/undeclared) is a
+        # structural rejection handled by the layout check.
+        results: list[ArtifactIntegrity] = []
+        for index, artifact in enumerate(manifest.artifacts):
+            root_name = artifact.payload_path
+            if isinstance(artifact, ContainerImageV2Artifact):
+                paths = sorted(
+                    path
+                    for path in inspection.file_members
+                    if path.startswith(root_name + "/")
+                )
+            else:
+                paths = [root_name]
+            actual: dict[str, tuple[str, int]] = {}
+            for path in paths:
+                member = inspection.file_members[path]
+                stream = archive.extractfile(member)
+                if stream is None:
+                    raise BundlePackageError(
+                        "bundle_archive_invalid",
+                        f"Не удалось прочитать {path}",
+                    )
+                digest = hashlib.sha256()
+                while chunk := stream.read(1024 * 1024):
+                    digest.update(chunk)
+                actual[path] = (digest.hexdigest(), member.size)
+            stats = self._payload_stats(root_name, actual)
+            if (
+                stats.sha256 == artifact.payload_sha256
+                and stats.size == artifact.payload_size
+            ):
+                results.append(
+                    ArtifactIntegrity(
+                        index=index,
+                        artifact_id=artifact.id,
+                        payload_path=root_name,
+                        valid=True,
+                        checksum_verified=True,
+                        size_bytes=stats.size,
+                    )
+                )
+            else:
+                results.append(
+                    ArtifactIntegrity(
+                        index=index,
+                        artifact_id=artifact.id,
+                        payload_path=root_name,
+                        valid=False,
+                        checksum_verified=False,
+                        size_bytes=stats.size,
+                        error_code="bundle_payload_checksum_mismatch",
+                        error_message=(
+                            "SHA-256 payload не совпадает с manifest: "
+                            f"{root_name}"
+                        ),
+                    )
+                )
+        return tuple(results)
+
+    def _extract_verified_members_v2(
+        self,
+        archive: tarfile.TarFile,
+        inspection: _ArchiveInspectionV2,
+        destination: Path,
+        *,
+        valid_paths: set[str],
+    ) -> Path:
+        target = destination.resolve()
+        try:
+            target.relative_to(self.extract_root)
+        except ValueError as exc:
+            raise BundlePackageError(
+                "bundle_extract_path_outside_root",
+                "Каталог распаковки должен находиться внутри configured extract root",
+            ) from exc
+        if target.exists():
+            raise BundlePackageError(
+                "bundle_extract_destination_exists",
+                "Каталог распаковки должен отсутствовать",
+            )
+        self.extract_root.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = Path(
+            tempfile.mkdtemp(prefix="bundle-extract-v2-", dir=target.parent)
+        )
+        os.chmod(temporary, 0o700)
+        try:
+            for member in inspection.members:
+                name = member.name.rstrip("/") if member.isdir() else member.name
+                if not member.isdir() and not self._v2_member_is_valid(name, valid_paths):
+                    # Corrupt payload is intentionally not extracted; its
+                    # artifact stays invalid while valid ones remain importable.
+                    continue
+                path = temporary.joinpath(*PurePosixPath(name).parts)
+                if member.isdir():
+                    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    continue
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                stream = archive.extractfile(member)
+                if stream is None:
+                    raise BundlePackageError(
+                        "bundle_archive_invalid",
+                        f"Не удалось извлечь {name}",
+                    )
+                with path.open("xb") as output:
+                    shutil.copyfileobj(stream, output, length=1024 * 1024)
+                os.chmod(path, 0o600)
+            os.replace(temporary, target)
+        except Exception:
+            shutil.rmtree(temporary, ignore_errors=True)
+            raise
+        return target
+
+    @staticmethod
+    def _v2_member_is_valid(name: str, valid_paths: set[str]) -> bool:
+        if name == "manifest.json":
+            return True
+        return any(
+            name == root or name.startswith(root + "/") for root in valid_paths
         )
 
     @staticmethod
@@ -612,7 +1476,7 @@ class BundlePackageService:
         self,
         archive: tarfile.TarFile,
         path: str,
-        inspection: _ArchiveInspection,
+        inspection: _ArchiveInspection | _ArchiveInspectionV2,
     ) -> bytes:
         member = inspection.file_members.get(path)
         if member is None:

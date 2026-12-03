@@ -27,15 +27,13 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
 from app.config import PortalContour, Settings
 from app.db.base import Base
 from app.db.models import Operation as OperationModel
 from app.db.session import create_db_engine, create_session_factory
 from app.domain.artifacts import ArtifactKind
-from app.domain.bundle import ArtifactStatus, BundleManifest, OperationStatus
+from app.domain.bundle import ArtifactStatus, OperationStatus
+from app.domain.bundle_v2 import BundleV2Manifest
 from app.domain.imports import ImportPreviewState
 from app.schemas.exports import ExportArtifactSelection
 from app.schemas.imports import (
@@ -55,7 +53,6 @@ from app.services.import_destination_plan import ImportDestinationPlanOrchestrat
 from app.services.import_helm_service import ImportHelmOciService
 from app.services.import_orchestrator import ImportOrchestrationError
 from app.services.key_management import KeyManagementService
-from app.services.media_handoff import MediaHandoffError, MediaHandoffService
 from app.services.operation_manager import OperationManager
 from app.services.report_service import iter_operation_csv
 from app.services.skopeo_service import ImageReference, SkopeoService, TargetState
@@ -71,7 +68,6 @@ EXPECTED_SOURCE_FINGERPRINT = os.environ.get(
 BOOTSTRAP_TRUST_NAME = "bootstrap.htp-trust.tar.gz"
 ROTATION_TRUST_NAME = "rotation.htp-trust.tar.gz"
 OUT_OF_BAND_FINGERPRINT_NAME = "source-fingerprint.out-of-band.txt"
-HANDOFF_SUFFIX = ".htp-handoff.json"
 
 IMAGE_REPOSITORY = "team/images/app"
 IMAGE_TAG = "1.0.0"
@@ -389,26 +385,20 @@ def transfer_bundle() -> tuple[Path, Path, Path, Path, Path]:
     sidecar = archive.with_name(archive.name + ".sha256")
     bootstrap = TRANSFER_DIR / BOOTSTRAP_TRUST_NAME
     rotation = TRANSFER_DIR / ROTATION_TRUST_NAME
-    delivery_id = archive.name.removesuffix(".htp.tar.gz")
-    handoff = TRANSFER_DIR / f"{delivery_id}{HANDOFF_SUFFIX}"
     if not sidecar.is_file():
         fail("physical transfer is missing bundle sidecar")
     if not bootstrap.is_file() or not rotation.is_file():
         fail("physical transfer is missing bootstrap/rotation trust package")
-    if not handoff.is_file():
-        fail("physical transfer is missing signed handoff")
-    return archive, sidecar, bootstrap, rotation, handoff
+    return archive, sidecar, bootstrap, rotation
 
 
 def stage_incoming(settings: Settings, archive: Path, sidecar: Path) -> None:
+    # Bundle v2 (unsigned): only the archive and its readiness sidecar are
+    # claimed. Signed handoff no longer exists in the 2.0 delivery.
     incoming = settings.import_discovery_root
     incoming.mkdir(parents=True, exist_ok=True)
     shutil.copy2(archive, incoming / archive.name)
     shutil.copy2(sidecar, incoming / sidecar.name)
-    delivery_id = archive.name.removesuffix(".htp.tar.gz")
-    handoff = TRANSFER_DIR / f"{delivery_id}{HANDOFF_SUFFIX}"
-    if handoff.is_file():
-        shutil.copy2(handoff, incoming / handoff.name)
 
 
 async def discover_one(
@@ -589,28 +579,47 @@ def assert_import_policy_has_no_secrets(factory, operation_id: int) -> None:  # 
         assert_no_sensitive_text("destination mapping policy", operation.import_policy_json)
 
 
-def tamper_signature(source: Path, destination: Path) -> None:
+def tamper_payload(source: Path, destination: Path) -> None:
+    """Corrupt one artifact payload while keeping the archive structurally valid."""
     with (
         tarfile.open(source, "r:gz") as archive_in,
         tarfile.open(destination, "w:gz") as archive_out,
     ):
+        members = archive_in.getmembers()
+        manifest_member = next(
+            (item for item in members if item.name == "manifest.json"), None
+        )
+        if manifest_member is None:
+            fail("bundle does not contain manifest.json")
+        manifest_handle = archive_in.extractfile(manifest_member)
+        if manifest_handle is None:
+            fail("could not read manifest.json")
+        manifest_payload = json.loads(manifest_handle.read())
+        tampered_path = next(
+            (
+                item["payload_path"]
+                for item in manifest_payload.get("artifacts", [])
+                if item["type"] == "helm-chart"
+            ),
+            "",
+        )
         changed = False
-        for member in archive_in.getmembers():
+        for member in members:
             info = copy.copy(member)
             if member.isfile():
                 handle = archive_in.extractfile(member)
                 if handle is None:
                     fail(f"could not read archive member: {member.name}")
                 payload = handle.read()
-                if member.name == "manifest.sig":
-                    payload = b"0" * len(payload)
+                if member.name == tampered_path:
+                    payload = b"tampered-chart-payload\n"
                     changed = True
                 info.size = len(payload)
                 archive_out.addfile(info, io.BytesIO(payload))
             else:
                 archive_out.addfile(info)
         if not changed:
-            fail("bundle does not contain manifest.sig")
+            fail("bundle does not contain the expected Helm payload")
     digest = hashlib.sha256(destination.read_bytes()).hexdigest()
     destination.with_name(destination.name + ".sha256").write_text(
         f"{digest}  {destination.name}\n",
@@ -768,26 +777,16 @@ async def source_phase() -> None:
         transfer_bootstrap.write_bytes(bootstrap_trust.payload)
         transfer_rotation.write_bytes(rotation_trust.payload)
 
-        manifest = BundleManifest.model_validate(manifest_payload)
-        loaded_private = serialization.load_pem_private_key(
-            settings.bundle_signing_private_key_file.read_bytes(),
-            password=None,
-        )
-        if not isinstance(loaded_private, Ed25519PrivateKey):
-            fail("SOURCE active signing key is not Ed25519")
-        physical_handoff = MediaHandoffService(settings).build(
-            manifest=manifest,
-            bundle_path=transfer_archive,
-            sidecar_path=transfer_sidecar,
-            private_key=loaded_private,
-            optional_files=(
-                ("source-trust-package", transfer_bootstrap),
-                ("pending-trust-package", transfer_rotation),
-            ),
-        )
-        transfer_handoff = TRANSFER_DIR / physical_handoff.filename
-        transfer_handoff.write_bytes(physical_handoff.payload)
-
+        # Bundle v2 is unsigned: validate the canonical v2 manifest and make
+        # sure no signed-handoff/style crypto material is published.
+        BundleV2Manifest.model_validate(manifest_payload)
+        if manifest_payload.get("schema_version") != "2.0":
+            fail("SOURCE bundle is not an unsigned Bundle v2")
+        if "manifest.sig" in {
+            member.name
+            for member in tarfile.open(metadata_result.archive_path, "r:gz").getmembers()
+        }:
+            fail("SOURCE Bundle v2 must not contain manifest.sig")
         out_of_band_fingerprint.write_text(
             f"{generated_identity.fingerprint}\n",
             encoding="ascii",
@@ -797,7 +796,6 @@ async def source_phase() -> None:
             transfer_sidecar,
             transfer_bootstrap,
             transfer_rotation,
-            transfer_handoff,
             out_of_band_fingerprint,
         ):
             os.chmod(path, 0o644)
@@ -875,7 +873,7 @@ async def target_phase() -> None:
     if WORK_ROOT.exists():
         shutil.rmtree(WORK_ROOT)
     WORK_ROOT.mkdir(parents=True)
-    archive, sidecar, bootstrap_package, rotation_package, handoff = transfer_bundle()
+    archive, sidecar, bootstrap_package, rotation_package = transfer_bundle()
     if not EXPECTED_SOURCE_FINGERPRINT:
         fail("TARGET acceptance is missing out-of-band SOURCE fingerprint")
     settings = settings_for(WORK_ROOT, PortalContour.TARGET)
@@ -902,37 +900,30 @@ async def target_phase() -> None:
     incoming = settings.import_discovery_root
     incoming.mkdir(parents=True, exist_ok=True)
 
-    # A signed handoff must detect media tamper before any import operation or
-    # registry mutation occurs.
+    # A tampered archive must fail Bundle v2 verification before any import
+    # operation or registry mutation. Signed handoff no longer exists in 2.0.
     for physical_file in (archive, sidecar, bootstrap_package, rotation_package):
         shutil.copy2(physical_file, incoming / physical_file.name)
     (incoming / archive.name).unlink()
     (incoming / archive.name).write_bytes(b"tampered-physical-media\n")
     try:
-        MediaHandoffService(settings).verify_from_discovery(handoff.read_bytes())
-    except MediaHandoffError as exc:
-        if exc.code != "handoff_file_mismatch":
-            raise
+        BundlePackageService(settings).verify_bundle(
+            incoming / archive.name,
+            sidecar_path=sidecar,
+        )
+    except Exception:
+        pass
     else:
-        fail("tampered physical media unexpectedly passed signed handoff verification")
+        fail("tampered physical media unexpectedly passed Bundle v2 verification")
     if registry_manifest_digest(f"{IMAGE_TARGET_PROJECT}/images/app", IMAGE_TAG) is not None:
-        fail("handoff tamper verification mutated TARGET registry")
+        fail("tamper verification mutated TARGET registry")
     for physical_file in (archive, sidecar, bootstrap_package, rotation_package):
         (incoming / physical_file.name).unlink(missing_ok=True)
 
     for physical_file in (archive, sidecar, bootstrap_package, rotation_package):
         shutil.copy2(physical_file, incoming / physical_file.name)
-    handoff_verified = MediaHandoffService(settings).verify_from_discovery(
-        handoff.read_bytes()
-    )
-    if handoff_verified.delivery_id != archive.name.removesuffix(".htp.tar.gz"):
-        fail("TARGET handoff delivery id does not match physical bundle")
-    if handoff_verified.signing_key_fingerprint != rotation.mutation.fingerprint:
-        fail("TARGET handoff signer is not the active rotated SOURCE identity")
-    # Keep the optional public trust packages in incoming because this combined
-    # acceptance handoff binds them as part of the same physical media set.
-    # Discovery claims bundle/sidecar/handoff per operation; trust packages remain
-    # immutable reference files across replay scenarios.
+    # Keep the optional public trust packages in incoming as immutable reference
+    # files; only the archive+sidecar pair is claimed per operation.
     for physical_file in (archive, sidecar):
         (incoming / physical_file.name).unlink()
 
@@ -945,8 +936,12 @@ async def target_phase() -> None:
             sidecar_path=sidecar,
             extract_to=settings.bundle_extract_root / "acceptance-inspection",
         )
-        if verified_transfer.signing_key_fingerprint != rotation.mutation.fingerprint:
-            fail("physical bundle is not signed by the chained rotation identity")
+        if not verified_transfer.is_bundle_v2:
+            fail("physical bundle is not an unsigned Bundle v2")
+        if verified_transfer.signing_key_fingerprint:
+            fail("unsigned Bundle v2 must not expose a signing fingerprint")
+        if not all(item.valid for item in verified_transfer.artifact_integrity):
+            fail("Bundle v2 per-artifact integrity is not fully valid")
         if len(verified_transfer.manifest.artifacts) != 3:
             fail("physical bundle is not the expected mixed three-artifact bundle")
         assert_bundle_has_no_private_material(archive)
@@ -1211,22 +1206,25 @@ async def target_phase() -> None:
         if registry_manifest_digest(primary_target_repository, IMAGE_TAG) != conflict_digest:
             fail("blocked mapped conflict mutated TARGET image")
 
-        # Bundle v1 signature tamper is an internal cryptographic failure distinct
-        # from physical-media handoff tamper. Verify it directly so media discovery
-        # remains reserved for complete bundle+sidecar+handoff sets.
+        # A corrupted single-artifact payload must invalidate only that artifact
+        # while the rest of the bundle stays verifiable. No registry mutation is
+        # implied by verification itself.
         with tempfile.TemporaryDirectory(prefix="htp-tamper-") as temp_name:
             tampered = Path(temp_name) / "tampered.htp.tar.gz"
-            tamper_signature(archive, tampered)
+            tamper_payload(archive, tampered)
             tampered_sidecar = tampered.with_name(tampered.name + ".sha256")
-            try:
-                BundlePackageService(settings).verify_bundle(
-                    tampered,
-                    sidecar_path=tampered_sidecar,
-                )
-            except Exception:
-                pass
-            else:
-                fail("tampered Bundle v1 signature unexpectedly verified")
+            tampered_result = BundlePackageService(settings).verify_bundle(
+                tampered,
+                sidecar_path=tampered_sidecar,
+            )
+            if not tampered_result.is_bundle_v2:
+                fail("tampered bundle lost its Bundle v2 identity")
+            invalid = [item for item in tampered_result.artifact_integrity if not item.valid]
+            valid = [item for item in tampered_result.artifact_integrity if item.valid]
+            if len(invalid) != 1 or len(valid) != 2:
+                fail("single payload corruption did not invalidate exactly one artifact")
+            if invalid[0].error_code != "bundle_payload_checksum_mismatch":
+                fail("payload corruption produced an unexpected error code")
 
         if registry_manifest_digest(primary_target_repository, IMAGE_TAG) != conflict_digest:
             fail("tampered bundle mutated TARGET registry")
@@ -1235,7 +1233,7 @@ async def target_phase() -> None:
             f"TARGET mixed acceptance OK: {verified_transfer.manifest.delivery_id}; "
             "out-of-band bootstrap, chained rotation, "
             "mapped refs, digests/content, replay, alternate mapping, access fail-closed, "
-            "conflict policy, receipt provenance and tamper assertions passed"
+            "conflict policy, receipt provenance and per-artifact tamper assertions passed"
         )
     finally:
         await manager.shutdown()

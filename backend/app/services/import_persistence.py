@@ -100,7 +100,10 @@ class ImportOperationPersistence:
             operation.source_delivery_id = preview.source_delivery_id
             operation.bundle_sha256 = preview.bundle_sha256
             operation.bundle_size_bytes = preview.bundle_size_bytes
-            operation.bundle_signing_key_fingerprint = preview.signing_key_fingerprint
+            # Unsigned Bundle v2 leaves the legacy signer column empty.
+            operation.bundle_signing_key_fingerprint = (
+                preview.signing_key_fingerprint or None
+            )
             operation.import_preview_json = preview.model_dump_json()
             for item in preview.artifacts:
                 session.add(

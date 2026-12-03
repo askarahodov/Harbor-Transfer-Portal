@@ -42,29 +42,35 @@ Browser UI отправляет `File` как raw request body и показыв
 
 `POST /api/imports/discover` сканирует только файлы `*.htp.tar.gz` непосредственно в `IMPORT_DISCOVERY_ROOT`.
 
-Delivery считается готовой к claim только как полный **triplet**:
+> **Portal 2.0 (Bundle v2, unsigned):** действующая delivery — пара
+> `<delivery>.htp.tar.gz` + `<delivery>.htp.tar.gz.sha256`. Signed handoff
+> больше не публикуется и не требуется; его наличие отклоняется typed-ошибкой
+> `legacy_bundle_unsupported` (см. [offline-bundle-v2.md](offline-bundle-v2.md)).
+> Оба объекта должны быть обычными non-symlink files; archive без readiness
+> sidecar игнорируется, поэтому копируемый/неполный payload не попадает в Bundle
+> verification. Следующий абзац описывает legacy Bundle v1 и сохранён для
+> контекста до #636.
+
+Для legacy Bundle v1 delivery считалась готовой к claim только как полный **triplet**:
 
 - `<delivery>.htp.tar.gz`;
 - `<delivery>.htp.tar.gz.sha256`;
 - `<delivery>.htp-handoff.json`.
 
-Все три объекта должны быть обычными non-symlink files. Archive без readiness sidecar или signed handoff игнорируется, поэтому копируемый, неполный или неатрибутированный physical payload не попадает в Bundle verification.
-
-До claim backend проверяет signed handoff через `MediaHandoffService`: доверенный SOURCE signer, Delivery ID, имена, размеры и SHA-256 фактических файлов должны совпасть с подписанным handoff manifest. Только после этого triplet атомарно переносится в server-generated staging directory и создаётся `IMPORT/DISCOVERED` operation. UI получает список созданных operation ids, читает persisted filename/size через generic operation API и позволяет выбрать нужную operation, если найдено несколько deliveries.
+Backend проверял signed handoff через `MediaHandoffService`, затем атомарно переносил triplet в server-generated staging directory и создавал `IMPORT/DISCOVERED` operation.
 
 ## Verification до Harbor mutation
 
 Первый background worker переводит operation в `VERIFYING` и вызывает единственный `BundlePackageService.verify_bundle()` path.
 
-Проверяются:
+Для Bundle v2 проверяются (подробно — [offline-bundle-v2.md](offline-bundle-v2.md)):
 
-- archive limits и безопасные tar members;
-- signed physical handoff для browser/incoming mode до Bundle v1 verification;
-- whole-file SHA256 sidecar для browser/incoming mode;
-- canonical `manifest.json` и JSON Schema;
-- Ed25519 signature по configured trusted public keys;
-- payload checksums и descriptor metadata;
-- поддерживаемая major version Bundle Protocol.
+- archive limits, safe members и archive-bomb лимиты;
+- whole-file SHA256 sidecar для browser/incoming mode (проверка копирования, не единственная проверка payload);
+- canonical `manifest.json` (`format=htp-bundle`, `schema_version=2.0`) и JSON Schema;
+- **per-artifact** SHA-256/size payload; повреждённый payload одного артефакта делает только его `invalid`, остальные валидные импортируются;
+- повреждённый `manifest.json` отклоняет весь пакет;
+- legacy Bundle v1 отклоняется ошибкой `legacy_bundle_unsupported` (подпись не используется, signing/trust не проверяется).
 
 Если verification не проходит, operation становится `REJECTED`, staging удаляется, а Skopeo/Helm target inspection не запускается. Таким образом невалидный bundle не меняет Harbor и даже не участвует в conflict preview.
 
@@ -77,11 +83,14 @@ Frontend не имеет собственного crypto verifier и не выв
 - `bundle_filename`, `bundle_size_bytes`, `bundle_sha256`, `intake_mode`;
 - `source_delivery_id`;
 - `source_harbor`, `source_portal_version`;
-- `source_created_at`, `source_created_by`, `source_comment` из signed manifest;
-- `signing_key_fingerprint`, `verified_at`;
-- `checksum_verified=true`;
+- `source_created_at`, `source_created_by`, `source_comment` из manifest;
+- `bundle_format` (`"2.0"` для Bundle v2), `manifest_verified`;
+- `signing_key_fingerprint` — пустой для unsigned Bundle v2;
+- `verified_at`;
+- `checksum_verified=true` (целостность относительно manifest, не authenticity);
 - `schema_verified=true`;
-- `signature_verified=true`;
+- `signature_verified=false` — в Bundle v2 подписи нет;
+- `artifact_integrity` — по каждому артефакту `valid`/`checksum_verified`/`size_bytes`/`error_code`;
 - `overwrite_allowed`, отражающий текущую server-side `IMPORT_ALLOW_OVERWRITE` policy.
 
 Флаги `*_verified` выставляются только после полного verifier path. Если verification падает, preview не публикуется и operation переходит в `REJECTED`.
@@ -106,7 +115,7 @@ Frontend не имеет собственного crypto verifier и не выв
 
 Для Helm `source_digest` — SOURCE OCI registry provenance, а не переносимый byte identity: повторный `helm push` того же подписанного `.tgz` в независимый registry может получить другой OCI manifest digest. Переносимая identity Helm payload внутри Offline Bundle v1 — подписанный `payload_sha256` самого `.tgz`. После успешного TARGET push портал сохраняет фактически наблюдаемый TARGET OCI digest вместе с SOURCE digest. На replay `SAME` допустим только когда текущий TARGET digest совпадает с ранее сохранённой `VERIFIED` SOURCE→TARGET парой; внешняя замена TARGET digest снова классифицируется как `CONFLICT`.
 
-Preview сохраняется в DB вместе с exact bundle SHA256, source delivery id, размером, signing key fingerprint, signed SOURCE metadata и policy projection. Artifact rows создаются в manifest order и затем используются generic operation status API.
+Preview сохраняется в DB вместе с exact bundle SHA256, source delivery id, размером, SOURCE metadata и policy projection. Для Bundle v2 `bundle_signing_key_fingerprint` остаётся пустым. Artifact rows создаются в manifest order и затем используются generic operation status API.
 
 `UNKNOWN` и `ERROR` блокируют execute. Это fail-closed поведение: отсутствие достоверного ответа не трактуется как `NEW`.
 

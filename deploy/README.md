@@ -218,13 +218,13 @@ Backend entrypoint применяет Alembic migrations до запуска API
 SOURCE browser
   → explicit SOURCE Harbor profile selection
   → local Harbor artifact selection
-  → bundle + .sha256 + signed .htp-handoff.json download
+  → unsigned Bundle v2 (tar.gz + manifest.json) + .sha256 download
   → approved physical transfer
 TARGET browser
   → explicit TARGET Harbor profile selection
-  → upload/discovery полного delivery triplet
-  → signed handoff verification
-  → Bundle v1 signature/checksum/schema preview
+  → upload/discovery delivery (archive + .sha256)
+  → Bundle v2 per-artifact SHA-256 / structure verification
+  → preview
   → NEW/SAME/CONFLICT decision
   → import
   → receipt/history/reports

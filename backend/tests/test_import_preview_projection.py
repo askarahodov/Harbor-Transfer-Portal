@@ -99,7 +99,7 @@ def test_persist_preview_enriches_verified_manifest_and_policy(monkeypatch) -> N
     assert enriched.bundle_filename == "bundle.htp.tar.gz"
     assert enriched.intake_mode == "incoming"
     assert enriched.checksum_verified is True
-    assert enriched.signature_verified is True
+    assert enriched.signature_verified is False  # unsigned Bundle v2
     assert enriched.schema_verified is True
     assert enriched.overwrite_allowed is True
 
@@ -257,6 +257,6 @@ def test_verified_nexus_source_provenance_is_shown_not_mislabeled_harbor(
     assert enriched.source_registry_type == "nexus"
     assert enriched.source_registry == "https://docker-nexus.example.test"
     assert enriched.checksum_verified is True
-    assert enriched.signature_verified is True
+    assert enriched.signature_verified is False  # unsigned Bundle v2
     assert enriched.schema_verified is True
     assert enriched.overwrite_allowed is False

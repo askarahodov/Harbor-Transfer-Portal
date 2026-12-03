@@ -111,7 +111,7 @@ def _build_chart_bundle(settings: Settings, delivery_id: str):
     payload.parent.mkdir(parents=True, exist_ok=True)
     payload.write_bytes(b"synthetic-chart-package-" + delivery_id.encode("ascii"))
     service = BundlePackageService(settings)
-    return service.build_bundle(
+    return service.build_bundle_legacy_v1(
         source=BundleSource(
             contour="SOURCE",
             harbor="harbor.source.local",
@@ -358,7 +358,7 @@ def test_source_trust_package_bootstraps_target_verifier_end_to_end(
             {"fingerprint": fingerprint, "enabled": True}
         ]
 
-    verified = BundlePackageService(target_app.state.settings).verify_bundle(
+    verified = BundlePackageService(target_app.state.settings).verify_bundle_legacy_v1(
         bundle.archive_path,
         sidecar_path=bundle.sidecar_path,
     )
@@ -631,11 +631,11 @@ def test_target_overlap_rotation_is_consumed_by_real_bundle_verifier(tmp_path: P
         assert listed.json()["trusted_keys"] == expected_trusted
 
         verifier = BundlePackageService(target_app.state.settings)
-        assert verifier.verify_bundle(
+        assert verifier.verify_bundle_legacy_v1(
             old_bundle.archive_path,
             sidecar_path=old_bundle.sidecar_path,
         ).signing_key_fingerprint == old_fingerprint
-        assert verifier.verify_bundle(
+        assert verifier.verify_bundle_legacy_v1(
             still_old_bundle.archive_path,
             sidecar_path=still_old_bundle.sidecar_path,
         ).signing_key_fingerprint == old_fingerprint
@@ -655,11 +655,11 @@ def test_target_overlap_rotation_is_consumed_by_real_bundle_verifier(tmp_path: P
         assert new_bundle.signing_key_fingerprint == new_fingerprint
 
     verifier = BundlePackageService(target_app.state.settings)
-    assert verifier.verify_bundle(
+    assert verifier.verify_bundle_legacy_v1(
         old_bundle.archive_path,
         sidecar_path=old_bundle.sidecar_path,
     ).signing_key_fingerprint == old_fingerprint
-    assert verifier.verify_bundle(
+    assert verifier.verify_bundle_legacy_v1(
         new_bundle.archive_path,
         sidecar_path=new_bundle.sidecar_path,
     ).signing_key_fingerprint == new_fingerprint

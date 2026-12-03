@@ -74,7 +74,7 @@ def test_signed_bundle_streaming_profile(
         tracemalloc.start()
         try:
             start = time.perf_counter()
-            built = BundlePackageService(source).build_bundle(
+            built = BundlePackageService(source).build_bundle_legacy_v1(
                 source=BundleSource(contour="SOURCE", harbor="https://harbor.source.local"),
                 created_by="synthetic-profile",
                 artifacts=[
@@ -96,7 +96,7 @@ def test_signed_bundle_streaming_profile(
             )
             after_handoff = time.perf_counter()
             extracted = target.bundle_extract_root / "profile"
-            verified = BundlePackageService(target).verify_bundle(
+            verified = BundlePackageService(target).verify_bundle_legacy_v1(
                 incoming / built.archive_path.name,
                 sidecar_path=incoming / built.sidecar_path.name,
                 extract_to=extracted,
