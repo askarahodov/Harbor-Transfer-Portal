@@ -188,6 +188,7 @@ Ready screen появляется только после terminal `COMPLETED` �
 | `CONFLICT` | другой target digest; по умолчанию заблокирован, но может быть явно пропущен без mutation |
 | `UNKNOWN` | нельзя доказать безопасное состояние; execute заблокирован |
 | `ERROR` | target inspection не удался; execute заблокирован |
+| `INVALID` | Bundle v2 payload не совпал с SHA-256 в manifest; импортируется только этот артефакт как `FAILED`, остальные `NEW`/`SAME`/`CONFLICT` доступны, execute не блокируется |
 
 Default button не может overwrite конфликт. Если conflicts присутствуют, UI всегда предлагает безопасное действие **«Импортировать отсутствующие · существующие пропустить»**; оно отправляет `skip_conflicts=true` и не изменяет конфликтующие TARGET references. Overwrite action появляется отдельно только когда backend preview сообщает `overwrite_allowed=true` и текущая authenticated role имеет transfer permission; для него требуется отдельное confirmation рядом с точным списком conflicting artifacts и digests.
 

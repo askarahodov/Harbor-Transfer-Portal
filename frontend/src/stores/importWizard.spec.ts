@@ -462,4 +462,59 @@ describe('import wizard store', () => {
     expect(store.receipt?.destination_plan_id).toBe(PLAN_ID)
     expect(store.receipt?.destination_plan_hash).toBe(PLAN_HASH)
   })
+
+  it('lets valid artifacts import when one artifact fails payload integrity', async () => {
+    sessionStorage.setItem('htp.import.operation-id', '51')
+    vi.spyOn(importsApi, 'getOperation')
+      .mockResolvedValueOnce(operation('READY'))
+      .mockResolvedValueOnce(operation('IMPORTING'))
+    const mixed = preview()
+    mixed.artifacts = [
+      mixed.artifacts[0],
+      {
+        ...mixed.artifacts[0],
+        index: 1,
+        repository: 'project/charts',
+        reference: null,
+        version: '1.2.3',
+        classification: 'INVALID',
+        error_code: 'bundle_payload_checksum_mismatch',
+        message: 'SHA-256 payload не совпадает с manifest: charts/sample-1.2.3.tgz',
+      },
+    ]
+    const plan = destinationPlan()
+    plan.artifacts = [
+      plan.artifacts[0],
+      {
+        ...plan.artifacts[0],
+        index: 1,
+        artifact_type: 'helm-chart',
+        source_repository: 'project/charts',
+        reference: null,
+        version: '1.2.3',
+        classification: 'INVALID',
+        error_code: 'bundle_payload_checksum_mismatch',
+      },
+    ]
+    vi.spyOn(importsApi, 'getImportPreview').mockResolvedValue(mixed)
+    vi.spyOn(importsApi, 'buildImportDestinationPlan').mockResolvedValue(plan)
+    const executeSpy = vi.spyOn(importsApi, 'executeImport').mockResolvedValue({
+      operation_id: 51,
+      status: 'IMPORTING',
+    })
+    vi.useFakeTimers()
+    const store = useImportWizardStore()
+
+    await store.initialize()
+    store.setDefaultProject('container-image', 'target')
+    await store.validateDestinationPlan()
+
+    // The invalid artifact is surfaced but must not block the valid one.
+    expect(store.invalidArtifacts.map((item) => item.index)).toEqual([1])
+    expect(store.unresolved).toHaveLength(0)
+    expect(store.canExecuteDefault).toBe(true)
+    expect(await store.execute(false)).toBe(true)
+    expect(executeSpy).toHaveBeenCalledWith(51, false, PLAN_ID, false)
+    store.stopPolling()
+  })
 })

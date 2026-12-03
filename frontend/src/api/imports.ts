@@ -37,7 +37,10 @@ function fileToBase64(file: File): Promise<string> {
 }
 
 export type ImportIntakeMode = 'upload' | 'incoming'
-export type ImportPreviewState = 'NEW' | 'SAME' | 'CONFLICT' | 'UNKNOWN' | 'ERROR'
+// INVALID is a Bundle v2 per-artifact integrity failure (payload SHA-256 does
+// not match manifest.json). It is contained to that artifact and does not block
+// the valid ones, unlike UNKNOWN/ERROR.
+export type ImportPreviewState = 'NEW' | 'SAME' | 'CONFLICT' | 'UNKNOWN' | 'ERROR' | 'INVALID'
 
 export type ImportIntake = {
   operation_id: number

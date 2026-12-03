@@ -379,6 +379,9 @@ class ImportOrchestrator:
             self._assert_operation_profile(operation)
             preview = ImportPreviewResponse.model_validate_json(operation.import_preview_json)
 
+            # INVALID is a contained per-artifact integrity failure: the archive
+            # structure is verified and every valid artifact is importable. Only
+            # UNKNOWN/ERROR forbid mutation of the TARGET registry.
             unresolved = [
                 item
                 for item in preview.artifacts
@@ -478,7 +481,7 @@ class ImportOrchestrator:
             if index < len(classified):
                 classified[index] = classified[index].model_copy(
                     update={
-                        "classification": ImportPreviewState.ERROR,
+                        "classification": ImportPreviewState.INVALID,
                         "error_code": item.error_code,
                         "message": item.error_message,
                     }
