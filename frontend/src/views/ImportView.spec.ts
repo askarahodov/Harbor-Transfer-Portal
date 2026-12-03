@@ -455,6 +455,114 @@ describe('TARGET import wizard view', () => {
     expect(wrapper.text()).toContain('target/app:1.0.0')
   })
 
+  it('renders per-artifact statuses and retries failed artifacts without new backend endpoints', async () => {
+    sessionStorage.setItem('htp.import.operation-id', '51')
+    const failed = operation('FAILED')
+    failed.error_code = 'import_partial_failure'
+    failed.error_message = 'Часть артефактов не импортирована'
+    failed.artifacts = [
+      {
+        id: 11,
+        artifact_type: 'container-image',
+        repository: 'project/app',
+        name: null,
+        reference: '1.0.0',
+        version: null,
+        source_digest: `sha256:${'a'.repeat(64)}`,
+        target_digest: null,
+        status: 'FAILED',
+        error_code: 'harbor_unavailable',
+        error_message: 'Registry недоступен',
+        size_bytes: 4096,
+        started_at: '2026-09-14T05:01:00Z',
+        finished_at: '2026-09-14T05:05:00Z',
+      },
+      {
+        id: 12,
+        artifact_type: 'container-image',
+        repository: 'project/app',
+        name: null,
+        reference: '2.0.0',
+        version: null,
+        source_digest: `sha256:${'b'.repeat(64)}`,
+        target_digest: `sha256:${'c'.repeat(64)}`,
+        status: 'VERIFIED',
+        error_code: null,
+        error_message: null,
+        size_bytes: 2048,
+        started_at: '2026-09-14T05:01:00Z',
+        finished_at: '2026-09-14T05:03:00Z',
+      },
+    ]
+    vi.spyOn(importsApi, 'getOperation').mockResolvedValue(failed)
+    const prepareRetry = vi
+      .spyOn(importsApi, 'prepareImportRetry')
+      .mockResolvedValue({
+        operation_id: 77,
+        retry_of_operation_id: 51,
+        status: 'READY',
+        failure_policy: 'continue-on-error',
+        destination_plan: {
+          operation_id: 77,
+          source_delivery_id: 'DELIVERY-20260914-IMPORT01',
+          actor_username: 'operator',
+          bundle_sha256: 'c'.repeat(64),
+          plan_id: 'e'.repeat(64),
+          plan_hash: 'f'.repeat(64),
+          mapping_policy_revision: 1,
+          created_at: '2026-09-14T05:06:00Z',
+          valid: true,
+          artifacts: [],
+        },
+      })
+    vi.spyOn(importsApi, 'getImportPreview').mockResolvedValue({
+      ...conflictPreview(),
+      operation_id: 77,
+      artifacts: [],
+    })
+    vi.spyOn(importsApi, 'getImportReceipt').mockResolvedValue({
+      operation_id: 51,
+      source_delivery_id: 'DELIVERY-20260914-IMPORT01',
+      bundle_sha256: 'c'.repeat(64),
+      actor_username: 'operator',
+      started_at: '2026-09-14T05:00:00Z',
+      finished_at: '2026-09-14T05:05:00Z',
+      overwrite_conflicts: false,
+      skip_conflicts: false,
+      destination_plan_id: 'e'.repeat(64),
+      result: 'FAILED',
+      artifacts: [],
+    })
+    const runtime = useRuntimeStore(pinia)
+    runtime.setContour('TARGET')
+    const auth = useAuthStore(pinia)
+    auth.initialized = true
+    auth.user = { id: 1, username: 'operator', role: 'operator', is_active: true }
+
+    const wrapper = mount(ImportView, {
+      global: {
+        plugins: [pinia],
+        stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('project/app:1.0.0')
+    expect(wrapper.text()).toContain('Registry')
+    expect(wrapper.text()).toContain('harbor_unavailable')
+    expect(wrapper.text()).toContain('project/app:2.0.0')
+
+    const retryButton = wrapper.findAll('button').find((item) =>
+      item.text().includes('Повторить все неудачные'),
+    )
+    expect(retryButton).toBeDefined()
+    expect(retryButton?.attributes('disabled')).toBeUndefined()
+
+    await retryButton!.trigger('click')
+    await flushPromises()
+    expect(prepareRetry).toHaveBeenCalledWith(51, 'e'.repeat(64))
+  })
+
   it('renders SOURCE fallback and does not restore TARGET operations', async () => {
     sessionStorage.setItem('htp.import.operation-id', '51')
     const getOperation = vi.spyOn(importsApi, 'getOperation')
