@@ -19,6 +19,7 @@ Harbor SOURCE → подписанный Offline Bundle v1 с `.sha256` и signe
 - signing/trust не используются и затем выводятся отдельной задачей;
 - Native Edition поставляется как **готовый portable-архив без установки** (Windows x64, Linux x86_64); RPM/DEB/MSI — опционально; Docker/Compose остаётся доступным;
 - per-artifact state и retry конкретного артефакта;
+- переносимость Skopeo/Helm и выбор native transfer tools зафиксированы в [native-transfer-tooling.md](docs/native-transfer-tooling.md) ([#643](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/643)): Linux — musl-static Skopeo + официальный Helm, Windows — официальный Helm и Skopeo пока не поддерживается;
 - SHA-256 документируется как проверка целостности, а не подлинности источника.
 
 ## Инженерная стабилизация
