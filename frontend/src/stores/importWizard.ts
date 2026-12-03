@@ -158,6 +158,11 @@ export const useImportWizardStore = defineStore('import-wizard', () => {
         (item) => item.classification === 'UNKNOWN' || item.classification === 'ERROR',
       ),
   )
+  // Per-artifact integrity failures are importable-blocking only for the
+  // artifact itself: the valid artifacts of the same bundle can still import.
+  const invalidArtifacts = computed(
+    () => effectiveArtifacts.value.filter((item) => item.classification === 'INVALID'),
+  )
   const confirmedPlanReady = computed(
     () => destinationPlan.value !== null && destinationPlan.value.valid && !mappingDirty.value,
   )
@@ -733,6 +738,7 @@ export const useImportWizardStore = defineStore('import-wizard', () => {
     error,
     sourceProjects,
     effectiveArtifacts,
+    invalidArtifacts,
     conflicts,
     unresolved,
     confirmedPlanReady,

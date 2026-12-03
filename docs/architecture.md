@@ -209,6 +209,7 @@ Physical bundle
 
 - verify-before-mutation;
 - `UNKNOWN/ERROR` fail closed;
+- `INVALID` (Bundle v2 per-artifact SHA-256 mismatch) локализуется на одном артефакте: структура архива и sidecar проверены, валидные артефакты импортируются, повреждённый помечается `FAILED` с `bundle_payload_checksum_mismatch`;
 - `SAME` безопасно пропускается;
 - `CONFLICT` не overwrite-ится по умолчанию;
 - overwrite возможен только как отдельное authorized действие при разрешённой server policy;
