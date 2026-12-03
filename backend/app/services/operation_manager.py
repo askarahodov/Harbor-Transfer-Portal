@@ -426,7 +426,19 @@ class OperationManager:
         self.submit(operation_id, worker)
         return OperationHandle(operation_id=operation_id)
 
-    def submit(self, operation_id: int, worker: OperationWorker) -> OperationHandle:
+    def submit(
+        self,
+        operation_id: int,
+        worker: OperationWorker,
+        *,
+        retry_from: Sequence[OperationStatus] = (),
+    ) -> OperationHandle:
+        """Schedule a worker. ``retry_from`` re-opens those terminal statuses.
+
+        Per-artifact retry (#638) passes the statuses it accepts so the
+        operation is reopened in place, atomically, under the same CAS guard as
+        a fresh export. Without ``retry_from`` terminal operations stay locked.
+        """
         current = self._tasks.get(operation_id)
         if current is not None and not current.done():
             raise OperationManagerError(
@@ -435,7 +447,7 @@ class OperationManager:
             )
 
         worker_token = secrets.token_hex(24)
-        self._claim_worker(operation_id, worker_token)
+        self._claim_worker(operation_id, worker_token, retry_from=retry_from)
         started = False
 
         async def run() -> None:
@@ -493,6 +505,58 @@ class OperationManager:
             # remain available for per-artifact retry.
             if not self.is_active_payload_preserved(operation_id):
                 self.cleanup_workspace(operation_id)
+
+    def apply_retry_artifact(
+        self,
+        context: OperationContext,
+        artifact_id: int,
+        *,
+        status: ArtifactStatus,
+        payload_path: str,
+        payload_checksum: str,
+        payload_size: int | None,
+        target_digest: str | None = None,
+    ) -> None:
+        """Record a retried artifact's new payload on the stable artifact row.
+
+        Artifact rows carry no terminal-transition map for a second attempt
+        (they are already ``FAILED``), so the retry path writes the new payload
+        evidence directly: the same row keeps its identity (no duplicate
+        artifact is created), ``attempts`` is incremented, the previous error is
+        cleared and the row becomes ``VERIFIED`` once the new bundle has been
+        published. The previous ``payload_path``/checksum are overwritten only
+        after the new payload is fully staged under the operation workspace.
+        """
+        now = datetime.now(UTC)
+        with self.session_factory() as session:
+            operation = context._owned_operation(session)
+            artifact = session.scalar(
+                select(ArtifactResult).where(
+                    ArtifactResult.id == artifact_id,
+                    ArtifactResult.operation_id == context.operation_id,
+                )
+            )
+            if artifact is None:
+                raise OperationManagerError(
+                    "operation_artifact_not_found",
+                    "Артефакт операции не найден",
+                )
+            if artifact.started_at is None:
+                artifact.started_at = now
+            artifact.attempts = (artifact.attempts or 0) + 1
+            artifact.status = status
+            artifact.error_code = None
+            artifact.error_message = None
+            artifact.finished_at = now if status in _TERMINAL_ARTIFACT_STATES else None
+            artifact.payload_path = payload_path
+            artifact.payload_checksum = payload_checksum
+            artifact.payload_size = payload_size
+            artifact.payload_ready_at = now
+            if target_digest is not None:
+                artifact.target_digest = target_digest
+            operation.heartbeat_at = now
+            self._recalculate_counts(session, operation)
+            session.commit()
 
     def get_operation(self, operation_id: int) -> Operation | None:
         with self.session_factory() as session:
@@ -704,16 +768,28 @@ class OperationManager:
             ):
                 self.cleanup_workspace(operation_id)
 
-    def _claim_worker(self, operation_id: int, worker_token: str) -> None:
+    def _claim_worker(
+        self,
+        operation_id: int,
+        worker_token: str,
+        *,
+        retry_from: Sequence[OperationStatus] = (),
+    ) -> None:
         now = datetime.now(UTC)
         with self.session_factory() as session:
+            reopened = tuple(s for s in retry_from if s in TERMINAL_STATES)
+            active_condition = Operation.status.not_in(tuple(TERMINAL_STATES))
+            if reopened:
+                allowed = active_condition | Operation.status.in_(reopened)
+            else:
+                allowed = active_condition
             statement = (
                 update(Operation)
                 .where(
                     Operation.id == operation_id,
                     Operation.worker_token.is_(None),
                     Operation.cancel_requested_at.is_(None),
-                    Operation.status.not_in(tuple(TERMINAL_STATES)),
+                    allowed,
                 )
                 .values(
                     worker_token=worker_token,
@@ -721,6 +797,16 @@ class OperationManager:
                     heartbeat_at=now,
                 )
             )
+            if reopened:
+                # Re-open a terminal operation in place for a per-artifact
+                # retry (#638): clear its terminal outcome so the retry worker
+                # starts from VALIDATING and can reach a new terminal commit.
+                statement = statement.values(
+                    status=OperationStatus.VALIDATING,
+                    finished_at=None,
+                    error_code=None,
+                    error_message=None,
+                )
             result = cast(CursorResult[Any], session.execute(statement))
             session.commit()
             if result.rowcount == 1:

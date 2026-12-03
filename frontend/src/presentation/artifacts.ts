@@ -47,6 +47,65 @@ export function artifactStatusTone(status: ArtifactStatus): ArtifactTone {
 const REGISTRY_HINT = 'Registry недоступен или отклонил credentials — это не сессия Portal.'
 
 /**
+ * Mirrors the backend retry classification (#638). Manual retry is only
+ * offered for transient/retryable failures; permanent errors (auth, 404,
+ * digest drift, kind change, TLS, conflicts) require a new explicit action and
+ * must never show a Retry button that the API would reject.
+ */
+const PERMANENT_ERROR_CODES = new Set([
+  'export_source_changed',
+  'export_artifact_kind_changed',
+  'export_source_not_found',
+  'export_artifact_unsupported',
+  'harbor_auth_failed',
+  'harbor_forbidden',
+  'harbor_tls_failed',
+  'harbor_profile_not_found',
+  'harbor_profile_disabled',
+  'harbor_profile_changed',
+  'nexus_forbidden',
+  'nexus_auth_failed',
+  'nexus_tls_failed',
+  'helm_forbidden',
+  'export_aborted',
+  'export_all_artifacts_failed',
+])
+
+const RETRYABLE_ERROR_CODES = new Set([
+  'harbor_unavailable',
+  'harbor_rate_limited',
+  'harbor_invalid_response',
+  'harbor_error',
+  'nexus_unavailable',
+  'nexus_timeout',
+  'nexus_error',
+  'helm_index_unavailable',
+  'helm_command_failed',
+  'helm_timeout',
+  'helm_unavailable',
+  'registry_inspection_failed',
+  'skopeo_command_failed',
+  'skopeo_timeout',
+  'skopeo_unavailable',
+  'export_artifact_internal_error',
+  'export_partial_failure',
+  'operation_interrupted_restart',
+  'operation_interrupted_shutdown',
+])
+
+export function isArtifactErrorRetryable(code: string | null | undefined): boolean {
+  if (!code || PERMANENT_ERROR_CODES.has(code)) return false
+  return RETRYABLE_ERROR_CODES.has(code)
+}
+
+export function isArtifactRetryable(
+  artifact: { status: string; error_code?: string | null } | undefined,
+): boolean {
+  if (!artifact || artifact.status !== 'FAILED') return false
+  return isArtifactErrorRetryable(artifact.error_code)
+}
+
+/**
  * Explains an artifact error without leaking backend internals: registry-scoped
  * failures reuse the shared classifier (#640) so the UI never implies the Portal
  * session is invalid; everything else is surfaced as a Portal/operation error.

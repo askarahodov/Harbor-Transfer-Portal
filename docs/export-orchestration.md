@@ -155,6 +155,53 @@ Worker выполняет стадии:
   bundle/package metadata; успешные payload переиспользуются, а их checksum
   повторно проверяется перед reuse.
 
+### Per-artifact retry (ADR-010 §6, #638)
+
+`POST /api/exports/{operation_id}/artifacts/{artifact_id}/retry`
+
+Доступ: owner `operator` либо `admin` (как у остальных export-действий);
+контур только `SOURCE`. Ответ `202` с `operation_id`, `artifact_id`,
+`delivery_id` и `status`.
+
+Retry выполняется **в той же операции и том же delivery**: исходная
+operation, delivery lineage, сохранённый Harbor profile snapshot и
+reference/digest артефакта переиспользуются. Новая операция и новый
+`delivery_id` не создаются, дубликаты artifact rows не появляются.
+
+Порядок и инварианты:
+
+1. **Классификация.** Ручной retry доступен только для исправимых ошибок
+   (transport/timeout/infrastructure, например `helm_timeout`,
+   `harbor_unavailable`, `export_artifact_internal_error`,
+   `operation_interrupted_restart`). Permanent ошибки (`harbor_auth_failed`,
+   `harbor_forbidden`, `export_source_not_found`, `export_source_changed`,
+   `export_artifact_kind_changed`, `harbor_tls_failed`, конфликты, unsupported)
+   отклоняются кодом `export_artifact_not_retryable`; неизвестный код тоже не
+   ретраится.
+2. **Source drift.** Перед re-open operation SOURCE-артефакт перечитывается и
+   authoritative digest сравнивается с pinned `source_digest`. Drift возвращает
+   `export_source_changed` (или `export_artifact_kind_changed`); digest **никогда
+   не обновляется молча** — требуется новый явный export.
+3. **Staging успешных siblings.** Все ранее успешные payload должны оставаться
+   в operation-scoped staging с совпадающим checksum; иначе retry отклоняется
+   `export_retry_staging_unavailable`, чтобы новый bundle не «потерял» artifact.
+4. **Переиспользование payload.** Успешные payload не перекачиваются и не
+   перезаписываются; заново материализуется только выбранный артефакт.
+5. **Публикация.** Готовый bundle пересобирается под тем же `delivery_id`;
+   предыдущий ready bundle удаляется только непосредственно перед публикацией
+   нового и после успешной сборки новый archive/sidecar публикуется
+   atomically. Обновляются только payload выбранного артефакта и bundle
+   metadata операции.
+6. **Идемпотентность.** Operation переоткрывается in-place под CAS-guard
+   (`worker_token`); параллельный retry получает `export_retry_in_progress`, а
+   повторный retry уже успешного артефакта — `export_artifact_retry_invalid`.
+
+Стабильные коды retry: `export_artifact_not_retryable`,
+`export_artifact_retry_invalid`, `export_retry_not_allowed`,
+`export_retry_in_progress`, `export_retry_staging_unavailable`,
+`export_source_changed`, `export_artifact_kind_changed`,
+`export_source_not_found`, `export_artifact_not_found`, `export_forbidden`.
+
 Миграция `0014_per_artifact_state` добавляет в `artifact_results` поля
 `artifact_id`, `attempts`, `payload_path`, `payload_size`, `payload_checksum`,
 `payload_ready_at` без потери данных.

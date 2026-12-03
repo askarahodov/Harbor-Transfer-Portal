@@ -31,7 +31,7 @@ import HarborProfileSelector from '@/components/HarborProfileSelector.vue'
 import SearchCombobox from '@/components/SearchCombobox.vue'
 import NexusDockerBrowser from '@/components/NexusDockerBrowser.vue'
 import WizardStepper from '@/components/WizardStepper.vue'
-import { buildArtifactRows } from '@/presentation/artifacts'
+import { buildArtifactRows, isArtifactRetryable } from '@/presentation/artifacts'
 import { formatBytes, shortDigest as formatShortDigest } from '@/presentation/format'
 import { useExportWizardStore } from '@/stores/exportWizard'
 import { useRuntimeStore } from '@/stores/runtime'
@@ -909,9 +909,29 @@ onBeforeUnmount(() => {
               <small v-if="row.errorScope === 'registry'"><strong>Registry</strong>, не сессия Portal</small>
               <small v-else-if="row.errorScope === 'portal'"><strong>Portal/операция</strong></small>
               <small v-if="row.errorMessage">{{ row.errorMessage }}</small>
+              <button
+                v-if="isArtifactRetryable(wizard.operation?.artifacts.find((a) => a.id === row.id))"
+                class="secondary-button artifact-retry"
+                type="button"
+                :aria-label="`Повторить артефакт ${row.label}`"
+                :disabled="wizard.retryingArtifactId !== null"
+                @click="wizard.retryArtifact(row.id)"
+              >
+                <RefreshCw :size="16" aria-hidden="true" />
+                {{ wizard.retryingArtifactId === row.id ? 'Повтор…' : 'Повторить' }}
+              </button>
             </div>
           </li>
         </ul>
+
+        <div v-if="wizard.retryError" class="notice notice--warning" role="alert">
+          <AlertTriangle :size="22" aria-hidden="true" />
+          <div>
+            <strong>Повтор артефакта не запущен.</strong>
+            <p>{{ wizard.retryError.message }}</p>
+            <p v-if="wizard.retryError.code" class="error-code">Код: {{ wizard.retryError.code }}</p>
+          </div>
+        </div>
 
         <div v-if="wizard.isTerminalFailure && wizard.operation" class="notice notice--danger" role="alert">
           <AlertTriangle :size="22" aria-hidden="true" />
@@ -1057,6 +1077,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 progress { width: 100%; height: 12px; accent-color: var(--color-action); }
 .operation-artifact p { margin: var(--space-1) 0 0; color: var(--color-text-muted); }
 .artifact-result { display: grid; justify-items: end; gap: var(--space-1); text-align: right; }
+.artifact-retry { margin-top: var(--space-1); }
 .status-pill { display: inline-flex; padding: var(--space-1) var(--space-2); border-radius: var(--radius-full); background: var(--color-surface-subtle); font-size: 12px; font-weight: 800; }
 .status-pill--success { background: var(--color-success-surface); color: var(--color-success-text); }
 .status-pill--danger { background: var(--color-danger-surface); color: var(--color-danger-text); }

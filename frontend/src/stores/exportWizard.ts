@@ -11,6 +11,7 @@ import {
   listHarborProjects,
   listHarborRepositories,
   previewExport,
+  retryExportArtifact,
   startExport,
   type ApiErrorInfo,
   type ExportBundle,
@@ -23,6 +24,7 @@ import {
   type Operation,
   type OperationStatus,
 } from '@/api/exports'
+import { isArtifactRetryable } from '@/presentation/artifacts'
 import { useHarborProfilesStore } from '@/stores/harborProfiles'
 
 const PAGE_SIZE = 25
@@ -141,6 +143,8 @@ export const useExportWizardStore = defineStore('export-wizard', () => {
   const failedArtifacts = computed(
     () => operation.value?.artifacts.filter((item) => item.status === 'FAILED') ?? [],
   )
+  const retryingArtifactId = ref<number | null>(null)
+  const retryError = ref<ApiErrorInfo | null>(null)
   const harborProfileLocked = computed(
     () => operation.value !== null || preview.value !== null || step.value !== 1,
   )
@@ -662,6 +666,34 @@ export const useExportWizardStore = defineStore('export-wizard', () => {
     }
   }
 
+  /**
+   * Retry a single failed artifact (ADR-010 §6, #638). Backend only accepts
+   * retryable errors; the per-row button is gated by the same classifier so a
+   * permanent failure never offers retry. Polling resumes to surface the
+   * new bundle without recreating the operation or delivery.
+   */
+  async function retryArtifact(artifactId: number): Promise<void> {
+    if (!operation.value) return
+    if (retryingArtifactId.value !== null) return
+    if (!isArtifactRetryable(operation.value.artifacts.find((a) => a.id === artifactId))) {
+      return
+    }
+    retryingArtifactId.value = artifactId
+    retryError.value = null
+    clearError()
+    try {
+      await retryExportArtifact(operation.value.id, artifactId)
+      await refreshOperation(operation.value.id)
+      if (operation.value && ACTIVE_EXPORT_STATUSES.has(operation.value.status)) {
+        startPolling()
+      }
+    } catch (requestError) {
+      retryError.value = apiErrorInfo(requestError, 'Не удалось повторить артефакт.')
+    } finally {
+      retryingArtifactId.value = null
+    }
+  }
+
   async function cancel(): Promise<void> {
     if (!operation.value || !canCancel.value) return
     busy.value = 'cancel'
@@ -817,6 +849,8 @@ export const useExportWizardStore = defineStore('export-wizard', () => {
     completedBundleUnavailable,
     canStartNewExport,
     failedArtifacts,
+    retryingArtifactId,
+    retryError,
     loadHarborProfiles,
     selectHarborProfile,
     loadProjects,
@@ -838,6 +872,7 @@ export const useExportWizardStore = defineStore('export-wizard', () => {
     startPolling,
     stopPolling,
     cancel,
+    retryArtifact,
     resumeSavedOperation,
     initialize,
     reset,

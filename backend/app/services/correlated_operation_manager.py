@@ -68,7 +68,13 @@ class CorrelatedOperationManager(OperationManager):
                     snapshot_session.commit()
                 return operation_id
 
-    def submit(self, operation_id: int, worker: OperationWorker) -> OperationHandle:
+    def submit(
+        self,
+        operation_id: int,
+        worker: OperationWorker,
+        *,
+        retry_from: Sequence[OperationStatus] = (),
+    ) -> OperationHandle:
         operation = self.get_operation(operation_id)
         if operation is None:
             raise OperationManagerError("operation_not_found", "Операция не найдена")
@@ -102,7 +108,7 @@ class CorrelatedOperationManager(OperationManager):
                         "runtime_mode_operation_mismatch",
                         "Runtime mode операции не совпадает с текущим authoritative mode",
                     )
-                return super().submit(operation_id, worker)
+                return super().submit(operation_id, worker, retry_from=retry_from)
 
     async def _run_worker(
         self,

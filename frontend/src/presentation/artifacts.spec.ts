@@ -5,6 +5,8 @@ import {
   artifactStatusTone,
   buildArtifactRows,
   describeArtifactError,
+  isArtifactErrorRetryable,
+  isArtifactRetryable,
   retryFailure,
 } from './artifacts'
 
@@ -68,5 +70,23 @@ describe('artifact presentation helpers', () => {
 
   it('normalizes an unknown retry failure into a typed code', () => {
     expect(retryFailure(new Error('boom')).code).toBe('unexpected_error')
+  })
+
+  it('offers retry only for retryable failures and never for permanent errors', () => {
+    expect(isArtifactRetryable({ status: 'FAILED', error_code: 'helm_timeout' })).toBe(true)
+    expect(isArtifactRetryable({ status: 'FAILED', error_code: 'harbor_unavailable' })).toBe(true)
+    for (const code of [
+      'helm_forbidden',
+      'harbor_auth_failed',
+      'harbor_tls_failed',
+      'export_source_changed',
+      'export_artifact_kind_changed',
+      'export_source_not_found',
+    ]) {
+      expect(isArtifactErrorRetryable(code)).toBe(false)
+      expect(isArtifactRetryable({ status: 'FAILED', error_code: code })).toBe(false)
+    }
+    expect(isArtifactRetryable({ status: 'VERIFIED', error_code: null })).toBe(false)
+    expect(isArtifactErrorRetryable(null)).toBe(false)
   })
 })

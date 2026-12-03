@@ -421,8 +421,265 @@ def test_retry_refetches_only_failed_artifact_and_republishes(tmp_path: Path) ->
     retry = manager.get_operation(retry_operation_id)
     assert retry is not None
     assert retry.status is OperationStatus.COMPLETED
-    assert retry.id != operation_id
+    # Retry runs in the same operation and delivery (ADR-010 §6, #638): no new
+    # operation or delivery lineage is created.
+    assert retry.id == operation_id
+    assert retry.delivery_id == original.delivery_id
+    assert retried_id == chart.id
+    # No duplicate artifact rows were created by the retry.
+    assert len(retry.artifacts) == len(original.artifacts)
     # The successful image payload was reused, not re-fetched from the registry.
     assert skopeo.calls == 0
     assert all(artifact.status is ArtifactStatus.VERIFIED for artifact in retry.artifacts)
     assert retry.bundle_filename is not None
+
+
+# --- #638 per-artifact retry: classification, drift, idempotency, staging ----
+
+
+def _retry_once(
+    service, operation_id: int, artifact_id: int
+) -> asyncio.Future[object]:
+    async def scenario():  # type: ignore[no-untyped-def]
+        return await service.retry(operation_id, artifact_id, actor_username="operator")
+
+    return asyncio.run(scenario())
+
+
+def test_retry_only_selected_timeout_artifact_when_others_succeed(tmp_path: Path) -> None:
+    """9/10 succeeded + 1 timeout: retry re-fetches only the timed-out artifact."""
+    from app.services.export_artifact_retry import ExportArtifactRetryService
+
+    settings, manager, orchestrator = _environment(tmp_path)
+    call_order: list[str] = []
+
+    class CountingSkopeo(FakeSkopeo):
+        async def export_image(self, image, destination: Path):  # type: ignore[no-untyped-def]
+            call_order.append(image.repository)
+            return await super().export_image(image, destination)
+
+    class SelectiveHelm(FakeHelm):
+        def __init__(self) -> None:
+            super().__init__()
+
+        async def pull_chart(self, chart, destination: Path):  # type: ignore[no-untyped-def]
+            if chart.name == "sample" and not any(
+                c.endswith("/sample") for c in call_order
+            ):
+                # Simulate the first attempt timing out for this chart only.
+                raise HelmServiceError("helm_timeout", "Helm export timed out")
+            return await super().pull_chart(chart, destination)
+
+    first_skopeo = CountingSkopeo()
+    orchestrator.artifact_materializer._skopeo_factory = lambda _s: first_skopeo
+    orchestrator.artifact_materializer._helm_factory = lambda _s: SelectiveHelm()
+
+    operation_id = _run(manager, _start(orchestrator))
+    original = manager.get_operation(operation_id)
+    assert original is not None
+    by_repo = {artifact.repository: artifact for artifact in original.artifacts}
+    assert by_repo["team/app"].status is ArtifactStatus.VERIFIED
+    timed_out = by_repo["team/charts/sample"]
+    assert timed_out.status is ArtifactStatus.FAILED
+    assert timed_out.error_code == "helm_timeout"
+    assert first_skopeo.calls == 1
+
+    # Retry phase: the helm recovers; the registry must not be touched again
+    # for the already-successful image.
+    skopeo_after_first = CountingSkopeo()
+    orchestrator.artifact_materializer._skopeo_factory = lambda _s: skopeo_after_first
+    orchestrator.artifact_materializer._helm_factory = lambda _s: FakeHelm()
+
+    service = ExportArtifactRetryService(orchestrator, manager, settings)
+
+    async def scenario() -> None:
+        await manager.startup()
+        result = await service.retry(operation_id, timed_out.id, actor_username="operator")
+        await manager.wait(result.operation_id)
+        await manager.shutdown()
+
+    asyncio.run(scenario())
+    retried = manager.get_operation(operation_id)
+    assert retried is not None
+    assert retried.status is OperationStatus.COMPLETED
+    # The successful image was NOT re-fetched during retry.
+    assert skopeo_after_first.calls == 0
+    final = {artifact.repository: artifact for artifact in retried.artifacts}
+    assert final["team/charts/sample"].status is ArtifactStatus.VERIFIED
+    assert final["team/charts/sample"].attempts == 3
+    assert final["team/app"].status is ArtifactStatus.VERIFIED
+    # No duplicate artifacts.
+    assert len(retried.artifacts) == 2
+
+
+def test_retry_rejected_when_source_digest_drifted(tmp_path: Path) -> None:
+    import pytest
+
+    from app.services.export_artifact_retry import (
+        ExportArtifactRetryService,
+        ExportRetryError,
+    )
+
+    settings, manager, orchestrator = _environment(tmp_path, helm_fail=True)
+    operation_id = _run(manager, _start(orchestrator))
+    original = manager.get_operation(operation_id)
+    assert original is not None
+    chart = next(a for a in original.artifacts if a.repository == "team/charts/sample")
+    assert chart.status is ArtifactStatus.FAILED
+
+    class DriftedHarbor(FakeHarborClient):
+        def get_artifact(self, project: str, repository: str, reference: str) -> HarborArtifact:  # type: ignore[override]
+            artifact = super().get_artifact(project, repository, reference)
+            if repository == "charts/sample":
+                return HarborArtifact(
+                    digest="sha256:" + "c" * 64, type="CHART", size=artifact.size
+                )
+            return artifact
+
+    orchestrator.harbor_client_factory = lambda: DriftedHarbor()
+    service = ExportArtifactRetryService(orchestrator, manager, settings)
+
+    with pytest.raises(ExportRetryError) as excinfo:
+        _retry_once(service, operation_id, chart.id)
+    assert excinfo.value.code == "export_source_changed"
+    # The pinned digest is never updated silently and the operation is untouched.
+    with manager.session_factory() as session:
+        row = session.get(ArtifactResult, chart.id)
+        assert row is not None
+        assert row.source_digest == CHART_DIGEST
+        operation = session.get(Operation, operation_id)
+        assert operation is not None
+        assert operation.status is OperationStatus.FAILED
+
+
+def test_permanent_error_is_not_retryable(tmp_path: Path) -> None:
+    import pytest
+
+    from app.services.export_artifact_retry import (
+        ExportArtifactRetryService,
+        ExportRetryError,
+    )
+
+    settings, manager, orchestrator = _environment(tmp_path)
+
+    class ForbiddenHelm(FakeHelm):
+        async def pull_chart(self, chart, destination: Path):  # type: ignore[no-untyped-def]
+            raise HelmServiceError("helm_forbidden", "Forbidden")
+
+    orchestrator.artifact_materializer._helm_factory = lambda _s: ForbiddenHelm()
+    operation_id = _run(manager, _start(orchestrator))
+    original = manager.get_operation(operation_id)
+    assert original is not None
+    chart = next(a for a in original.artifacts if a.repository == "team/charts/sample")
+    assert chart.status is ArtifactStatus.FAILED
+    assert chart.error_code == "helm_forbidden"
+
+    service = ExportArtifactRetryService(orchestrator, manager, settings)
+    with pytest.raises(ExportRetryError) as excinfo:
+        _retry_once(service, operation_id, chart.id)
+    assert excinfo.value.code == "export_artifact_not_retryable"
+
+
+def test_retry_is_idempotent_and_does_not_duplicate_artifacts(tmp_path: Path) -> None:
+    import pytest
+
+    from app.services.export_artifact_retry import (
+        ExportArtifactRetryService,
+        ExportRetryError,
+    )
+
+    settings, manager, orchestrator = _environment(tmp_path, helm_fail=True)
+    operation_id = _run(manager, _start(orchestrator))
+    original = manager.get_operation(operation_id)
+    assert original is not None
+    chart = next(a for a in original.artifacts if a.repository == "team/charts/sample")
+    orchestrator.artifact_materializer._helm_factory = lambda _s: FakeHelm()
+    skopeo = FakeSkopeo()
+    orchestrator.artifact_materializer._skopeo_factory = lambda _s: skopeo
+    service = ExportArtifactRetryService(orchestrator, manager, settings)
+
+    async def scenario() -> None:
+        await manager.startup()
+        first = await service.retry(operation_id, chart.id, actor_username="operator")
+        await manager.wait(first.operation_id)
+        # A second retry of the now-successful artifact is refused.
+        with pytest.raises(ExportRetryError) as excinfo:
+            await service.retry(operation_id, chart.id, actor_username="operator")
+        assert excinfo.value.code == "export_artifact_retry_invalid"
+        await manager.shutdown()
+
+    asyncio.run(scenario())
+    retried = manager.get_operation(operation_id)
+    assert retried is not None
+    assert retried.status is OperationStatus.COMPLETED
+    assert len(retried.artifacts) == len(original.artifacts)
+    assert skopeo.calls == 0
+
+
+def test_retry_refused_when_sibling_staging_is_missing(tmp_path: Path) -> None:
+    import pytest
+
+    from app.services.export_artifact_retry import (
+        ExportArtifactRetryService,
+        ExportRetryError,
+    )
+
+    settings, manager, orchestrator = _environment(tmp_path, helm_fail=True)
+    operation_id = _run(manager, _start(orchestrator))
+    original = manager.get_operation(operation_id)
+    assert original is not None
+    image = next(a for a in original.artifacts if a.repository == "team/app")
+    chart = next(a for a in original.artifacts if a.repository == "team/charts/sample")
+    payload = (
+        settings.operation_workspace_root
+        / f"operation-{operation_id}"
+        / (image.payload_path or "")
+    )
+    import shutil
+
+    shutil.rmtree(payload)
+    orchestrator.artifact_materializer._helm_factory = lambda _s: FakeHelm()
+    service = ExportArtifactRetryService(orchestrator, manager, settings)
+
+    with pytest.raises(ExportRetryError) as excinfo:
+        _retry_once(service, operation_id, chart.id)
+    assert excinfo.value.code == "export_retry_staging_unavailable"
+
+
+def test_retry_reuses_persisted_staging_after_restart(tmp_path: Path) -> None:
+    from app.services.export_artifact_retry import ExportArtifactRetryService
+
+    settings, manager, orchestrator = _environment(tmp_path, helm_fail=True)
+    operation_id = _run(manager, _start(orchestrator))
+
+    # Simulate a backend restart: a fresh manager reconciles the same DB/staging.
+    from app.db.session import create_db_engine, create_session_factory
+
+    engine = create_db_engine(settings.database_url)
+    restarted = OperationManager(create_session_factory(engine), settings)
+    orchestrator.operation_manager = restarted
+    orchestrator.artifact_materializer._helm_factory = lambda _s: FakeHelm()
+    skopeo = FakeSkopeo()
+    orchestrator.artifact_materializer._skopeo_factory = lambda _s: skopeo
+    service = ExportArtifactRetryService(orchestrator, restarted, settings)
+
+    with restarted.session_factory() as session:
+        chart = (
+            session.query(ArtifactResult)
+            .filter_by(operation_id=operation_id)
+            .filter(ArtifactResult.repository == "team/charts/sample")
+            .one()
+        )
+        chart_id = chart.id
+
+    async def scenario() -> None:
+        await restarted.startup()
+        result = await service.retry(operation_id, chart_id, actor_username="operator")
+        await restarted.wait(result.operation_id)
+        await restarted.shutdown()
+
+    asyncio.run(scenario())
+    retried = restarted.get_operation(operation_id)
+    assert retried is not None
+    assert retried.status is OperationStatus.COMPLETED
+    assert skopeo.calls == 0
