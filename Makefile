@@ -1,6 +1,6 @@
 SHELL := /bin/sh
 
-.PHONY: help doctor images up start status down logs fmt lint lint-backend typecheck-backend test test-backend test-frontend test-ci-scope dependency-locks-check test-registry-integration test-offline-kit docs-check migrate build compose-config smoke-compose check-foundation
+.PHONY: help doctor images up start status down logs fmt lint lint-backend typecheck-backend test test-backend test-frontend test-ci-scope dependency-locks-check native-tooling-check test-registry-integration test-offline-kit docs-check migrate build compose-config smoke-compose check-foundation
 
 help:
 	@printf '%s\n' \
@@ -84,6 +84,10 @@ test-ci-scope:
 dependency-locks-check:
 	python3 -m unittest tools.test_dependency_locks
 	python3 tools/check_dependency_locks.py
+
+native-tooling-check:
+	python3 -m unittest tools.test_native_tooling_manifest
+	python3 tools/native_tooling_manifest.py
 
 test-registry-integration:
 	sh deploy/smoke-registry-integration.sh

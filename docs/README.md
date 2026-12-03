@@ -38,6 +38,7 @@
 - [User guide](user-guide.md), [Export orchestration](export-orchestration.md), [Import orchestration](import-orchestration.md)
 - [Browser transport](browser-transport.md), [Offline Bundle v2](offline-bundle-v2.md), [Destination plan integrity](destination-plan-integrity.md)
 - [Package service](package-service.md), [Skopeo service](skopeo-service.md), [Helm OCI service](helm-oci-service.md)
+- [Native transfer tooling](native-transfer-tooling.md) — Skopeo/Helm в portable-архиве без Docker (Native Edition, [#643](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/643))
 - [Operation manager](operation-manager.md), [Deterministic import retry](deterministic-import-retry.md)
 - [Offline Bundle v1](offline-bundle-v1.md), [Reports/receipts](reports-receipts.md)
 
