@@ -279,11 +279,21 @@ class ImportDestinationPlanOrchestrator(ImportPreviewProjectionOrchestrator):
             plan_id=secrets.token_hex(32),
             plan_hash=plan_hash,
             created_at=created_at,
+            # INVALID is a contained per-artifact integrity failure: it never
+            # blocks the remaining valid artifacts of the same bundle and needs
+            # no registry inspection of the corrupt payload.
             valid=all(
-                item.project_exists
-                and item.write_allowed
-                and item.classification
-                in {ImportPreviewState.NEW, ImportPreviewState.SAME, ImportPreviewState.CONFLICT}
+                item.classification is ImportPreviewState.INVALID
+                or (
+                    item.project_exists
+                    and item.write_allowed
+                    and item.classification
+                    in {
+                        ImportPreviewState.NEW,
+                        ImportPreviewState.SAME,
+                        ImportPreviewState.CONFLICT,
+                    }
+                )
                 for item in planned
             ),
             artifacts=planned,
@@ -317,6 +327,38 @@ class ImportDestinationPlanOrchestrator(ImportPreviewProjectionOrchestrator):
                 classification=ImportPreviewState.ERROR,
                 error_code="import_destination_repository_invalid",
                 message=str(exc),
+            )
+
+        if item.classification is ImportPreviewState.INVALID:
+            # Corrupt payload: carry the INVALID verdict through to the plan
+            # without any registry inspection. It is reported per artifact and
+            # does not block the other destinations.
+            target_project = (
+                overrides.get(item.index)
+                or mapping.project_mappings.get(source_project)
+                or (
+                    mapping.container_image_project
+                    if item.artifact_type == "container-image"
+                    else mapping.helm_chart_project
+                    if item.artifact_type == "helm-chart"
+                    else None
+                )
+            )
+            return ImportDestinationArtifactPlanResponse(
+                index=item.index,
+                artifact_type=item.artifact_type,
+                source_repository=item.repository,
+                source_project=source_project,
+                name=item.name,
+                reference=item.reference,
+                version=item.version,
+                expected_digest=item.expected_digest,
+                payload_size=item.payload_size,
+                target_project=target_project,
+                classification=ImportPreviewState.INVALID,
+                error_code=item.error_code or "bundle_payload_invalid",
+                message=item.message
+                or "Payload артефакта повреждён; требуется новый пакет",
             )
 
         target_project = overrides.get(item.index) or mapping.project_mappings.get(source_project)
@@ -726,7 +768,13 @@ class ImportDestinationPlanOrchestrator(ImportPreviewProjectionOrchestrator):
                 "import_destination_plan_stale",
                 "Persisted destination plan не соответствует verified bundle",
             )
-        if len(plan.artifacts) != len(verified.manifest.artifacts):
+        descriptors = list(verified.manifest.artifacts)
+        if len(plan.artifacts) < len(descriptors):
+            # Per-artifact retry (#639): the retry operation owns a positional
+            # subset of the original manifest. Map each planned row to the
+            # original descriptor with the same source identity.
+            descriptors = self._select_retry_descriptors(descriptors, plan.artifacts)
+        if len(plan.artifacts) != len(descriptors):
             raise BundlePackageError(
                 "import_destination_plan_tampered",
                 "Состав persisted destination plan не совпадает с signed manifest",
@@ -734,7 +782,7 @@ class ImportDestinationPlanOrchestrator(ImportPreviewProjectionOrchestrator):
 
         mapped: list[ContainerImageArtifact | HelmChartArtifact] = []
         for index, (descriptor, planned) in enumerate(
-            zip(verified.manifest.artifacts, plan.artifacts, strict=True)
+            zip(descriptors, plan.artifacts, strict=True)
         ):
             self._assert_plan_matches_descriptor(index, descriptor, planned)
             if planned.target_repository is None:
@@ -773,6 +821,44 @@ class ImportDestinationPlanOrchestrator(ImportPreviewProjectionOrchestrator):
                 )
         manifest = verified.manifest.model_copy(update={"artifacts": mapped})
         return replace(verified, manifest=manifest)
+
+    @staticmethod
+    def _select_retry_descriptors(
+        descriptors: list[ContainerImageArtifact | HelmChartArtifact],
+        planned: list[ImportDestinationArtifactPlanResponse],
+    ) -> list[ContainerImageArtifact | HelmChartArtifact]:
+        selected: list[ContainerImageArtifact | HelmChartArtifact] = []
+        for item in planned:
+            match = next(
+                (
+                    descriptor
+                    for descriptor in descriptors
+                    if descriptor.type == item.artifact_type
+                    and descriptor.repository == item.source_repository
+                    and descriptor.source_digest == item.expected_digest
+                    and (
+                        (
+                            isinstance(descriptor, ContainerImageArtifact)
+                            and descriptor.reference == item.reference
+                            and item.name is None
+                        )
+                        or (
+                            isinstance(descriptor, HelmChartArtifact)
+                            and descriptor.name == item.name
+                            and descriptor.version == item.version
+                            and item.reference is None
+                        )
+                    )
+                ),
+                None,
+            )
+            if match is None:
+                raise BundlePackageError(
+                    "import_destination_plan_tampered",
+                    "Persisted destination plan не совпадает с signed manifest",
+                )
+            selected.append(match)
+        return selected
 
     @staticmethod
     def _assert_plan_matches_descriptor(
@@ -831,6 +917,14 @@ class ImportDestinationPlanOrchestrator(ImportPreviewProjectionOrchestrator):
                     "import_destination_plan_stale",
                     "Bundle или delivery изменились во время построения destination plan",
                 )
+            # A per-artifact retry plan is persisted bound to its source plan so
+            # the retry ancestry survives revalidation.
+            retry = self._policy_object(operation).get("retry")
+            source_plan_id = (
+                retry.get("source_plan_id") if isinstance(retry, dict) else None
+            )
+            if isinstance(source_plan_id, str):
+                plan = plan.model_copy(update={"retry_of_plan_id": source_plan_id})
             operation.import_policy_json = self._dump_policy(
                 {
                     "version": _POLICY_VERSION,

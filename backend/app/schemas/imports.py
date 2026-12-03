@@ -209,17 +209,31 @@ class ImportDestinationPlanResponse(BaseModel):
     created_at: datetime
     valid: bool
     artifacts: list[ImportDestinationArtifactPlanResponse]
+    # Per-artifact retry (#639): when set, the plan covers only this subset of the
+    # original bundle and its plan_id is bound to the source plan instead of
+    # being recomputed from the subset (which would hide the retry ancestry).
+    retry_of_plan_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     @model_validator(mode="after")
     def normalize_derived_fields(self) -> ImportDestinationPlanResponse:
         # plan_id is deliberately stable across TARGET state drift and policy revisions
         # when the resolved destinations remain identical. plan_hash binds the revision.
-        self.plan_id = destination_plan_id(self.bundle_sha256, self.artifacts)
+        if self.retry_of_plan_id is not None:
+            # A per-artifact retry reuses the original immutable plan id; only
+            # its hash is re-derived over the projected artifact subset.
+            self.plan_id = self.retry_of_plan_id
+        else:
+            self.plan_id = destination_plan_id(self.bundle_sha256, self.artifacts)
+        # INVALID is a contained per-artifact integrity failure and never blocks
+        # the remaining valid artifacts of the same plan.
         self.valid = all(
-            item.project_exists
-            and item.write_allowed
-            and item.classification
-            in {ImportPreviewState.NEW, ImportPreviewState.SAME, ImportPreviewState.CONFLICT}
+            item.classification is ImportPreviewState.INVALID
+            or (
+                item.project_exists
+                and item.write_allowed
+                and item.classification
+                in {ImportPreviewState.NEW, ImportPreviewState.SAME, ImportPreviewState.CONFLICT}
+            )
             for item in self.artifacts
         )
         return self
@@ -256,6 +270,11 @@ class ImportReceiptArtifactResponse(BaseModel):
     status: ArtifactStatus
     error_code: str | None = None
     error_message: str | None = None
+    # Per-artifact retry ancestry (#639): number of processing attempts and the
+    # original artifact identity this row was retried from.
+    artifact_id: str | None = None
+    attempts: int = 0
+    retry_of_artifact_id: int | None = None
 
 
 class ImportReceiptResponse(BaseModel):
@@ -271,5 +290,8 @@ class ImportReceiptResponse(BaseModel):
     destination_plan_hash: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     retry_of_operation_id: int | None = Field(default=None, gt=0)
     failure_policy: str | None = None
+    # Per-artifact retry ancestry (#639): the original artifact row this
+    # operation retried, if any. ``None`` for a full operation or bulk retry.
+    retry_of_artifact_id: int | None = Field(default=None, gt=0)
     result: str
     artifacts: list[ImportReceiptArtifactResponse]

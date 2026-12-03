@@ -517,4 +517,55 @@ describe('import wizard store', () => {
     expect(executeSpy).toHaveBeenCalledWith(51, false, PLAN_ID, false)
     store.stopPolling()
   })
+
+  it('retries only the selected failed artifact and keeps successful siblings untouched', async () => {
+    sessionStorage.setItem('htp.import.operation-id', '51')
+    const failed = operation('FAILED')
+    failed.error_code = 'import_partial_failure'
+    failed.artifacts = [
+      { ...operation('FAILED').artifacts[0], id: 11, status: 'FAILED' },
+      { ...operation('COMPLETED').artifacts[0], id: 12, status: 'VERIFIED', reference: '2.0.0' },
+    ]
+    vi.spyOn(importsApi, 'getOperation')
+      .mockResolvedValueOnce(failed)
+      .mockResolvedValue(operation('READY', 78))
+    vi.spyOn(importsApi, 'getImportPreview').mockResolvedValue({
+      ...preview(),
+      operation_id: 78,
+      artifacts: [],
+    })
+    vi.spyOn(importsApi, 'getImportReceipt').mockResolvedValue({
+      operation_id: 51,
+      source_delivery_id: 'DELIVERY-20260914-IMPORT01',
+      bundle_sha256: 'c'.repeat(64),
+      actor_username: 'operator',
+      started_at: '2026-09-14T05:00:00Z',
+      finished_at: '2026-09-14T05:05:00Z',
+      overwrite_conflicts: false,
+      skip_conflicts: false,
+      destination_plan_id: PLAN_ID,
+      result: 'FAILED',
+      artifacts: [],
+    })
+    const prepareRetry = vi.spyOn(importsApi, 'prepareImportRetry').mockResolvedValue({
+      operation_id: 78,
+      retry_of_operation_id: 51,
+      status: 'READY',
+      failure_policy: 'continue-on-error',
+      artifact_id: 11,
+      artifact_ref: 'project/app:1.0.0',
+      destination_plan: destinationPlan(),
+    })
+    const store = useImportWizardStore()
+    const auth = (await import('@/stores/auth')).useAuthStore()
+    auth.user = { id: 1, username: 'operator', role: 'operator', is_active: true } as never
+
+    await store.initialize()
+    expect(store.canRetryArtifact({ id: 11, status: 'FAILED' })).toBe(true)
+    expect(store.canRetryArtifact({ id: 12, status: 'VERIFIED' })).toBe(false)
+
+    expect(await store.retryArtifact({ id: 11, status: 'FAILED' })).toBe(true)
+    expect(prepareRetry).toHaveBeenCalledWith(51, PLAN_ID, 11)
+    store.stopPolling()
+  })
 })

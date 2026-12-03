@@ -11,6 +11,9 @@ from app.schemas.imports import ImportDestinationPlanResponse
 
 class ImportRetryRequest(BaseModel):
     destination_plan_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    # Per-artifact retry (#639): when set, only this artifact of the original
+    # operation is retried. It must still belong to the frozen destination plan.
+    artifact_id: int | None = Field(default=None, gt=0)
 
 
 class ImportRetryResponse(BaseModel):
@@ -19,6 +22,11 @@ class ImportRetryResponse(BaseModel):
     status: OperationStatus
     failure_policy: Literal["continue-on-error"] = "continue-on-error"
     destination_plan: ImportDestinationPlanResponse
+    # Per-artifact retry binds the retry to one original artifact row and the
+    # stable Bundle v2 artifact id. ``None`` means a bulk retry of all failed
+    # artifacts of the original operation.
+    artifact_id: int | None = None
+    artifact_ref: str | None = None
 
 
 class ImportRetryLineage(BaseModel):
@@ -26,6 +34,9 @@ class ImportRetryLineage(BaseModel):
     source_plan_id: str = Field(pattern=r"^[a-f0-9]{64}$")
     source_plan_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
     failure_policy: Literal["continue-on-error"]
+    # Per-artifact retry (#639). Absent for bulk retries and older policies.
+    artifact_id: int | None = Field(default=None, gt=0)
+    artifact_ref: str | None = None
 
 
 def retry_lineage_from_policy(policy_json: str | None) -> ImportRetryLineage | None:

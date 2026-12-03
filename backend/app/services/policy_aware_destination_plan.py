@@ -149,6 +149,9 @@ class PolicyAwareImportDestinationPlanOrchestrator(ImportDestinationPlanOrchestr
                 )
             lineage = retry_lineage_from_policy(operation.import_policy_json)
             policy = self._policy_object(operation)
+            # A retry operation only owns the artifact rows it actually
+            # attempted; rows are index-aligned with the persisted subset plan.
+            paired = list(zip(rows, plan.artifacts, strict=True))
             receipt = ImportReceiptResponse(
                 operation_id=operation.id,
                 source_delivery_id=preview.source_delivery_id,
@@ -162,6 +165,7 @@ class PolicyAwareImportDestinationPlanOrchestrator(ImportDestinationPlanOrchestr
                 destination_plan_hash=plan.plan_hash,
                 retry_of_operation_id=(lineage.retry_of_operation_id if lineage else None),
                 failure_policy=(lineage.failure_policy if lineage else None),
+                retry_of_artifact_id=(lineage.artifact_id if lineage else None),
                 result="FAILED" if failures else "COMPLETED",
                 artifacts=[
                     ImportReceiptArtifactResponse(
@@ -178,10 +182,13 @@ class PolicyAwareImportDestinationPlanOrchestrator(ImportDestinationPlanOrchestr
                         status=row.status,
                         error_code=row.error_code,
                         error_message=row.error_message,
+                        artifact_id=row.artifact_id,
+                        attempts=row.attempts or 0,
+                        retry_of_artifact_id=(
+                            lineage.artifact_id if lineage else None
+                        ),
                     )
-                    for index, (row, planned) in enumerate(
-                        zip(rows, plan.artifacts, strict=True)
-                    )
+                    for index, (row, planned) in enumerate(paired)
                 ],
             )
             self.persistence.publish_receipt_file(receipt)
