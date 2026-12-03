@@ -26,7 +26,6 @@ import {
   type NexusRepository,
   type NexusHelmChartVersion,
   type HarborProfileOption,
-  type ArtifactStatus,
   type OperationStatus,
 } from '@/api/exports'
 import ExportArtifactSelector from '@/components/ExportArtifactSelector.vue'
@@ -35,6 +34,7 @@ import HarborProfileSelector from '@/components/HarborProfileSelector.vue'
 import SearchCombobox from '@/components/SearchCombobox.vue'
 import NexusDockerBrowser from '@/components/NexusDockerBrowser.vue'
 import WizardStepper from '@/components/WizardStepper.vue'
+import { buildArtifactRows } from '@/presentation/artifacts'
 import { formatBytes, shortDigest as formatShortDigest } from '@/presentation/format'
 import { useAuthStore } from '@/stores/auth'
 import { useExportWizardStore } from '@/stores/exportWizard'
@@ -344,15 +344,11 @@ const phaseLabels: Record<OperationStatus, string> = {
   CANCELLED: 'Отменено',
 }
 
-const artifactStatusLabels: Record<ArtifactStatus, string> = {
-  PENDING: 'Ожидает',
-  RUNNING: 'Выполняется',
-  IMPORTED: 'Импортирован',
-  SKIPPED: 'Пропущен',
-  CONFLICT: 'Конфликт',
-  FAILED: 'Ошибка',
-  VERIFIED: 'Проверен',
-}
+const resultRows = computed(() =>
+  buildArtifactRows(wizard.operation?.artifacts ?? [], (item) =>
+    item.target_digest ?? item.source_digest ?? null,
+  ),
+)
 
 const elapsed = computed(() => {
   const started = wizard.operation?.started_at
@@ -1048,18 +1044,20 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div v-if="wizard.operation" class="operation-artifacts">
-          <article v-for="artifact in wizard.operation.artifacts" :key="artifact.id" class="operation-artifact">
+        <ul v-if="wizard.operation" class="operation-artifacts" aria-label="Результат по артефактам">
+          <li v-for="row in resultRows" :key="row.id" class="operation-artifact">
             <div>
-              <strong>{{ artifact.repository }}</strong>
-              <p>{{ artifact.reference || artifact.version || artifact.name || '—' }}</p>
+              <strong>{{ row.label }}</strong>
+              <p>{{ formatBytes(row.sizeBytes) }} · <code :title="row.digest ?? undefined">{{ shortDigest(row.digest) }}</code></p>
             </div>
             <div class="artifact-result">
-              <span :class="['status-pill', `status-pill--${artifact.status.toLowerCase()}`]">{{ artifactStatusLabels[artifact.status] }}</span>
-              <small v-if="artifact.error_message">{{ artifact.error_message }}</small>
+              <span :class="['status-pill', `status-pill--${row.tone}`]">{{ row.statusLabel }}</span>
+              <small v-if="row.errorScope === 'registry'"><strong>Registry</strong>, не сессия Portal</small>
+              <small v-else-if="row.errorScope === 'portal'"><strong>Portal/операция</strong></small>
+              <small v-if="row.errorMessage">{{ row.errorMessage }}</small>
             </div>
-          </article>
-        </div>
+          </li>
+        </ul>
 
         <div v-if="wizard.isTerminalFailure && wizard.operation" class="notice notice--danger" role="alert">
           <AlertTriangle :size="22" aria-hidden="true" />
@@ -1168,7 +1166,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .browser-item { min-height: 44px; display: flex; justify-content: space-between; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: inherit; text-align: left; cursor: pointer; }
 .browser-item:hover, .browser-item:focus-visible { background: var(--color-surface); }
 .browser-item--selected { border-color: var(--color-action); background: var(--color-info-surface); }
-.artifact-list, .operation-artifacts { display: grid; gap: var(--space-3); }
+.artifact-list, .operation-artifacts { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
 .artifact-card, .operation-artifact { display: flex; justify-content: space-between; align-items: center; gap: var(--space-4); padding: var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
 .artifact-card__main { display: flex; align-items: flex-start; gap: var(--space-3); min-width: 0; }
 .kind-icon { display: grid; place-items: center; width: 38px; height: 38px; flex: 0 0 auto; border-radius: var(--radius-md); background: var(--color-info-surface); color: var(--color-action); }
@@ -1211,9 +1209,11 @@ progress { width: 100%; height: 12px; accent-color: var(--color-action); }
 .operation-artifact p { margin: var(--space-1) 0 0; color: var(--color-text-muted); }
 .artifact-result { display: grid; justify-items: end; gap: var(--space-1); text-align: right; }
 .status-pill { display: inline-flex; padding: var(--space-1) var(--space-2); border-radius: var(--radius-full); background: var(--color-surface-subtle); font-size: 12px; font-weight: 800; }
-.status-pill--running { background: var(--color-info-surface); color: var(--color-info-text); }
-.status-pill--verified, .status-pill--imported { background: var(--color-success-surface); color: var(--color-success-text); }
-.status-pill--failed, .status-pill--conflict { background: var(--color-danger-surface); color: var(--color-danger-text); }
+.status-pill--success { background: var(--color-success-surface); color: var(--color-success-text); }
+.status-pill--danger { background: var(--color-danger-surface); color: var(--color-danger-text); }
+.status-pill--warning { background: var(--color-warning-surface); color: var(--color-warning-text); }
+.status-pill--info { background: var(--color-info-surface); color: var(--color-info-text); }
+.status-pill--muted { color: var(--color-text-muted); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 @media (max-width: 860px) {
   .browser-grid, .identity-grid, .operation-summary { grid-template-columns: 1fr 1fr; }

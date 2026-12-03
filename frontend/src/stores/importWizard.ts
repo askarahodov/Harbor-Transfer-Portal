@@ -10,6 +10,7 @@ import {
   getImportPreview,
   getImportReceipt,
   getOperation,
+  prepareImportRetry,
   uploadImportBundle,
   type ApiErrorInfo,
   type BrowserPhysicalHandoffFiles,
@@ -21,6 +22,7 @@ import {
   type Operation,
   type OperationStatus,
 } from '@/api/imports'
+import { useAuthStore } from '@/stores/auth'
 import { useHarborProfilesStore } from '@/stores/harborProfiles'
 
 const OPERATION_STORAGE_KEY = 'htp.import.operation-id'
@@ -76,6 +78,7 @@ function savedOperationId(): number | null {
 }
 
 export const useImportWizardStore = defineStore('import-wizard', () => {
+  const auth = useAuthStore()
   const harborProfilesStore = useHarborProfilesStore()
   const {
     profiles: harborProfiles,
@@ -97,6 +100,8 @@ export const useImportWizardStore = defineStore('import-wizard', () => {
   const overwriteConfirmed = ref(false)
   const busy = ref<string | null>(null)
   const error = ref<ApiErrorInfo | null>(null)
+  const retryError = ref<ApiErrorInfo | null>(null)
+  const retryNotice = ref<string | null>(null)
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let pollRequestActive = false
   let mappingRevision = 0
@@ -182,8 +187,61 @@ export const useImportWizardStore = defineStore('import-wizard', () => {
   )
   const harborProfileLocked = computed(() => operation.value !== null)
 
+  const failedArtifacts = computed(
+    () =>
+      operation.value?.artifacts.filter(
+        (item) => item.status === 'FAILED' || item.status === 'CONFLICT',
+      ) ?? [],
+  )
+  const retryPlanId = computed(
+    () => destinationPlan.value?.plan_id ?? receipt.value?.destination_plan_id ?? null,
+  )
+  // Retry stays bound to the frozen destination plan and the existing backend
+  // contract (`import_retry_not_allowed`): only terminal partial failures are
+  // eligible, and the operator must own the original operation (or be admin).
+  const canRetryFailed = computed(() => {
+    const current = operation.value
+    if (
+      !current ||
+      current.type !== 'IMPORT' ||
+      current.status !== 'FAILED' ||
+      current.error_code !== 'import_partial_failure' ||
+      failedArtifacts.value.length === 0 ||
+      !retryPlanId.value ||
+      busy.value !== null
+    ) {
+      return false
+    }
+    const role = auth.user?.role
+    if (role === 'admin') return true
+    return role === 'operator' && auth.user?.username === current.actor_username
+  })
+
   function clearError(): void {
     error.value = null
+  }
+
+  async function retryFailed(): Promise<boolean> {
+    if (!operation.value || !retryPlanId.value || !canRetryFailed.value) return false
+    busy.value = 'retry'
+    retryError.value = null
+    retryNotice.value = null
+    try {
+      const prepared = await prepareImportRetry(operation.value.id, retryPlanId.value)
+      destinationPlan.value = prepared.destination_plan
+      retryNotice.value =
+        `Создана операция повтора #${prepared.operation_id}. Проверьте план ниже и запустите импорт — успешные артефакты не перезагружаются.`
+      await selectOperation(prepared.operation_id)
+      return true
+    } catch (requestError) {
+      retryError.value = apiErrorInfo(
+        requestError,
+        'Повтор отклонён: исходная операция не подходит, план назначения изменился или bundle недоступен.',
+      )
+      return false
+    } finally {
+      busy.value = null
+    }
   }
 
   async function requireHarborProfile(message: string): Promise<string | null> {
@@ -652,6 +710,8 @@ export const useImportWizardStore = defineStore('import-wizard', () => {
     resetMapping()
     busy.value = null
     error.value = null
+    retryError.value = null
+    retryNotice.value = null
   }
 
   return {
@@ -682,6 +742,12 @@ export const useImportWizardStore = defineStore('import-wizard', () => {
     canExecuteSkipConflicts,
     canExecuteOverwrite,
     canCancel,
+    failedArtifacts,
+    retryPlanId,
+    canRetryFailed,
+    retryError,
+    retryNotice,
+    retryFailed,
     loadHarborProfiles,
     selectHarborProfile,
     upload,

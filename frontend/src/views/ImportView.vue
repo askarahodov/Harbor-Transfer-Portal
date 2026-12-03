@@ -15,7 +15,6 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   apiErrorInfo,
   verifyPhysicalHandoff,
-  type ArtifactStatus,
   type MediaHandoffVerification,
   type OperationStatus,
 } from '@/api/imports'
@@ -26,6 +25,7 @@ import ImportDestinationMapping from '@/components/ImportDestinationMapping.vue'
 import ImportReceiptDestinations from '@/components/ImportReceiptDestinations.vue'
 import StatePlaceholder from '@/components/StatePlaceholder.vue'
 import WizardStepper from '@/components/WizardStepper.vue'
+import { buildArtifactRows } from '@/presentation/artifacts'
 import {
   formatBytes,
   formatDateTimeMedium as formatDate,
@@ -71,16 +71,6 @@ const phaseLabels: Record<OperationStatus, string> = {
   CANCELLED: 'Отменено',
 }
 
-const artifactStatusLabels: Record<ArtifactStatus, string> = {
-  PENDING: 'Ожидает',
-  RUNNING: 'Импортируется',
-  IMPORTED: 'Импортирован',
-  SKIPPED: 'Пропущен',
-  CONFLICT: 'Конфликт',
-  FAILED: 'Ошибка',
-  VERIFIED: 'Импортирован и проверен',
-}
-
 const activeFilename = computed(
   () => wizard.selectedFile?.name ?? wizard.operation?.bundle?.filename ?? wizard.preview?.bundle_filename ?? '—',
 )
@@ -102,6 +92,16 @@ const largeBundleGuidance = computed(() =>
 )
 const canOfferOverwrite = computed(
   () => Boolean(wizard.preview?.overwrite_allowed && auth.canStartTransfers),
+)
+const resultRows = computed(() =>
+  buildArtifactRows(wizard.operation?.artifacts ?? [], (item) =>
+    item.status === 'FAILED' || item.status === 'CONFLICT'
+      ? (item.source_digest ?? item.target_digest ?? null)
+      : (item.target_digest ?? item.source_digest ?? null),
+  ),
+)
+const failedRowCount = computed(
+  () => resultRows.value.filter((row) => row.status === 'FAILED' || row.status === 'CONFLICT').length,
 )
 
 function shortDigest(value: string | null | undefined): string {
@@ -541,18 +541,58 @@ onBeforeUnmount(() => {
 
         <div class="table-wrap">
           <table>
+            <caption class="visually-hidden">Результат импорта по каждому артефакту</caption>
             <thead>
-              <tr><th>Артефакт</th><th>Результат</th><th>SOURCE digest</th><th>TARGET digest</th></tr>
+              <tr>
+                <th scope="col">Артефакт</th>
+                <th scope="col">Статус</th>
+                <th scope="col">Размер</th>
+                <th scope="col">Digest</th>
+                <th scope="col">Последняя ошибка</th>
+              </tr>
             </thead>
             <tbody>
-              <tr v-for="item in wizard.operation.artifacts" :key="item.id">
-                <td>{{ artifactLabel(item) }}</td>
-                <td>{{ artifactStatusLabels[item.status] }}<span v-if="item.error_message"> · {{ item.error_message }}</span></td>
-                <td :title="item.source_digest ?? undefined">{{ shortDigest(item.source_digest) }}</td>
-                <td :title="item.target_digest ?? undefined">{{ shortDigest(item.target_digest) }}</td>
+              <tr v-for="row in resultRows" :key="row.id" :data-status="row.status">
+                <td>{{ row.label }}</td>
+                <td>
+                  <span :class="['status-pill', `status-pill--${row.tone}`]">{{ row.statusLabel }}</span>
+                </td>
+                <td>{{ formatBytes(row.sizeBytes) }}</td>
+                <td :title="row.digest ?? undefined">{{ shortDigest(row.digest) }}</td>
+                <td>
+                  <span v-if="row.errorScope === 'registry'" class="error-scope">Registry</span>
+                  <span v-else-if="row.errorScope === 'portal'" class="error-scope error-scope--portal">Portal</span>
+                  <span v-if="row.errorCode" class="error-code">{{ row.errorCode }}</span>
+                  <span v-if="row.errorMessage" class="error-message"> · {{ row.errorMessage }}</span>
+                  <span v-if="!row.errorMessage && !row.errorCode" class="muted">—</span>
+                </td>
               </tr>
             </tbody>
           </table>
+        </div>
+
+        <div v-if="failedRowCount > 0" class="retry-block" role="group" aria-label="Повтор неудачных артефактов">
+          <p class="muted">
+            Неудачных артефактов: <strong>{{ failedRowCount }}</strong>. Повтор создаёт новую операцию на базе исходного плана назначения; уже успешные артефакты не перезагружаются повторно.
+          </p>
+          <button
+            class="button button--secondary"
+            type="button"
+            :disabled="!wizard.canRetryFailed || wizard.busy !== null"
+            :aria-describedby="wizard.canRetryFailed ? undefined : 'retry-help'"
+            @click="wizard.retryFailed()"
+          >
+            <RefreshCw :size="18" aria-hidden="true" />
+            Повторить все неудачные
+          </button>
+          <p v-if="!wizard.canRetryFailed" id="retry-help" class="muted">
+            Повтор доступен авторизованному оператору исходной операции (или администратору) только для незавершённого partial failure, пока bundle и план назначения доступны.
+          </p>
+          <p v-if="wizard.retryNotice" class="notice-inline" role="status">{{ wizard.retryNotice }}</p>
+          <div v-if="wizard.retryError" class="notice notice--danger" role="alert">
+            <AlertTriangle :size="18" aria-hidden="true" />
+            <div><strong>{{ wizard.retryError.code }}</strong><p>{{ wizard.retryError.message }}</p></div>
+          </div>
         </div>
 
         <div v-if="wizard.operation.status === 'FAILED'" class="notice notice--danger" role="alert">
@@ -663,6 +703,19 @@ th { color: var(--color-text-muted); font-size: 12px; }
 .handoff-metadata dt { color: var(--color-text-muted); font-size: 12px; text-transform: uppercase; }
 .handoff-metadata dd { margin: 0; overflow-wrap: anywhere; }
 .muted { color: var(--color-text-muted); }
+.status-pill { display: inline-flex; padding: var(--space-1) var(--space-2); border-radius: var(--radius-full); background: var(--color-surface-subtle); font-size: 12px; font-weight: 800; white-space: nowrap; }
+.status-pill--success { background: var(--color-success-surface); color: var(--color-success-text); }
+.status-pill--danger { background: var(--color-danger-surface); color: var(--color-danger-text); }
+.status-pill--warning { background: var(--color-warning-surface); color: var(--color-warning-text); }
+.status-pill--info { background: var(--color-info-surface); color: var(--color-info-text); }
+.status-pill--muted { color: var(--color-text-muted); }
+.retry-block { display: grid; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-subtle); }
+.retry-block .button { justify-self: start; }
+.error-scope { display: inline-flex; padding: 0 var(--space-2); margin-right: var(--space-2); border-radius: var(--radius-full); background: var(--color-warning-surface); color: var(--color-warning-text); font-size: 12px; font-weight: 700; }
+.error-scope--portal { background: var(--color-info-surface); color: var(--color-info-text); }
+.error-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.error-message { overflow-wrap: anywhere; }
+.notice-inline { margin: 0; color: var(--color-success-text); font-weight: 600; }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 @media (max-width: 900px) {
   .intake-grid, .metadata-grid, .metadata-grid--wide { grid-template-columns: 1fr 1fr; }

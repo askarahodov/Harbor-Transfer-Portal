@@ -51,13 +51,21 @@ function registryErrorCode(error: unknown): string | null {
 }
 
 /**
+ * True when a structured error code belongs to the registry (Harbor/Nexus)
+ * scope. Shared so UI surfaces never re-implement the prefix list (#640).
+ */
+export function isRegistryErrorCode(code: string | null | undefined): boolean {
+  return Boolean(code && REGISTRY_ERROR_CODE_PREFIXES.some((prefix) => code.startsWith(prefix)))
+}
+
+/**
  * Classifies a failed registry request so UI surfaces a "Registry connection /
  * credentials" message instead of implying the Portal session is invalid.
  * Returns null for anything that is not a registry-scoped failure.
  */
 export function classifyRegistryFailure(error: unknown): RegistryFailure | null {
   const code = registryErrorCode(error)
-  if (!code || !REGISTRY_ERROR_CODE_PREFIXES.some((prefix) => code.startsWith(prefix))) {
+  if (!isRegistryErrorCode(code)) {
     return null
   }
   return { scope: 'registry', code, message: code }
