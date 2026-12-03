@@ -35,13 +35,26 @@ Harbor Transfer Portal обеспечивает **офлайн** перенос 
 
 ## Проверки и quality gates
 
+### Обязательное правило: сборка и тесты — в GitHub Actions
+
+**Сборка, упаковка и полные тестовые прогоны выполняются только в GitHub Actions.** Агент и подагенты не запускают на локальном хосте полные suite, `npm run build`, `docker build`, сборку portable bundle, RPM/DEB/EXE или иных артефактов. Причина: локальный хост не является чистым окружением, результаты не воспроизводимы и не являются доказательством.
+
+Локально допустимы только дешёвые статические проверки изменённых файлов: `python -m py_compile`, `yaml.safe_load`, `bash -n`, `ruff`/`eslint` по конкретным файлам, `vue-tsc --noEmit`. Они служат быстрой обратной связью и **не заменяют** CI.
+
+Результат проверки берётся из GitHub: `gh pr checks` / `gh run view`. Merge допустим только при зелёном `Quality Gate` на итоговом SHA. Артефакты (Windows-сборка, portable bundle, пакеты Linux, Docker-образы) собираются CI на соответствующих раннерах (`windows-latest`, `ubuntu-latest`), а не на рабочем хосте.
+
+Исключение — только явный запрос пользователя на локальный прогон или сборку; в этом случае в отчёте указывается, что это build/локальная проверка, а не authoritative verification.
+
 Минимальный набор зависит от blast radius; canonical команды и CI matrix описаны в [docs/testing.md](docs/testing.md).
 
-| Область | Локальные проверки |
+| Область | Проверки (authoritative — CI) |
 | --- | --- |
-| Только Markdown/docs | `make docs-check` |
-| Backend | `make lint-backend`; `make typecheck-backend`; затронутые pytest, при merge checkpoint `make test-backend` |
-| Frontend | `cd frontend && npm run lint && npm run typecheck && npm test && npm run build` |
+| Только Markdown/docs | CI job `Docs` (`make docs-check` как быстрая проверка) |
+| Backend | CI jobs `Backend`, `Protocol`, `Security` (`make test-backend` — при явном запросе) |
+| Frontend | CI job `Frontend` (`npm run build` — при явном запросе) |
+| CI scope | CI job `scope` (`make test-ci-scope` как быстрая проверка) |
+| Protocol/security | соответствующие contract/security jobs |
+| Registry/runtime/deploy | `Integration`, `Compose`, Windows jobs, release gates по `docs/testing.md` |
 | CI scope | `make test-ci-scope` |
 | Protocol/security | соответствующие targeted contract/security tests + обязательные CI jobs |
 | Registry/runtime/deploy | соответствующие integration/Compose/offline smoke и release gates по `docs/testing.md` |
