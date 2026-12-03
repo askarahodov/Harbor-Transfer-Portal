@@ -461,6 +461,13 @@ jobs:
       - name: Native portable bundle contract (#645/#646)
         run: make test-native-bundle
 
+      - name: Native Edition build-and-run qualification
+        # The real Windows/Linux build-and-run qualification lives in
+        # native-qualification.yml. GitHub only registers a workflow_dispatch
+        # workflow once it exists on the default branch, so the contract is
+        # enforced here (shape + pins) until that workflow is on main.
+        run: python3 -m unittest tools.test_native_qualification_workflow
+
       - name: Docker Compose
         run: |
           set -euo pipefail

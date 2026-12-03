@@ -339,4 +339,6 @@ jobs:
       - name: Migrate 0013 data through 0014 without loss
         working-directory: backend
         run: |
+          # These suites drive a real SQLite database through the 0013 -> 0014
+          # upgrade and assert users, profiles, operations and receipts survive.
           python -m pytest -q tests/test_legacy_signing_migration.py tests/test_per_artifact_migration.py

@@ -82,11 +82,13 @@ pass 'build without an embedded runtime is refused'
 FAKE_RUNTIME="$TMP/fake-runtime"
 mkdir -p "$FAKE_RUNTIME/bin" "$FAKE_RUNTIME/lib"
 # A tiny shim that accepts "-m pip install ..." without touching the network.
-cat > "$FAKE_RUNTIME/bin/python3.12" <<'EOF'
+for name in python3.12 python.exe; do
+  cat > "$FAKE_RUNTIME/bin/$name" <<'EOF'
 #!/bin/sh
 exit 0
 EOF
-chmod +x "$FAKE_RUNTIME/bin/python3.12"
+  chmod +x "$FAKE_RUNTIME/bin/$name"
+done
 
 LINUX_OUT="$TMP/linux"
 "$ROOT/deploy/native/build-portable.sh" --python-runtime "$FAKE_RUNTIME" \
@@ -124,8 +126,11 @@ pass 'tamper detection (modified and added files)'
 
 # --- Windows layout ----------------------------------------------------------
 WIN_OUT="$TMP/windows"
+WIN_RUNTIME="$TMP/win-runtime"
+mkdir -p "$WIN_RUNTIME"
+cp "$FAKE_RUNTIME/bin/python.exe" "$WIN_RUNTIME/python.exe"
 "$ROOT/deploy/native/build-portable.sh" --platform windows-x86_64 \
-  --python-runtime "$FAKE_RUNTIME" --out "$WIN_OUT" >/dev/null 2>&1 \
+  --python-runtime "$WIN_RUNTIME" --out "$WIN_OUT" >/dev/null 2>&1 \
   || fail 'windows layout build failed'
 WIN="$WIN_OUT/harbor-transfer-portal-native-windows-x86_64"
 for required in run.cmd bin/regctl.exe.README bin/helm.exe.README bundle-manifest.json; do
@@ -141,6 +146,7 @@ windows_sha=$(awk -F= '/^ARG HELM_SHA256_WINDOWS_AMD64=/{print $2; exit}' "$ROOT
 [ -n "$windows_sha" ] || fail 'Windows Helm digest is not pinned in backend/Dockerfile'
 [ "$windows_sha" != "$linux_sha" ] || fail 'Windows Helm digest must not reuse the Linux digest'
 grep -q "$windows_sha" "$WIN/bin/helm.exe.README" || fail 'windows bundle did not record the Windows Helm digest'
+grep -q "$linux_sha" "$WIN/bin/helm.exe.README" && fail 'windows bundle reused the Linux Helm digest'
 pass 'Windows Helm digest pinned separately and recorded'
 
 printf 'native portable bundle: all checks passed\n'
