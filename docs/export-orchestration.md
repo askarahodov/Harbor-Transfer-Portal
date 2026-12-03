@@ -99,7 +99,7 @@ Ticket не является общей web-session cookie и не должен 
 `exports.spec.ts` проверяет негативные URL. Это UI automation в
 Vitest/jsdom, **не** ручной тест установленного браузера. Перед
 корпоративным GO оператор отдельно фиксирует фактический browser download,
-имя/размер, sidecar, SHA-256 и signed handoff на региональном стенде.
+имя/размер, sidecar и SHA-256 archive на региональном стенде (Bundle v2 не содержит signed handoff).
 
 
 
@@ -125,12 +125,12 @@ Worker выполняет стадии:
 3. container image проходит через Skopeo service;
 4. Helm chart проходит через Helm OCI service;
 5. digest результата сравнивается с pinned SOURCE digest;
-6. `PACKAGING` — BundlePackageService строит canonical Offline Bundle v1;
-7. package service проверяет schema, checksums и Ed25519 signature;
+6. `PACKAGING` — BundlePackageService строит canonical **Bundle v2 (unsigned)** через `build_bundle_unsigned_v2` ([offline-bundle-v2.md](offline-bundle-v2.md));
+7. package service проверяет schema и per-artifact SHA-256 (без подписи/trust);
 8. archive публикуется с atomic no-replace semantics;
 9. ownership metadata (`filename`, `sha256`, `size`) фиксируется для текущей operation;
 10. readiness `.sha256` публикуется последним и тоже не может перезаписать существующий файл;
-11. `VERIFYING` — orchestration проверяет delivery identity, controlled paths, sidecar digest/size и подтверждает bundle metadata;
+11. `VERIFYING` — orchestration проверяет delivery identity, controlled paths, sidecar digest/size и подтверждает bundle metadata; signed handoff для v2 не публикуется, а `handoff_filename` остаётся пустым;
 12. artifact rows переходят в `VERIFIED`;
 13. только после этого operation получает `COMPLETED`.
 
@@ -194,7 +194,7 @@ Packaging выполняется в worker thread через `asyncio.to_thread`
 - packaging не запускается либо owned publication удаляется;
 - operation завершается `FAILED`.
 
-Ошибка package verification/signature также не оставляет owned readiness sidecar. Ошибки preflight/packaging завершают все ещё не завершённые export artifact rows как `export_aborted`; при любом неуспехе ранее опубликованные archive, sidecar и signed handoff удаляются вместе, а bundle metadata очищаются.
+Ошибка package verification также не оставляет owned readiness sidecar. Ошибки preflight/packaging завершают все ещё не завершённые export artifact rows как `export_aborted`; при любом неуспехе ранее опубликованные archive и sidecar удаляются, а bundle metadata очищаются.
 
 Результаты успешного нового SOURCE→TARGET E2E не устанавливают историческую первопричину инцидента #422 от 03.11.2026 без traceback или точного воспроизведения на развёрнутом тогда SHA.
 
@@ -235,7 +235,7 @@ Export использует только server-controlled roots из `Settings`
 
 Download заново проверяет, что generated archive path остаётся внутри `bundle_outgoing_root`. Persisted filename обязан точно соответствовать `delivery_id`.
 
-Completed publication сохраняется только в течение `EXPORT_BUNDLE_RETENTION_SECONDS` (default 7 суток). Startup/periodic cleanup удаляет archive, sidecar и signed handoff как единый delivery set, но не удаляет Operation/history metadata. После expiry download metadata path сообщает `export_bundle_expired`. Подробнее: [storage-retention.md](storage-retention.md).
+Completed publication сохраняется только в течение `EXPORT_BUNDLE_RETENTION_SECONDS` (default 7 суток). Startup/periodic cleanup удаляет archive и sidecar, но не удаляет Operation/history metadata. После expiry download metadata path сообщает `export_bundle_expired`. Подробнее: [storage-retention.md](storage-retention.md).
 
 ## Frontend integration
 

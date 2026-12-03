@@ -111,7 +111,7 @@ def _inputs(tmp_path: Path) -> list[ContainerImagePackageInput | HelmChartPackag
 def _build(tmp_path: Path, settings: Settings | None = None):  # type: ignore[no-untyped-def]
     effective = settings or _settings(tmp_path)
     service = BundlePackageService(effective)
-    result = service.build_bundle(
+    result = service.build_bundle_legacy_v1(
         source=BundleSource(
             contour="SOURCE",
             harbor="harbor.source.local",
@@ -184,7 +184,7 @@ def test_valid_bundle_round_trip_and_independent_target_verification(tmp_path: P
     assert built.sidecar_path.read_text(encoding="utf-8").endswith(
         f"  {built.archive_path.name}\n"
     )
-    verified = service.verify_bundle(
+    verified = service.verify_bundle_legacy_v1(
         built.archive_path,
         sidecar_path=built.sidecar_path,
     )
@@ -212,7 +212,7 @@ def test_manifest_tamper_breaks_signature(tmp_path: Path) -> None:
 
     _rewrite_archive(built.archive_path, tampered, transform)
     with pytest.raises(BundlePackageError) as exc:
-        service.verify_bundle(tampered)
+        service.verify_bundle_legacy_v1(tampered)
     assert exc.value.code == "bundle_signature_untrusted"
 
 
@@ -229,7 +229,7 @@ def test_json_schema_is_checked_before_signature(tmp_path: Path) -> None:
 
     _rewrite_archive(built.archive_path, tampered, transform)
     with pytest.raises(BundlePackageError) as exc:
-        service.verify_bundle(tampered)
+        service.verify_bundle_legacy_v1(tampered)
     assert exc.value.code == "bundle_schema_invalid"
 
 
@@ -243,7 +243,7 @@ def test_payload_tamper_breaks_checksum(tmp_path: Path) -> None:
     )
 
     with pytest.raises(BundlePackageError) as exc:
-        service.verify_bundle(tampered)
+        service.verify_bundle_legacy_v1(tampered)
     assert exc.value.code == "bundle_payload_checksum_mismatch"
 
 
@@ -260,7 +260,7 @@ def test_unsupported_schema_is_rejected_before_signature_check(tmp_path: Path) -
 
     _rewrite_archive(built.archive_path, tampered, transform)
     with pytest.raises(BundlePackageError) as exc:
-        service.verify_bundle(tampered)
+        service.verify_bundle_legacy_v1(tampered)
     assert exc.value.code == "bundle_schema_unsupported"
 
 
@@ -275,7 +275,7 @@ def test_missing_required_security_file_is_rejected(tmp_path: Path, critical: st
     )
 
     with pytest.raises(BundlePackageError) as exc:
-        service.verify_bundle(malformed)
+        service.verify_bundle_legacy_v1(malformed)
     assert exc.value.code == "bundle_archive_unsafe"
 
 
@@ -293,7 +293,7 @@ def test_duplicate_security_file_is_rejected(tmp_path: Path) -> None:
     )
 
     with pytest.raises(BundlePackageError) as exc:
-        service.verify_bundle(malformed)
+        service.verify_bundle_legacy_v1(malformed)
     assert exc.value.code == "bundle_archive_unsafe"
 
 
@@ -327,7 +327,7 @@ def test_malicious_archive_members_are_rejected(
     )
 
     with pytest.raises(BundlePackageError) as exc:
-        service.verify_bundle(malformed)
+        service.verify_bundle_legacy_v1(malformed)
     assert exc.value.code == "bundle_archive_unsafe"
 
 
@@ -345,7 +345,7 @@ def test_member_outside_allowed_top_level_is_rejected(tmp_path: Path) -> None:
     )
 
     with pytest.raises(BundlePackageError) as exc:
-        service.verify_bundle(malformed)
+        service.verify_bundle_legacy_v1(malformed)
     assert exc.value.code == "bundle_archive_unsafe"
 
 
@@ -401,7 +401,7 @@ def test_member_limit_accepts_exactly_the_limit(tmp_path: Path) -> None:
         service.settings.model_copy(update={"bundle_max_member_count": count})
     )
 
-    limited.verify_bundle(built.archive_path)
+    limited.verify_bundle_legacy_v1(built.archive_path)
 
 
 def test_private_key_permissions_are_rejected(tmp_path: Path) -> None:
@@ -410,7 +410,7 @@ def test_private_key_permissions_are_rejected(tmp_path: Path) -> None:
     service = BundlePackageService(settings)
 
     with pytest.raises(BundlePackageError) as exc:
-        service.build_bundle(
+        service.build_bundle_legacy_v1(
             source=BundleSource(contour="SOURCE", harbor="harbor.source.local"),
             created_by="operator",
             artifacts=_inputs(tmp_path),
@@ -515,7 +515,7 @@ def test_target_contour_cannot_build_signed_bundle(tmp_path: Path) -> None:
     service = BundlePackageService(settings)
 
     with pytest.raises(BundlePackageError) as exc:
-        service.build_bundle(
+        service.build_bundle_legacy_v1(
             source=BundleSource(contour="SOURCE", harbor="harbor.source.local"),
             created_by="operator",
             artifacts=_inputs(tmp_path),
@@ -531,14 +531,14 @@ def test_sidecar_mismatch_is_rejected(tmp_path: Path) -> None:
     )
 
     with pytest.raises(BundlePackageError) as exc:
-        service.verify_bundle(built.archive_path, sidecar_path=built.sidecar_path)
+        service.verify_bundle_legacy_v1(built.archive_path, sidecar_path=built.sidecar_path)
     assert exc.value.code == "bundle_sidecar_checksum_mismatch"
 
 
 def test_verified_bundle_extracts_only_under_configured_root(tmp_path: Path) -> None:
     service, built = _build(tmp_path)
     destination = service.extract_root / DELIVERY_ID
-    verified = service.verify_bundle(
+    verified = service.verify_bundle_legacy_v1(
         built.archive_path,
         sidecar_path=built.sidecar_path,
         extract_to=destination,
@@ -549,7 +549,7 @@ def test_verified_bundle_extracts_only_under_configured_root(tmp_path: Path) -> 
     assert (destination / "charts" / "sample-1.2.3.tgz").is_file()
 
     with pytest.raises(BundlePackageError) as exc:
-        service.verify_bundle(built.archive_path, extract_to=tmp_path / "outside")
+        service.verify_bundle_legacy_v1(built.archive_path, extract_to=tmp_path / "outside")
     assert exc.value.code == "bundle_extract_path_outside_root"
 
 
@@ -567,7 +567,7 @@ def test_publish_writes_archive_before_readiness_sidecar(
         real_replace(source, destination)
 
     monkeypatch.setattr(package_module.os, "replace", recording_replace)
-    result = service.build_bundle(
+    result = service.build_bundle_legacy_v1(
         source=BundleSource(contour="SOURCE", harbor="harbor.source.local"),
         created_by="operator",
         artifacts=_inputs(tmp_path),
@@ -595,7 +595,7 @@ def test_failed_sidecar_publish_cleans_archive_and_sidecar(
 
     monkeypatch.setattr(package_module.os, "replace", failing_replace)
     with pytest.raises(BundlePackageError) as exc:
-        service.build_bundle(
+        service.build_bundle_legacy_v1(
             source=BundleSource(contour="SOURCE", harbor="harbor.source.local"),
             created_by="operator",
             artifacts=_inputs(tmp_path),
@@ -616,7 +616,7 @@ def test_concurrent_delivery_reservation_is_rejected(tmp_path: Path) -> None:
     reservation.write_text("reserved", encoding="utf-8")
 
     with pytest.raises(BundlePackageError) as exc:
-        service.build_bundle(
+        service.build_bundle_legacy_v1(
             source=BundleSource(contour="SOURCE", harbor="harbor.source.local"),
             created_by="operator",
             artifacts=_inputs(tmp_path),
@@ -639,7 +639,7 @@ def test_non_normalized_payload_path_is_rejected(tmp_path: Path) -> None:
     service = BundlePackageService(_settings(tmp_path))
 
     with pytest.raises(BundlePackageError) as exc:
-        service.build_bundle(
+        service.build_bundle_legacy_v1(
             source=BundleSource(contour="SOURCE", harbor="harbor.source.local"),
             created_by="operator",
             artifacts=inputs,
@@ -663,7 +663,7 @@ def test_runtime_manifest_schema_matches_normative_document(tmp_path: Path) -> N
 def test_nexus_bundle_v11_round_trip_signed_without_harbor_field(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     service = BundlePackageService(settings)
-    built = service.build_bundle(
+    built = service.build_bundle_legacy_v1(
         source=BundleSource(
             contour="SOURCE",
             registry_type="nexus",
@@ -675,7 +675,7 @@ def test_nexus_bundle_v11_round_trip_signed_without_harbor_field(tmp_path: Path)
         delivery_id=DELIVERY_ID,
         created_at=datetime(2026, 9, 11, 9, 0, tzinfo=UTC),
     )
-    verified = service.verify_bundle(
+    verified = service.verify_bundle_legacy_v1(
         built.archive_path, sidecar_path=built.sidecar_path
     )
     assert verified.manifest.schema_version == "1.1"
@@ -691,7 +691,7 @@ def test_nexus_bundle_v11_round_trip_signed_without_harbor_field(tmp_path: Path)
 def test_nexus_origin_tamper_breaks_signature(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     service = BundlePackageService(settings)
-    built = service.build_bundle(
+    built = service.build_bundle_legacy_v1(
         source=BundleSource(
             contour="SOURCE", registry_type="nexus",
             registry="https://docker-nexus.internal",
@@ -712,7 +712,7 @@ def test_nexus_origin_tamper_breaks_signature(tmp_path: Path) -> None:
 
     _rewrite_archive(built.archive_path, tampered, transform)
     with pytest.raises(BundlePackageError) as error:
-        service.verify_bundle(tampered)
+        service.verify_bundle_legacy_v1(tampered)
     assert error.value.code == "bundle_signature_untrusted"
 
 
@@ -731,7 +731,7 @@ def test_even_newly_resigned_bundle_cannot_relabel_source_version(
         BundleSource(contour="SOURCE", harbor="harbor.source.local")
         if source_kind == "legacy_as_1_1" else nexus_source
     )
-    built = service.build_bundle(
+    built = service.build_bundle_legacy_v1(
         source=source, created_by="operator",
         artifacts=_inputs(tmp_path)[:1], delivery_id=DELIVERY_ID,
         created_at=datetime(2026, 9, 11, 9, 0, tzinfo=UTC),
@@ -758,5 +758,5 @@ def test_even_newly_resigned_bundle_cannot_relabel_source_version(
 
     _rewrite_archive(built.archive_path, tampered, transform)
     with pytest.raises(BundlePackageError) as exc:
-        service.verify_bundle(tampered)
+        service.verify_bundle_legacy_v1(tampered)
     assert exc.value.code == "bundle_schema_invalid"

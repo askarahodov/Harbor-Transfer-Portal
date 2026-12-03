@@ -30,10 +30,17 @@ from app.domain.bundle import (
 )
 from app.domain.imports import ImportIntakeMode, ImportPreviewState
 from app.schemas.imports import (
+    ImportArtifactIntegrityResponse,
     ImportPreviewResponse,
     ImportReceiptResponse,
 )
-from app.services.bundle_package_service import BundlePackageError, BundlePackageService
+from app.services.bundle_package_service import (
+    LEGACY_BUNDLE_UNSUPPORTED_CODE,
+    ArtifactIntegrity,
+    BundlePackageError,
+    BundlePackageService,
+    BundleVerificationResult,
+)
 from app.services.harbor_profile_runtime import harbor_profile_boundary
 from app.services.harbor_profiles import HarborProfile, HarborProfileService
 from app.services.harbor_settings import HarborSettingsError
@@ -50,7 +57,6 @@ from app.services.import_bundle_storage import (
 )
 from app.services.import_persistence import ImportOperationPersistence
 from app.services.key_management import KeyManagementError, KeyManagementService
-from app.services.media_handoff import MediaHandoffError, MediaHandoffService
 from app.services.nexus_helm_http import NexusHelmAdapter
 from app.services.nexus_service import NexusServiceError
 from app.services.operation_manager import (
@@ -222,23 +228,17 @@ class ImportOrchestrator:
             os.replace(temporary, archive)
 
             if browser_handoff:
+                # Bundle v2 is unsigned: only the readiness .sha256 sidecar is a
+                # legitimate companion. A legacy signed handoff is rejected with
+                # the typed legacy error rather than trusted.
                 sidecar = storage_dir / f"{filename}.sha256"
-                delivery_id = filename.removesuffix(".htp.tar.gz")
-                handoff = storage_dir / f"{delivery_id}.htp-handoff.json"
-                self._write_browser_metadata(sidecar, sidecar_payload or b"")
-                self._write_browser_metadata(handoff, handoff_payload or b"")
-                try:
-                    verified_handoff = MediaHandoffService(self.settings).verify_from_root(
-                        handoff_payload or b"",
-                        storage_dir,
-                    )
-                except MediaHandoffError as exc:
-                    raise ImportOrchestrationError(exc.code, exc.message) from exc
-                if verified_handoff.delivery_id != delivery_id:
+                if handoff_payload:
                     raise ImportOrchestrationError(
-                        "handoff_delivery_mismatch",
-                        "Signed handoff относится к другому Delivery ID",
+                        LEGACY_BUNDLE_UNSUPPORTED_CODE,
+                        "Signed physical handoff из Bundle v1 не поддерживается "
+                        "Portal 2.0; повторите экспорт из SOURCE с Bundle v2",
                     )
+                self._write_browser_metadata(sidecar, sidecar_payload or b"")
 
             self._fsync_directory(storage_dir)
             operation_id = self._create_intake_operation(
@@ -286,25 +286,15 @@ class ImportOrchestrator:
                 or not archive.is_file()
                 or sidecar.is_symlink()
                 or not sidecar.is_file()
-                or handoff.is_symlink()
-                or not handoff.is_file()
             ):
                 continue
-            try:
-                verified_handoff = MediaHandoffService(self.settings).verify_from_discovery(
-                    handoff.read_bytes()
-                )
-            except (OSError, MediaHandoffError) as exc:
-                if isinstance(exc, MediaHandoffError):
-                    raise ImportOrchestrationError(exc.code, exc.message) from exc
+            if handoff.exists() or handoff.is_symlink():
+                # Unsigned Bundle v2 must not be accompanied by a signed
+                # handoff; fail closed with the typed legacy error.
                 raise ImportOrchestrationError(
-                    "handoff_file_invalid",
-                    "Signed physical handoff не удалось прочитать",
-                ) from exc
-            if verified_handoff.delivery_id != delivery_id:
-                raise ImportOrchestrationError(
-                    "handoff_delivery_mismatch",
-                    "Signed handoff относится к другому Delivery ID",
+                    LEGACY_BUNDLE_UNSUPPORTED_CODE,
+                    "Signed physical handoff из Bundle v1 не поддерживается "
+                    "Portal 2.0; повторите экспорт из SOURCE с Bundle v2",
                 )
             size = archive.stat().st_size
             if size < 1 or size > self.settings.import_max_upload_bytes:
@@ -315,13 +305,11 @@ class ImportOrchestrator:
             storage_dir = self._prepare_storage_dir(storage_key)
             claimed_archive = storage_dir / archive.name
             claimed_sidecar = storage_dir / sidecar.name
-            claimed_handoff = storage_dir / handoff.name
             claimed: list[tuple[Path, Path]] = []
             try:
                 for source, destination in (
                     (archive, claimed_archive),
                     (sidecar, claimed_sidecar),
-                    (handoff, claimed_handoff),
                 ):
                     os.replace(source, destination)
                     claimed.append((destination, source))
@@ -405,7 +393,10 @@ class ImportOrchestrator:
                 )
             self._assert_operation_profile(operation)
             preview = ImportPreviewResponse.model_validate_json(operation.import_preview_json)
-            self._require_preview_signer_trusted(preview)
+            if preview.signing_key_fingerprint:
+                # Only legacy signed previews carry a signer; Bundle v2 is
+                # unsigned and never re-checks trust on import start.
+                self._require_preview_signer_trusted(preview)
 
             unresolved = [
                 item
@@ -489,10 +480,11 @@ class ImportOrchestrator:
         archive, sidecar = self._bundle_paths(operation_id)
         package_service = self.package_factory()
         try:
-            verified = await asyncio.to_thread(
-                package_service.verify_bundle,
+            verified, integrity = await asyncio.to_thread(
+                self._verify_bundle_with_integrity,
+                package_service,
                 archive,
-                sidecar_path=sidecar,
+                sidecar,
             )
         except BundlePackageError as exc:
             self._set_operation_error(operation_id, exc.code, exc.message)
@@ -509,10 +501,41 @@ class ImportOrchestrator:
                 "Bundle изменился между intake и verification",
             )
 
-        self.persistence.persist_verified_signer(
-            operation_id,
-            verified.signing_key_fingerprint,
+        # Bundle v2 is unsigned: checksum proves integrity relative to the
+        # manifest only, never source authenticity. No signer is recorded.
+        classified = await self.artifact_classifier.classify(
+            verified.manifest.artifacts,
+            harbor_profile_id=profile.id,
+            target_registry_type=profile.registry_type,
         )
+        invalid_indices = {
+            item.index: item for item in integrity if not item.valid
+        }
+        for index, item in invalid_indices.items():
+            if index < len(classified):
+                classified[index] = classified[index].model_copy(
+                    update={
+                        "classification": ImportPreviewState.ERROR,
+                        "error_code": item.error_code,
+                        "message": item.error_message,
+                    }
+                )
+        for index, item in enumerate(classified):
+            integrity_entry = (
+                integrity[index]
+                if index < len(integrity) and verified.is_bundle_v2
+                else None
+            )
+            classified[index] = item.model_copy(
+                update={
+                    "artifact_id": (
+                        integrity_entry.artifact_id if integrity_entry else None
+                    ),
+                    "checksum_verified": bool(
+                        integrity_entry and integrity_entry.checksum_verified
+                    ),
+                }
+            )
 
         preview = ImportPreviewResponse(
             operation_id=operation_id,
@@ -520,16 +543,36 @@ class ImportOrchestrator:
             source_delivery_id=verified.manifest.delivery_id,
             bundle_sha256=verified.archive_sha256,
             bundle_size_bytes=verified.archive_size,
-            signing_key_fingerprint=verified.signing_key_fingerprint,
+            signing_key_fingerprint="",
+            bundle_format=verified.schema_version,
+            artifact_integrity=[
+                ImportArtifactIntegrityResponse(
+                    index=item.index,
+                    artifact_id=item.artifact_id,
+                    payload_path=item.payload_path,
+                    valid=item.valid,
+                    checksum_verified=item.checksum_verified,
+                    size_bytes=item.size_bytes,
+                    error_code=item.error_code,
+                    error_message=item.error_message,
+                )
+                for item in integrity
+            ],
+            manifest_verified=verified.is_bundle_v2,
             verified_at=datetime.now(UTC),
-            artifacts=await self.artifact_classifier.classify(
-                verified.manifest.artifacts,
-                harbor_profile_id=profile.id,
-                target_registry_type=profile.registry_type,
-            ),
+            artifacts=classified,
         )
         self._persist_preview(operation_id, preview)
         context.transition(OperationStatus.READY)
+
+    @staticmethod
+    def _verify_bundle_with_integrity(
+        package_service: BundlePackageService,
+        archive: Path,
+        sidecar: Path | None,
+    ) -> tuple[BundleVerificationResult, tuple[ArtifactIntegrity, ...]]:
+        result = package_service.verify_bundle(archive, sidecar_path=sidecar)
+        return result, tuple(result.artifact_integrity)
 
     def _persist_preview(self, operation_id: int, preview: ImportPreviewResponse) -> None:
         """Extension hook for preview enrichment; persistence lives in the collaborator."""
@@ -562,6 +605,14 @@ class ImportOrchestrator:
             requested_at,
         ) = self.persistence.load_execution_state(operation_id)
         profile = self._assert_operation_profile(operation)
+        # Per-artifact integrity decided at preview time: an artifact whose
+        # payload was corrupt is never imported, but the remaining valid
+        # artifacts continue. Bundle-level damage is rejected by verify.
+        invalid_artifacts = {
+            item.index: item
+            for item in preview.artifact_integrity
+            if not item.valid
+        }
         archive, sidecar = self._bundle_paths(operation_id)
         observed_sha = await asyncio.to_thread(self._sha256_file, archive)
         if observed_sha != operation.bundle_sha256 or observed_sha != preview.bundle_sha256:
@@ -644,6 +695,21 @@ class ImportOrchestrator:
                 pairs = zip(artifacts, verified.manifest.artifacts, strict=True)
                 for index, (row, descriptor) in enumerate(pairs):
                     context.raise_if_cancelled()
+                    invalid = invalid_artifacts.get(index)
+                    if invalid is not None:
+                        context.set_artifact_status(
+                            row.id,
+                            ArtifactStatus.FAILED,
+                            error_code=invalid.error_code or "bundle_payload_invalid",
+                            error_message=invalid.error_message
+                            or (
+                                "Payload артефакта повреждён и не совпадает с "
+                                "manifest SHA-256"
+                            ),
+                        )
+                        failures += 1
+                        context.set_progress(current=index + 1, total=len(artifacts))
+                        continue
                     try:
                         outcome = await self._preflight_target(descriptor, skopeo, helm)
                     except (

@@ -11,7 +11,8 @@
   - [Импорт TARGET](/docs/import-orchestration.md)
   - [Browser transport](/docs/browser-transport.md)
   - [Physical handoff](/docs/physical-handoff.md)
-  - [Bundle v1: формат и подпись](/docs/offline-bundle-v1.md)
+  - [Bundle v2: формат (unsigned)](/docs/offline-bundle-v2.md)
+  - [Bundle v1: формат и подпись (legacy)](/docs/offline-bundle-v1.md)
   - [Reports и receipts](/docs/reports-receipts.md)
 
 - **Администрирование**

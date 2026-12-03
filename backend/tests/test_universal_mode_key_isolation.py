@@ -101,7 +101,7 @@ def _build_bundle(settings: Settings, delivery_id: str):
     payload = settings.bundle_payload_root / "packages" / f"{delivery_id}.tgz"
     payload.parent.mkdir(parents=True, exist_ok=True)
     payload.write_bytes(b"universal-mode-key-isolation-chart")
-    return BundlePackageService(settings).build_bundle(
+    return BundlePackageService(settings).build_bundle_legacy_v1(
         source=BundleSource(
             contour="SOURCE",
             harbor="harbor.source.local",
@@ -326,7 +326,9 @@ def test_target_verification_uses_only_explicit_trust_not_local_signing_key(tmp_
             headers=headers,
         )
         assert trusted.status_code == 201
-        verified = BundlePackageService(app.state.settings).verify_bundle(bundle.archive_path)
+        verified = BundlePackageService(app.state.settings).verify_bundle_legacy_v1(
+            bundle.archive_path
+        )
         assert verified.signing_key_fingerprint == bundle_fingerprint
 
         _switch(client, headers, PortalContour.SOURCE)

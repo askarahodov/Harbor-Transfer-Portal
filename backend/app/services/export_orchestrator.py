@@ -458,56 +458,10 @@ class ExportOrchestrator:
         return timestamp <= cutoff
 
     def handoff_metadata(self, operation_id: int) -> ExportHandoffMetadata:
-        bundle = self.bundle_metadata(operation_id)
-        operation = self.operation_manager.get_operation(operation_id)
-        if operation is None or operation.type is not OperationType.EXPORT:
-            raise ExportOrchestrationError(
-                "export_operation_not_found",
-                "Export-операция не найдена",
-            )
-        if (
-            operation.handoff_filename is None
-            or operation.handoff_sha256 is None
-            or operation.handoff_size_bytes is None
-            or operation.bundle_signing_key_fingerprint is None
-        ):
-            raise ExportOrchestrationError(
-                "export_handoff_not_available",
-                "Для этого export отсутствует signed physical handoff",
-            )
-        expected_name = f"{bundle.delivery_id}.htp-handoff.json"
-        if operation.handoff_filename != expected_name:
-            raise ExportOrchestrationError(
-                "export_handoff_metadata_invalid",
-                "Имя handoff не соответствует delivery_id",
-            )
-        handoff = (self.settings.bundle_outgoing_root.resolve() / expected_name).resolve()
-        try:
-            handoff.relative_to(self.settings.bundle_outgoing_root.resolve())
-        except ValueError as exc:
-            raise ExportOrchestrationError(
-                "export_handoff_path_invalid",
-                "Handoff path выходит за пределы outgoing storage",
-            ) from exc
-        if not handoff.is_file() or handoff.is_symlink():
-            raise ExportOrchestrationError(
-                "export_handoff_missing",
-                "Signed physical handoff отсутствует",
-            )
-        size = handoff.stat().st_size
-        digest = self._sha256_file(handoff)
-        if size != operation.handoff_size_bytes or digest != operation.handoff_sha256:
-            raise ExportOrchestrationError(
-                "export_handoff_metadata_invalid",
-                "Handoff file не совпадает с persisted operation metadata",
-            )
-        return ExportHandoffMetadata(
-            operation_id=operation_id,
-            delivery_id=bundle.delivery_id,
-            handoff_path=handoff,
-            handoff_size=size,
-            sha256=digest,
-            signing_key_fingerprint=operation.bundle_signing_key_fingerprint,
+        raise ExportOrchestrationError(
+            "export_handoff_not_available",
+            "Bundle v2 не содержит подписи или signed handoff; "
+            "целостность подтверждается per-artifact SHA-256 в manifest.json",
         )
 
     async def _run_export(
@@ -606,6 +560,9 @@ class ExportOrchestrator:
                 registry=(source_profile.url if source_profile.registry_type == "nexus" else None),
                 portal_version=self.settings.app_version,
             )
+            media_types = tuple(
+                getattr(item, "media_type", None) for item in resolved
+            )
             try:
                 build = await self._build_bundle_cancellation_safe(
                     source=source,
@@ -613,6 +570,7 @@ class ExportOrchestrator:
                     artifacts=tuple(package_inputs),
                     delivery_id=delivery_id,
                     comment=comment,
+                    media_types=media_types,
                 )
             except BundlePackageError as exc:
                 self._cleanup_published_delivery(delivery_id)
@@ -666,16 +624,18 @@ class ExportOrchestrator:
         artifacts: tuple[PackageArtifactInput, ...],
         delivery_id: str,
         comment: str | None,
+        media_types: tuple[str | None, ...] | None = None,
     ) -> BundleBuildResult:
         package_service = self._package_service()
         task = asyncio.create_task(
             asyncio.to_thread(
-                package_service.build_bundle,
+                package_service.build_bundle_unsigned_v2,
                 source=source,
                 created_by=created_by,
                 artifacts=artifacts,
                 delivery_id=delivery_id,
                 comment=comment,
+                media_types=media_types,
             )
         )
         try:
@@ -695,13 +655,9 @@ class ExportOrchestrator:
         build: BundleBuildResult,
     ) -> None:
         expected_archive, expected_sidecar = self._delivery_paths(delivery_id)
-        expected_handoff = (
-            self.settings.bundle_outgoing_root.resolve() / f"{delivery_id}.htp-handoff.json"
-        )
         if (
             build.archive_path.resolve() != expected_archive
             or build.sidecar_path.resolve() != expected_sidecar
-            or build.handoff_path.resolve() != expected_handoff
         ):
             raise OperationTaskFailure(
                 "export_bundle_path_invalid",
@@ -718,15 +674,14 @@ class ExportOrchestrator:
                 "export_bundle_metadata_invalid",
                 "Размер опубликованного bundle изменился до фиксации metadata",
             )
-        if (
-            not expected_handoff.is_file()
-            or expected_handoff.is_symlink()
-            or expected_handoff.stat().st_size != build.handoff_size
-            or self._sha256_file(expected_handoff) != build.handoff_sha256
-        ):
+        # Bundle v2 is unsigned: no handoff, signature or trust fingerprint.
+        handoff = self.settings.bundle_outgoing_root.resolve() / (
+            f"{delivery_id}.htp-handoff.json"
+        )
+        if handoff.exists() or handoff.is_symlink():
             raise OperationTaskFailure(
                 "export_handoff_metadata_invalid",
-                "Signed handoff изменился до фиксации metadata",
+                "Unsigned Bundle v2 не должен публиковать signed handoff",
             )
         with self.session_factory() as session:
             operation = session.get(Operation, operation_id)
@@ -738,21 +693,21 @@ class ExportOrchestrator:
             operation.bundle_filename = expected_archive.name
             operation.bundle_sha256 = build.archive_sha256
             operation.bundle_size_bytes = build.archive_size
-            operation.handoff_filename = build.handoff_path.name
-            operation.handoff_sha256 = build.handoff_sha256
-            operation.handoff_size_bytes = build.handoff_size
-            operation.bundle_signing_key_fingerprint = build.signing_key_fingerprint
+            operation.handoff_filename = None
+            operation.handoff_sha256 = None
+            operation.handoff_size_bytes = None
+            operation.bundle_signing_key_fingerprint = None
             AuditEventRepository(session).create_identity(
                 actor_user_id=operation.actor_user_id,
                 actor_username=operation.actor_username,
-                event_type="physical.handoff.generated",
-                result="generated",
+                event_type="export.bundle.published",
+                result="published",
                 metadata={
                     "operation_id": operation.id,
                     "delivery_id": delivery_id,
-                    "handoff_filename": build.handoff_path.name,
-                    "handoff_sha256": build.handoff_sha256,
-                    "signing_key_fingerprint": build.signing_key_fingerprint,
+                    "bundle_format": "v2-unsigned",
+                    "bundle_filename": expected_archive.name,
+                    "bundle_sha256": build.archive_sha256,
                 },
             )
             session.commit()

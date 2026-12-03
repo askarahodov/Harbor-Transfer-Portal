@@ -32,7 +32,6 @@ from app.services.helm_oci_service import (
     HelmTargetState,
 )
 from app.services.import_orchestrator import ImportOrchestrationError, ImportOrchestrator
-from app.services.key_management import KeyManagementService
 from app.services.operation_manager import OperationManager
 from app.services.skopeo_service import (
     ImportResult,
@@ -176,7 +175,7 @@ def _build_bundle(tmp_path: Path, private_key: Path, trusted_dir: Path):  # type
         bundle_max_member_count=1000,
         bundle_max_compression_ratio=1000,
     )
-    return BundlePackageService(settings).build_bundle(
+    return BundlePackageService(settings).build_unsigned_bundle(
         source=BundleSource(
             contour="SOURCE",
             harbor="harbor.source.local",
@@ -513,47 +512,6 @@ def test_success_cleanup_keeps_bundle_while_shared_ready_retry_exists(
     assert operation is not None
     assert operation.status is OperationStatus.COMPLETED
     assert not (settings.import_staging_root / storage_key).exists()
-
-
-def test_import_start_rejects_signer_disabled_after_verified_preview(
-    tmp_path: Path,
-) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
-    settings, manager, skopeo, helm, orchestrator = _target_environment(
-        tmp_path,
-        trusted_dir,
-    )
-
-    async def scenario() -> int:
-        operation_id = await _upload_and_preview(
-            manager,
-            orchestrator,
-            bundle.archive_path.read_bytes(),
-        )
-        preview = orchestrator.preview(operation_id)
-        mutation = KeyManagementService(settings).set_trusted_key_enabled(
-            preview.signing_key_fingerprint,
-            False,
-        )
-        assert mutation.action == "disabled"
-
-        with pytest.raises(ImportOrchestrationError) as blocked:
-            await orchestrator.start_import(
-                operation_id,
-                actor_username="target-operator",
-                overwrite_conflicts=False,
-            )
-        assert blocked.value.code == "import_signing_key_untrusted"
-        assert skopeo.import_calls == 0
-        assert helm.push_calls == 0
-        await manager.shutdown()
-        return operation_id
-
-    operation_id = asyncio.run(scenario())
-    operation = manager.get_operation(operation_id)
-    assert operation is not None
-    assert operation.status is OperationStatus.READY
 
 
 def test_same_artifacts_are_skipped_idempotently(tmp_path: Path) -> None:
@@ -945,197 +903,6 @@ def test_upload_maps_disk_write_error_and_cleans_staging(
     assert not any(settings.import_staging_root.iterdir())
 
 
-def test_incoming_discovery_requires_readiness_sidecar_and_handoff(tmp_path: Path) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
-    settings, manager, _skopeo, _helm, orchestrator = _target_environment(
-        tmp_path,
-        trusted_dir,
-    )
-    settings.import_discovery_root.mkdir(parents=True, exist_ok=True)
-    incoming_archive = settings.import_discovery_root / bundle.archive_path.name
-    incoming_sidecar = incoming_archive.with_name(incoming_archive.name + ".sha256")
-    incoming_handoff = settings.import_discovery_root / bundle.handoff_path.name
-    shutil.copyfile(bundle.archive_path, incoming_archive)
-
-    async def scenario() -> int:
-        await manager.startup()
-        not_ready = await orchestrator.discover_ready(
-            actor_user_id=None,  # type: ignore[arg-type]
-            actor_username="target-operator",
-        )
-        assert not_ready == ()
-        shutil.copyfile(bundle.sidecar_path, incoming_sidecar)
-        sidecar_only = await orchestrator.discover_ready(
-            actor_user_id=None,  # type: ignore[arg-type]
-            actor_username="target-operator",
-        )
-        assert sidecar_only == ()
-        shutil.copyfile(bundle.handoff_path, incoming_handoff)
-        ready = await orchestrator.discover_ready(
-            actor_user_id=None,  # type: ignore[arg-type]
-            actor_username="target-operator",
-        )
-        assert len(ready) == 1
-        await manager.wait(ready[0].operation_id)
-        await manager.shutdown()
-        return ready[0].operation_id
-
-    operation_id = asyncio.run(scenario())
-    operation = manager.get_operation(operation_id)
-    assert operation is not None
-    assert operation.status is OperationStatus.READY
-    assert not incoming_archive.exists()
-    assert not incoming_sidecar.exists()
-    assert not incoming_handoff.exists()
-
-
-@pytest.mark.parametrize("failure", ["sidecar", "handoff", "fsync", "hash", "operation", "cancel"])
-def test_discovery_failure_restores_claimed_handoff(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
-) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
-    settings, _manager, _skopeo, _helm, orchestrator = _target_environment(tmp_path, trusted_dir)
-    incoming = settings.import_discovery_root
-    incoming.mkdir(parents=True, exist_ok=True)
-    originals = [bundle.archive_path, bundle.sidecar_path, bundle.handoff_path]
-    for path in originals:
-        shutil.copyfile(path, incoming / path.name)
-
-    def fail(*_args, **_kwargs):  # type: ignore[no-untyped-def]
-        if failure == "cancel":
-            raise asyncio.CancelledError()
-        raise OSError("injected failure")
-
-    replace = os.replace
-    if failure in {"sidecar", "handoff"}:
-        failed_name = bundle.sidecar_path.name if failure == "sidecar" else bundle.handoff_path.name
-
-        def fail_replace(source, destination):  # type: ignore[no-untyped-def]
-            if Path(source).name == failed_name:
-                fail()
-            replace(source, destination)
-
-        monkeypatch.setattr(os, "replace", fail_replace)
-    elif failure == "fsync":
-        monkeypatch.setattr(orchestrator, "_fsync_directory", fail)
-    elif failure in {"hash", "cancel"}:
-        monkeypatch.setattr(orchestrator, "_sha256_file", fail)
-    else:
-        monkeypatch.setattr(orchestrator, "_create_intake_operation", fail)
-
-    expected = asyncio.CancelledError if failure == "cancel" else OSError
-    with pytest.raises(expected):
-        asyncio.run(orchestrator.discover_ready(actor_user_id=1, actor_username="operator"))
-    for path in originals:
-        assert (incoming / path.name).read_bytes() == path.read_bytes()
-    assert not any(settings.import_staging_root.iterdir())
-
-
-@pytest.mark.parametrize("restore_failure", ["conflict", "symlink", "io_error"])
-def test_discovery_failed_restore_preserves_staged_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restore_failure: str
-) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
-    settings, _manager, _skopeo, _helm, orchestrator = _target_environment(tmp_path, trusted_dir)
-    incoming = settings.import_discovery_root
-    incoming.mkdir(parents=True, exist_ok=True)
-    originals = [bundle.archive_path, bundle.sidecar_path, bundle.handoff_path]
-    for path in originals:
-        shutil.copyfile(path, incoming / path.name)
-    archive = incoming / bundle.archive_path.name
-
-    def fail_hash(_path: Path) -> str:
-        if restore_failure == "conflict":
-            archive.write_bytes(b"another delivery")
-        elif restore_failure == "symlink":
-            archive.symlink_to(incoming / "missing")
-        raise OSError("hash failed")
-
-    monkeypatch.setattr(orchestrator, "_sha256_file", fail_hash)
-    if restore_failure == "io_error":
-        link = os.link
-
-        def fail_link(source, destination, **kwargs):  # type: ignore[no-untyped-def]
-            if Path(destination) == archive:
-                raise OSError("restore failed")
-            link(source, destination, **kwargs)
-
-        monkeypatch.setattr(os, "link", fail_link)
-
-    with pytest.raises(OSError, match="hash failed") as exc_info:
-        asyncio.run(orchestrator.discover_ready(actor_user_id=1, actor_username="operator"))
-    staged = list(settings.import_staging_root.iterdir())
-    assert len(staged) == 1
-    assert (staged[0] / archive.name).read_bytes() == bundle.archive_path.read_bytes()
-    assert str(staged[0] / archive.name) in " ".join(exc_info.value.__notes__)
-    if restore_failure == "conflict":
-        assert archive.read_bytes() == b"another delivery"
-    elif restore_failure == "symlink":
-        assert archive.is_symlink()
-    else:
-        assert not archive.exists()
-    if restore_failure in {"conflict", "symlink"}:
-        # An occupied incoming name means the whole delivery stays in staging so a
-        # mixed set can never become discoverable.
-        leftovers = {path.name for path in staged[0].iterdir()}
-        assert leftovers == {path.name for path in originals}
-    else:
-        for path in originals[1:]:
-            assert (incoming / path.name).read_bytes() == path.read_bytes()
-
-
-@pytest.mark.parametrize("concurrent_writer", [False, True])
-def test_restore_without_hardlinks_never_overwrites_a_racing_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, concurrent_writer: bool
-) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
-    settings, _manager, _skopeo, _helm, orchestrator = _target_environment(
-        tmp_path, trusted_dir
-    )
-    incoming = settings.import_discovery_root
-    incoming.mkdir(parents=True, exist_ok=True)
-    originals = [bundle.archive_path, bundle.sidecar_path, bundle.handoff_path]
-    for path in originals:
-        shutil.copyfile(path, incoming / path.name)
-
-    def unsafe_link(_source, target, **_kwargs):  # type: ignore[no-untyped-def]
-        if concurrent_writer and Path(target).name == bundle.handoff_path.name:
-            Path(target).write_bytes(b"unrelated-concurrent-handoff")
-        raise OSError(errno.EOPNOTSUPP, "hardlinks disabled")
-
-    def forbidden_rename(*_args, **_kwargs):  # type: ignore[no-untyped-def]
-        pytest.fail("unsafe os.rename fallback must never be attempted")
-
-    monkeypatch.setattr(os, "link", unsafe_link)
-    monkeypatch.setattr(os, "rename", forbidden_rename)
-
-    def fail_hash(_path: Path) -> str:
-        raise OSError("simulated discovery failure")
-
-    monkeypatch.setattr(orchestrator, "_sha256_file", fail_hash)
-    with pytest.raises(OSError, match="simulated discovery failure") as error:
-        asyncio.run(orchestrator.discover_ready(actor_user_id=1, actor_username="operator"))
-
-    staged = list(settings.import_staging_root.iterdir())
-    assert len(staged) == 1
-    assert {p.name for p in staged[0].iterdir()} == {p.name for p in originals}
-    for path in originals:
-        assert (staged[0] / path.name).read_bytes() == path.read_bytes()
-    if concurrent_writer:
-        assert (incoming / bundle.handoff_path.name).read_bytes() == (
-            b"unrelated-concurrent-handoff"
-        )
-    else:
-        assert not (incoming / bundle.handoff_path.name).exists()
-    assert "atomic no-clobber restore is unavailable" in " ".join(
-        error.value.__notes__
-    )
-
-
 def test_bundle_change_after_preview_fails_before_import(tmp_path: Path) -> None:
     private_key, trusted_dir = _write_keys(tmp_path)
     bundle = _build_bundle(tmp_path, private_key, trusted_dir)
@@ -1231,66 +998,3 @@ def test_source_contour_rejects_import_intake(tmp_path: Path) -> None:
 
     asyncio.run(scenario())
 
-
-def test_browser_physical_handoff_upload_verifies_three_file_delivery(tmp_path: Path) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
-    _settings, manager, _skopeo, _helm, orchestrator = _target_environment(
-        tmp_path,
-        trusted_dir,
-    )
-
-    async def scenario() -> int:
-        await manager.startup()
-        started = await orchestrator.accept_upload(
-            _stream(bundle.archive_path.read_bytes()),
-            content_length=bundle.archive_size,
-            actor_user_id=None,  # type: ignore[arg-type]
-            actor_username="target-operator",
-            bundle_filename=bundle.archive_path.name,
-            sidecar_payload=bundle.sidecar_path.read_bytes(),
-            handoff_payload=bundle.handoff_path.read_bytes(),
-        )
-        await manager.wait(started.operation_id)
-        await manager.shutdown()
-        return started.operation_id
-
-    operation_id = asyncio.run(scenario())
-    operation = manager.get_operation(operation_id)
-    assert operation is not None
-    assert operation.status is OperationStatus.READY
-    assert operation.bundle_filename == bundle.archive_path.name
-    assert operation.bundle_sha256 == bundle.archive_sha256
-
-
-def test_browser_physical_handoff_rejects_tampered_sidecar_before_operation(
-    tmp_path: Path,
-) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
-    settings, manager, _skopeo, _helm, orchestrator = _target_environment(
-        tmp_path,
-        trusted_dir,
-    )
-
-    async def scenario() -> None:
-        await manager.startup()
-        with pytest.raises(ImportOrchestrationError) as exc_info:
-            await orchestrator.accept_upload(
-                _stream(bundle.archive_path.read_bytes()),
-                content_length=bundle.archive_size,
-                actor_user_id=None,  # type: ignore[arg-type]
-                actor_username="target-operator",
-                bundle_filename=bundle.archive_path.name,
-                sidecar_payload=b"0" * 64 + b"  wrong.htp.tar.gz\n",
-                handoff_payload=bundle.handoff_path.read_bytes(),
-            )
-        assert exc_info.value.code == "handoff_file_mismatch"
-        await manager.shutdown()
-
-    asyncio.run(scenario())
-    with orchestrator.session_factory() as session:
-        assert session.query(Operation).count() == 0
-    assert not settings.import_staging_root.exists() or not any(
-        settings.import_staging_root.iterdir()
-    )

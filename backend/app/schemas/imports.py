@@ -33,6 +33,17 @@ class ImportDiscoveryResponse(BaseModel):
     operations: list[ImportIntakeResponse]
 
 
+class ImportArtifactIntegrityResponse(BaseModel):
+    index: int = Field(ge=0)
+    artifact_id: str
+    payload_path: str
+    valid: bool
+    checksum_verified: bool
+    size_bytes: int = Field(ge=0)
+    error_code: str | None = None
+    error_message: str | None = None
+
+
 class ImportArtifactPreviewResponse(BaseModel):
     index: int
     artifact_type: str
@@ -46,6 +57,11 @@ class ImportArtifactPreviewResponse(BaseModel):
     classification: ImportPreviewState
     error_code: str | None = None
     message: str | None = None
+    # Bundle v2 per-artifact integrity. True only when the payload SHA-256
+    # matched manifest.json; this proves integrity relative to the manifest,
+    # not source authenticity.
+    artifact_id: str | None = None
+    checksum_verified: bool = False
 
 
 class ImportPreviewResponse(BaseModel):
@@ -54,8 +70,14 @@ class ImportPreviewResponse(BaseModel):
     source_delivery_id: str
     bundle_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     bundle_size_bytes: int = Field(ge=1)
-    signing_key_fingerprint: str
+    # Empty for unsigned Bundle v2 (no signature/trust in 2.0).
+    signing_key_fingerprint: str = ""
     verified_at: datetime
+    bundle_format: str | None = None
+    manifest_verified: bool = False
+    artifact_integrity: list[ImportArtifactIntegrityResponse] = Field(
+        default_factory=list
+    )
 
     # UI projection. Defaults keep already-persisted READY previews from older
     # v1 builds readable after an application upgrade.

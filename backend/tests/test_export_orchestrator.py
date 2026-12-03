@@ -117,8 +117,8 @@ class PublishThenFailPackageService:
     def allocate_delivery_id(self) -> str:
         return self.delegate.allocate_delivery_id()
 
-    def build_bundle(self, **kwargs):  # type: ignore[no-untyped-def]
-        self.delegate.build_bundle(**kwargs)
+    def build_bundle_unsigned_v2(self, **kwargs):  # type: ignore[no-untyped-def]
+        self.delegate.build_bundle_unsigned_v2(**kwargs)
         raise BundlePackageError(
             "bundle_post_publish_failure",
             "Synthetic failure after publication",
@@ -338,18 +338,19 @@ def test_mixed_export_creates_one_signed_verified_bundle(tmp_path: Path) -> None
     }
 
     metadata = orchestrator.bundle_metadata(operation_id)
-    handoff = orchestrator.handoff_metadata(operation_id)
     assert metadata.archive_size == metadata.archive_path.stat().st_size
-    assert handoff.handoff_path.is_file()
-    assert handoff.delivery_id == operation.delivery_id
-    assert operation.handoff_filename == handoff.handoff_path.name
-    assert operation.handoff_sha256 == handoff.sha256
-    assert operation.handoff_size_bytes == handoff.handoff_size
-    assert operation.bundle_signing_key_fingerprint == handoff.signing_key_fingerprint
+    # Bundle v2 is unsigned: no handoff/signature metadata is persisted.
+    assert operation.handoff_filename is None
+    assert operation.bundle_signing_key_fingerprint is None
+    with pytest.raises(ExportOrchestrationError) as no_handoff:
+        orchestrator.handoff_metadata(operation_id)
+    assert no_handoff.value.code == "export_handoff_not_available"
     assert metadata.archive_path.parent == settings.bundle_outgoing_root.resolve()
     sidecar = metadata.archive_path.with_name(metadata.archive_path.name + ".sha256")
     verified = package_service.verify_bundle(metadata.archive_path, sidecar_path=sidecar)
+    assert verified.is_bundle_v2
     assert verified.manifest.delivery_id == operation.delivery_id
+    assert verified.signing_key_fingerprint == ""
     assert len(verified.manifest.artifacts) == 2
 
 
@@ -704,7 +705,6 @@ def test_completed_export_keeps_signed_delivery_when_workspace_cleanup_fails(
     assert operation.status is OperationStatus.COMPLETED
     assert all(artifact.status is ArtifactStatus.VERIFIED for artifact in operation.artifacts)
     assert operation.bundle_filename is not None
-    assert operation.handoff_filename is not None
+    assert operation.handoff_filename is None
     assert (settings.bundle_outgoing_root / operation.bundle_filename).is_file()
     assert (settings.bundle_outgoing_root / (operation.bundle_filename + ".sha256")).is_file()
-    assert (settings.bundle_outgoing_root / operation.handoff_filename).is_file()

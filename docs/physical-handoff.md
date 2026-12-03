@@ -1,5 +1,12 @@
 # Signed physical handoff и перенос между изолированными зонами
 
+> **Portal 2.0:** Bundle v2 (unsigned) не создаёт и не требует signed handoff
+> (`<delivery>.htp-handoff.json`); целостность подтверждается per-artifact
+> SHA-256 в `manifest.json` ([offline-bundle-v2.md](offline-bundle-v2.md)).
+> Импорт legacy signed handoff отклоняется ошибкой
+> `legacy_bundle_unsupported`. Данный документ описывает подписанный handoff
+> Bundle v1 и сохраняется до вывода signing/trust в #636.
+
 Harbor Transfer Portal не требует сетевой связности между SOURCE и TARGET.
 Физический перенос выполняется только через разрешённый организацией канал:
 съёмный носитель, утверждённый файловый шлюз или другую контролируемую air-gap процедуру.
