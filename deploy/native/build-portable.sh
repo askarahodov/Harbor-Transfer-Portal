@@ -46,6 +46,7 @@ ARCHIVE=
 DOWNLOAD=0
 ALLOW_NETWORK=0
 PYTHON_VERSION=3.12
+PYTHON_RUNTIME_DIR=
 HELM_VERSION=
 HELM_SHA_AMD64=
 REGCTL_VERSION=
@@ -70,6 +71,7 @@ while [ "$#" -gt 0 ]; do
     --archive) [ "$#" -ge 2 ] || fail '--archive needs a value'; ARCHIVE=$2; shift 2 ;;
     --download) DOWNLOAD=1; shift ;;
     --allow-network) ALLOW_NETWORK=1; shift ;;
+    --python-runtime) [ "$#" -ge 2 ] || fail '--python-runtime needs a value'; PYTHON_RUNTIME_DIR=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) fail "unknown argument: $1" ;;
   esac
@@ -98,10 +100,12 @@ VERSION=$(sed -n 's/^__version__ = "\([A-Za-z0-9._-][A-Za-z0-9._-]*\)"$/\1/p' "$
 # tools/native_tooling_manifest.py (verified by tools/native_tooling_manifest.py).
 HELM_VERSION=$(awk -F= '/^ARG HELM_VERSION=/{print $2; exit}' "$ROOT/backend/Dockerfile")
 HELM_SHA_AMD64=$(awk -F= '/^ARG HELM_SHA256_AMD64=/{print $2; exit}' "$ROOT/backend/Dockerfile")
+HELM_SHA_WINDOWS=$(awk -F= '/^ARG HELM_SHA256_WINDOWS_AMD64=/{print $2; exit}' "$ROOT/backend/Dockerfile")
 REGCTL_VERSION=$(sed -n 's/^REGCTL_VERSION = "\(.*\)"$/\1/p' "$ROOT/tools/native_tooling_manifest.py")
 REGCTL_SHA_LINUX=$(sed -n 's/^ *("linux", "amd64"): "\([0-9a-f]\{64\}\)",$/\1/p' "$ROOT/tools/native_tooling_manifest.py")
 REGCTL_SHA_WINDOWS=$(sed -n 's/^ *("windows", "amd64"): "\([0-9a-f]\{64\}\)",$/\1/p' "$ROOT/tools/native_tooling_manifest.py")
-[ -n "$HELM_VERSION" ] && [ -n "$HELM_SHA_AMD64" ] || fail 'cannot read Helm pins from backend/Dockerfile'
+[ -n "$HELM_VERSION" ] && [ -n "$HELM_SHA_AMD64" ] && [ -n "$HELM_SHA_WINDOWS" ] \
+  || fail 'cannot read Helm pins from backend/Dockerfile'
 [ -n "$REGCTL_VERSION" ] && [ -n "$REGCTL_SHA_LINUX" ] && [ -n "$REGCTL_SHA_WINDOWS" ] \
   || fail 'cannot read regctl pins from tools/native_tooling_manifest.py'
 
@@ -151,10 +155,12 @@ if [ "$PLATFORM" = windows-x86_64 ]; then
   REGCTL_ASSET=regctl-windows-amd64.exe
   REGCTL_SHA=$REGCTL_SHA_WINDOWS
   HELM_ASSET="helm-$HELM_VERSION-windows-amd64.zip"
+  HELM_SHA=$HELM_SHA_WINDOWS
 else
   REGCTL_ASSET=regctl-linux-amd64
   REGCTL_SHA=$REGCTL_SHA_LINUX
   HELM_ASSET="helm-$HELM_VERSION-linux-amd64.tar.gz"
+  HELM_SHA=$HELM_SHA_AMD64
 fi
 
 verify_sha256() {
@@ -183,15 +189,30 @@ if [ "$DOWNLOAD" = 1 ]; then
   install_verified "$STAGE/$REGCTL_ASSET" "$REGCTL_SHA" "$BUNDLE/bin/$([ "$PLATFORM" = windows-x86_64 ] && echo regctl.exe || echo regctl)"
   curl -fsSL -o "$STAGE/$HELM_ASSET" "https://get.helm.sh/$HELM_ASSET"
   if [ "$PLATFORM" = windows-x86_64 ]; then
-    python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
-      "$STAGE/$HELM_ASSET" "$STAGE/helm-unpacked"
+    # Verify the Windows archive against its own digest *before* unpacking, and
+    # extract safely (no absolute paths, no traversal, no links).
+    verify_sha256 "$STAGE/$HELM_ASSET" "$HELM_SHA"
+    mkdir -p "$STAGE/helm-unpacked"
+    python3 - "$STAGE/$HELM_ASSET" "$STAGE/helm-unpacked" <<'PY_UNPACK'
+import pathlib, sys, zipfile
+archive, destination = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve()
+with zipfile.ZipFile(archive) as bundle:
+    for member in bundle.infolist():
+        target = (destination / member.filename).resolve()
+        if not target.is_relative_to(destination):
+            raise SystemExit(f"unsafe zip member: {member.filename}")
+        mode = (member.external_attr >> 16) & 0o170000
+        if mode == 0o120000:
+            raise SystemExit(f"symlink not allowed: {member.filename}")
+        bundle.extract(member, destination)
+PY_UNPACK
     HELM_BIN=$(find "$STAGE/helm-unpacked" -name 'helm.exe' -type f | head -n1)
     [ -n "$HELM_BIN" ] || fail "helm.exe not found in $HELM_ASSET"
     cp "$HELM_BIN" "$BUNDLE/bin/helm.exe"
     chmod 0644 "$BUNDLE/bin/helm.exe"
   else
-    # HELM_SHA256_AMD64 pins the release *archive* (as in backend/Dockerfile).
-    verify_sha256 "$STAGE/$HELM_ASSET" "$HELM_SHA_AMD64"
+    # The release *archive* is pinned in backend/Dockerfile.
+    verify_sha256 "$STAGE/$HELM_ASSET" "$HELM_SHA"
     tar -xzf "$STAGE/$HELM_ASSET" -C "$STAGE"
     install_binary "$STAGE/linux-amd64/helm" "$BUNDLE/bin/helm"
   fi
@@ -200,7 +221,7 @@ else
   # bundle structure is complete and the manifest records what is missing.
   if [ "$PLATFORM" = windows-x86_64 ]; then
     printf 'TOOL-SLOT regctl.exe %s %s\n' "$REGCTL_VERSION" "$REGCTL_SHA_WINDOWS" > "$BUNDLE/bin/regctl.exe.README"
-    printf 'TOOL-SLOT helm.exe %s %s\n' "$HELM_VERSION" "$HELM_SHA_AMD64" > "$BUNDLE/bin/helm.exe.README"
+    printf 'TOOL-SLOT helm.exe %s %s\n' "$HELM_VERSION" "$HELM_SHA_WINDOWS" > "$BUNDLE/bin/helm.exe.README"
   else
     printf 'TOOL-SLOT regctl %s %s\n' "$REGCTL_VERSION" "$REGCTL_SHA_LINUX" > "$BUNDLE/bin/regctl.README"
     printf 'TOOL-SLOT helm %s %s\n' "$HELM_VERSION" "$HELM_SHA_AMD64" > "$BUNDLE/bin/helm.README"
@@ -208,13 +229,27 @@ else
 fi
 
 # --- embedded Python runtime -------------------------------------------------
+# A supplied runtime directory is copied verbatim (used by CI, where the
+# interpreter is provisioned on the matching runner). Otherwise the Linux host
+# tries to provision one with uv. Without either, the build FAILS: a portable
+# bundle without a runtime is not a deliverable.
 mkdir -p "$BUNDLE/python"
 if [ "$SKIP_RUNTIME" = 1 ]; then
-  RUNTIME_STATUS=absent
-  printf 'placeholder: embed a standalone Python %s runtime + wheels here\n' "$PYTHON_VERSION" \
-    > "$BUNDLE/python/PLACEHOLDER.txt"
+  fail '--skip-runtime is not allowed: the portable bundle requires an embedded runtime'
+elif [ -n "$PYTHON_RUNTIME_DIR" ]; then
+  [ -d "$PYTHON_RUNTIME_DIR" ] || fail "python runtime dir not found: $PYTHON_RUNTIME_DIR"
+  cp -RL "$PYTHON_RUNTIME_DIR/." "$BUNDLE/python/runtime/"
+  if [ "$PLATFORM" = windows-x86_64 ]; then
+    RUNTIME_PY="$BUNDLE/python/runtime/python.exe"
+  else
+    RUNTIME_PY="$BUNDLE/python/runtime/bin/python$PYTHON_VERSION"
+  fi
+  [ -e "$RUNTIME_PY" ] || fail "embedded runtime missing interpreter: $RUNTIME_PY"
+  "$RUNTIME_PY" -m pip install --quiet --no-cache-dir --target "$BUNDLE/python/runtime/site-packages" \
+    --only-binary=:all: --no-deps -r "$BUNDLE/app/requirements-runtime.lock" >/dev/null
+  RUNTIME_STATUS=embedded
 elif [ "$PLATFORM" = windows-x86_64 ]; then
-  fail 'embedding the Windows Python runtime is not supported on this build host; use --skip-runtime and provision on a Windows host'
+  fail 'Windows runtime must be supplied with --python-runtime (provisioned on windows-latest)'
 elif command -v uv >/dev/null 2>&1 \
   && UV_PYTHON_INSTALL_DIR="$STAGE/uv-python" uv python install "$PYTHON_VERSION" >/dev/null 2>&1 \
   && PY_BIN=$(find "$STAGE/uv-python" -type f -name "python$PYTHON_VERSION" -perm -u+x 2>/dev/null | head -n1) \
@@ -228,11 +263,8 @@ elif command -v uv >/dev/null 2>&1 \
   rm -rf "$STAGE/uv-python"
   RUNTIME_STATUS=embedded
 else
-  rm -rf "$BUNDLE/python" "$STAGE/uv-python"
-  mkdir -p "$BUNDLE/python"
-  RUNTIME_STATUS=absent
-  printf 'placeholder: embed a standalone Python %s runtime + wheels here\n' "$PYTHON_VERSION" \
-    > "$BUNDLE/python/PLACEHOLDER.txt"
+  rm -rf "$BUNDLE/python"
+  fail 'cannot provision a Python runtime on this host; supply --python-runtime <dir>'
 fi
 
 # --- manifest ----------------------------------------------------------------

@@ -6,13 +6,14 @@
 #   1. the Linux layout has the required files and directories;
 #   2. the manifest lists every file and verifies (SHA-256 of every file);
 #   3. tampering (editing a file, adding a file) makes verification fail;
-#   4. --skip-runtime still produces a complete, verifiable tree;
-#   5. the windows-x86_64 layout uses run.cmd and Windows tool slots;
+#   4. a bundle without an embedded runtime is refused (no silent placeholder);
+#   5. the windows-x86_64 layout uses run.cmd and the Windows Helm digest;
 #   6. guard rails reject unsupported platforms and unguarded downloads;
-#   7. if an embedded runtime was produced, the launcher starts the portal and
-#      /api/health answers, the SPA is served, and API 404s are not swallowed.
+#   7. the Windows Helm pin is the Windows archive digest, never the Linux one.
 #
-# It never downloads tool binaries (no --download) and never needs Docker.
+# The real build-and-run qualification runs on the matching GitHub runners in
+# .github/workflows/native-qualification.yml (windows-latest / ubuntu-latest).
+# It never downloads tool binaries and never needs Docker.
 # `bash -n`/`sh -n` syntax checks are covered by `make test-native-bundle`.
 set -eu
 
@@ -69,10 +70,27 @@ if "$ROOT/deploy/native/build-portable.sh" --download --out "$TMP/x" >/dev/null 
 fi
 pass 'guard rails reject unsupported platform and unguarded download'
 
-# --- Linux, structure only ---------------------------------------------------
+# --- Runtime is mandatory ----------------------------------------------------
+if "$ROOT/deploy/native/build-portable.sh" --skip-runtime --out "$TMP/skip" >/dev/null 2>&1; then
+  fail '--skip-runtime was accepted (a bundle without a runtime is not a deliverable)'
+fi
+pass 'build without an embedded runtime is refused'
+
+# --- Linux, structure only (fake runtime, no download) -----------------------
+# A minimal directory with the interpreter path satisfies the runtime contract;
+# this validates the tree/manifest without provisioning Python or the network.
+FAKE_RUNTIME="$TMP/fake-runtime"
+mkdir -p "$FAKE_RUNTIME/bin" "$FAKE_RUNTIME/lib"
+# A tiny shim that accepts "-m pip install ..." without touching the network.
+cat > "$FAKE_RUNTIME/bin/python3.12" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$FAKE_RUNTIME/bin/python3.12"
+
 LINUX_OUT="$TMP/linux"
-"$ROOT/deploy/native/build-portable.sh" --skip-runtime --out "$LINUX_OUT" >/dev/null \
-  || fail 'linux --skip-runtime build failed'
+"$ROOT/deploy/native/build-portable.sh" --python-runtime "$FAKE_RUNTIME" \
+  --out "$LINUX_OUT" >/dev/null 2>&1 || fail 'linux structure build failed'
 LINUX="$LINUX_OUT/harbor-transfer-portal-native-linux-x86_64"
 for required in run.sh VERSION bundle-manifest.json bundle_manifest.py \
   app/portal_main.py app/alembic.ini app/frontend/index.html bin/regctl.README bin/helm.README data; do
@@ -106,7 +124,8 @@ pass 'tamper detection (modified and added files)'
 
 # --- Windows layout ----------------------------------------------------------
 WIN_OUT="$TMP/windows"
-"$ROOT/deploy/native/build-portable.sh" --platform windows-x86_64 --skip-runtime --out "$WIN_OUT" >/dev/null \
+"$ROOT/deploy/native/build-portable.sh" --platform windows-x86_64 \
+  --python-runtime "$FAKE_RUNTIME" --out "$WIN_OUT" >/dev/null 2>&1 \
   || fail 'windows layout build failed'
 WIN="$WIN_OUT/harbor-transfer-portal-native-windows-x86_64"
 for required in run.cmd bin/regctl.exe.README bin/helm.exe.README bundle-manifest.json; do
@@ -116,32 +135,12 @@ done
 python3 "$MANIFEST" --verify --root "$WIN" >/dev/null || fail 'windows manifest did not verify'
 pass 'windows layout (run.cmd + .exe tool slots), not built or run here'
 
-# --- Linux runtime smoke (only if the build host embedded a runtime) ---------
-FULL_OUT="$TMP/full"
-"$ROOT/deploy/native/build-portable.sh" --out "$FULL_OUT" >/dev/null 2>&1 || true
-FULL="$FULL_OUT/harbor-transfer-portal-native-linux-x86_64"
-if [ -d "$FULL/python/runtime" ] && [ -f "$FULL/app/frontend/index.html" ]; then
-  python3 "$MANIFEST" --verify --root "$FULL" >/dev/null || fail 'full bundle manifest did not verify'
-  HTP_PORT=$PORT "$FULL/run.sh" start >/dev/null 2>&1 || {
-    [ -f "$FULL/data/logs/portal.log" ] && tail -20 "$FULL/data/logs/portal.log" >&2
-    fail 'launcher did not report healthy'
-  }
-  PID=$(cat "$FULL/data/run/portal.pid")
-  health=$(curl -fsS --max-time 3 --noproxy '*' "http://127.0.0.1:$PORT/api/health") \
-    || fail '/api/health did not answer'
-  printf '%s' "$health" | grep -q '"status":"ok"' || fail "unexpected health body: $health"
-  pass "/api/health answered: $health"
-  code=$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' "http://127.0.0.1:$PORT/")
-  [ "$code" = 200 ] || fail "SPA root returned $code"
-  code=$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' "http://127.0.0.1:$PORT/transfer/deep-link")
-  [ "$code" = 200 ] || fail "SPA deep link returned $code"
-  code=$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' "http://127.0.0.1:$PORT/api/does-not-exist")
-  [ "$code" = 404 ] || fail "API 404 was swallowed (got $code)"
-  pass 'SPA served by backend; API 404 not swallowed'
-  HTP_PORT=$PORT "$FULL/run.sh" stop >/dev/null 2>&1 || true
-  PID=
-else
-  pass 'runtime smoke SKIPPED (no embedded Python runtime on this host; --skip-runtime structure verified)'
-fi
+# --- Windows Helm digest is platform-correct --------------------------------
+linux_sha=$(awk -F= '/^ARG HELM_SHA256_AMD64=/{print $2; exit}' "$ROOT/backend/Dockerfile")
+windows_sha=$(awk -F= '/^ARG HELM_SHA256_WINDOWS_AMD64=/{print $2; exit}' "$ROOT/backend/Dockerfile")
+[ -n "$windows_sha" ] || fail 'Windows Helm digest is not pinned in backend/Dockerfile'
+[ "$windows_sha" != "$linux_sha" ] || fail 'Windows Helm digest must not reuse the Linux digest'
+grep -q "$windows_sha" "$WIN/bin/helm.exe.README" || fail 'windows bundle did not record the Windows Helm digest'
+pass 'Windows Helm digest pinned separately and recorded'
 
 printf 'native portable bundle: all checks passed\n'
