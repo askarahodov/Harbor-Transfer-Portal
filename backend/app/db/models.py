@@ -161,6 +161,24 @@ class ArtifactResult(Base):
     size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    # Per-artifact state (ADR-010 §6, #637). Copied from the Bundle v2 manifest
+    # artifact id so it is stable across retries of the same artifact.
+    artifact_id: Mapped[str | None] = mapped_column(
+        String(128), index=True, nullable=True
+    )
+    # Number of processing attempts. Incremented when an attempt starts so a
+    # crash mid-attempt is visible as an extra attempt, not a lost one.
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    # Operation-scoped staging payload (relative path under the operation
+    # workspace) plus its atomic-publication evidence. The checksum/size are
+    # only written after the payload passed validation and was renamed into
+    # place, so an incomplete temp file never looks ready.
+    payload_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    payload_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    payload_checksum: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    payload_ready_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
     operation: Mapped[Operation] = relationship(back_populates="artifacts")
 

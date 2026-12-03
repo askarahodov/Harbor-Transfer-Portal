@@ -32,13 +32,21 @@ class OperationStatus(StrEnum):
 
 
 class ArtifactStatus(StrEnum):
+    # Per-artifact lifecycle (ADR-010 §6). Identical values are never reused:
+    # PENDING/RUNNING/FAILED/SKIPPED are shared by both transfer directions,
+    # IMPORTED/CONFLICT/VERIFIED are import-specific historical values that stay
+    # readable for existing rows. READY marks an exported payload that has been
+    # atomically published and checksum-validated in operation-scoped staging;
+    # INVALID marks a payload rejected by verification (e.g. checksum mismatch).
     PENDING = "PENDING"
     RUNNING = "RUNNING"
+    READY = "READY"
     IMPORTED = "IMPORTED"
     SKIPPED = "SKIPPED"
     CONFLICT = "CONFLICT"
     FAILED = "FAILED"
     VERIFIED = "VERIFIED"
+    INVALID = "INVALID"
 
 
 class BundleSource(BaseModel):
