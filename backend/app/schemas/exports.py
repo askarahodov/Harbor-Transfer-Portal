@@ -94,6 +94,13 @@ class ExportStartResponse(BaseModel):
     status: OperationStatus
 
 
+class ExportArtifactRetryResponse(BaseModel):
+    operation_id: int
+    artifact_id: int
+    delivery_id: str
+    status: OperationStatus
+
+
 class ExportBundleResponse(BaseModel):
     operation_id: int
     delivery_id: str

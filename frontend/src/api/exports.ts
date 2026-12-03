@@ -201,6 +201,13 @@ export type ExportBundle = {
   download_url: string
 }
 
+export type ExportArtifactRetry = {
+  operation_id: number
+  artifact_id: number
+  delivery_id: string
+  status: OperationStatus
+}
+
 export type ExportDownloadTicket = {
   download_url: string
   expires_in_seconds: number
@@ -385,6 +392,20 @@ export async function getOperation(operationId: number): Promise<Operation> {
 
 export async function cancelOperation(operationId: number): Promise<Operation> {
   const response = await apiClient.post<Operation>(`/operations/${operationId}/cancel`)
+  return response.data
+}
+
+/**
+ * Retry a single failed export artifact (ADR-010 §6, #638). Runs inside the
+ * same operation/delivery; successful siblings are never re-fetched.
+ */
+export async function retryExportArtifact(
+  operationId: number,
+  artifactId: number,
+): Promise<ExportArtifactRetry> {
+  const response = await apiClient.post<ExportArtifactRetry>(
+    `/exports/${operationId}/artifacts/${artifactId}/retry`,
+  )
   return response.data
 }
 

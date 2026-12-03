@@ -436,3 +436,100 @@ def test_generic_operation_status_projects_persisted_bundle_metadata(tmp_path: P
         "size_bytes": 987654321,
         "sha256": "f" * 64,
     }
+
+
+def _retry_operation(app, user_id: int, *, artifact_error: str = "helm_timeout") -> tuple[int, int]:
+    with app.state.session_factory() as session:
+        operation = Operation(
+            delivery_id=DELIVERY_ID,
+            type=OperationType.EXPORT,
+            status=OperationStatus.FAILED,
+            actor_user_id=user_id,
+            actor_username="operator",
+            error_code="export_partial_failure",
+        )
+        session.add(operation)
+        session.flush()
+        from app.db.models import ArtifactResult
+        from app.domain.bundle import ArtifactStatus
+
+        good = ArtifactResult(
+            operation_id=operation.id,
+            artifact_type="container-image",
+            repository="project-a/apps/demo",
+            reference="1.0.0",
+            source_digest=DIGEST,
+            status=ArtifactStatus.VERIFIED,
+        )
+        bad = ArtifactResult(
+            operation_id=operation.id,
+            artifact_type="helm-chart",
+            repository="project-a/charts/sample",
+            name="sample",
+            version="1.2.3",
+            source_digest="sha256:" + "b" * 64,
+            status=ArtifactStatus.FAILED,
+            error_code=artifact_error,
+        )
+        session.add_all([good, bad])
+        session.commit()
+        return operation.id, bad.id
+
+
+def test_retry_endpoint_is_owner_scoped_and_maps_permanent_errors(tmp_path: Path) -> None:
+    app, user_ids = _app_with_users(tmp_path, PortalContour.SOURCE)
+    operation_id, artifact_id = _retry_operation(
+        app, user_ids["operator"], artifact_error="helm_forbidden"
+    )
+    with TestClient(app) as client:
+        operator = _login(client, "operator")
+        other = _login(client, "other")
+        viewer = _login(client, "viewer")
+
+        forbidden = client.post(
+            f"/api/exports/{operation_id}/artifacts/{artifact_id}/retry",
+            headers=_auth(other),
+        )
+        viewer_response = client.post(
+            f"/api/exports/{operation_id}/artifacts/{artifact_id}/retry",
+            headers=_auth(viewer),
+        )
+        # Permanent error is not retryable -> typed 409.
+        permanent = client.post(
+            f"/api/exports/{operation_id}/artifacts/{artifact_id}/retry",
+            headers=_auth(operator),
+        )
+        not_found = client.post(
+            f"/api/exports/{operation_id}/artifacts/999999/retry",
+            headers=_auth(operator),
+        )
+
+    assert forbidden.status_code == 403
+    assert forbidden.json()["error"]["code"] == "export_forbidden"
+    assert viewer_response.status_code == 403
+    assert permanent.status_code == 409
+    assert permanent.json()["error"]["code"] == "export_artifact_not_retryable"
+    assert not_found.status_code == 404
+    assert not_found.json()["error"]["code"] == "export_artifact_not_found"
+
+
+def test_retry_endpoint_rejects_successful_artifact(tmp_path: Path) -> None:
+    app, user_ids = _app_with_users(tmp_path, PortalContour.SOURCE)
+    operation_id, artifact_id = _retry_operation(app, user_ids["operator"])
+    with app.state.session_factory() as session:
+        from app.db.models import ArtifactResult
+        from app.domain.bundle import ArtifactStatus
+
+        row = session.get(ArtifactResult, artifact_id)
+        assert row is not None
+        row.status = ArtifactStatus.VERIFIED
+        session.commit()
+
+    with TestClient(app) as client:
+        operator = _login(client, "operator")
+        response = client.post(
+            f"/api/exports/{operation_id}/artifacts/{artifact_id}/retry",
+            headers=_auth(operator),
+        )
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "export_artifact_retry_invalid"
