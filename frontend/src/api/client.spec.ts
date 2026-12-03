@@ -257,4 +257,72 @@ describe('api client session transport', () => {
     expect(classifyRegistryFailure(make('forbidden', 403))).toBeNull()
     expect(classifyRegistryFailure(new Error('plain'))).toBeNull()
   })
+
+  it('ignores a delayed 401 from a token of a logged-out session after re-login', async () => {
+    storeAccessToken('previous-session')
+    const unauthorized = vi.fn()
+    setUnauthorizedHandler(unauthorized)
+    let rejectOldRequest: ((reason: AxiosError) => void) | undefined
+    const adapter = vi.fn(
+      (config: InternalAxiosRequestConfig) =>
+        new Promise<AxiosResponse>((_resolve, reject) => {
+          expect(config.url).toBe('/auth/me')
+          rejectOldRequest = (error) => reject(error)
+        }),
+    )
+    const oldRequest = apiClient.get('/auth/me', { adapter })
+    await vi.waitFor(() => expect(rejectOldRequest).toBeDefined())
+
+    // Logout of the previous session followed by a brand new login.
+    clearAccessToken()
+    storeAccessToken('brand-new-session')
+
+    const config = adapter.mock.calls[0]?.[0]
+    expect(config?.headers.get('Authorization')).toBe('Bearer previous-session')
+    rejectOldRequest?.(
+      new AxiosError(
+        'Unauthorized',
+        'ERR_BAD_REQUEST',
+        config,
+        undefined,
+        { data: {}, status: 401, statusText: 'Unauthorized', headers: {}, config } as AxiosResponse,
+      ),
+    )
+    await expect(oldRequest).rejects.toBeInstanceOf(AxiosError)
+
+    expect(readAccessToken()).toBe('brand-new-session')
+    expect(unauthorized).not.toHaveBeenCalled()
+  })
+
+  it('ignores a delayed 401 for a tokenless request after a later login', async () => {
+    clearAccessToken()
+    const unauthorized = vi.fn()
+    setUnauthorizedHandler(unauthorized)
+    let rejectRequest: ((reason: AxiosError) => void) | undefined
+    const adapter = vi.fn(
+      () =>
+        new Promise<AxiosResponse>((_resolve, reject) => {
+          rejectRequest = (error) => reject(error)
+        }),
+    )
+    const pending = apiClient.get('/history', { adapter })
+    await vi.waitFor(() => expect(rejectRequest).toBeDefined())
+    storeAccessToken('session-after-pending')
+
+    const config = adapter.mock.calls[0]?.[0]
+    expect(config?.headers.get('Authorization')).toBeFalsy()
+    rejectRequest?.(
+      new AxiosError(
+        'Unauthorized',
+        'ERR_BAD_REQUEST',
+        config,
+        undefined,
+        { data: {}, status: 401, statusText: 'Unauthorized', headers: {}, config } as AxiosResponse,
+      ),
+    )
+    await expect(pending).rejects.toBeInstanceOf(AxiosError)
+
+    expect(readAccessToken()).toBe('session-after-pending')
+    expect(unauthorized).not.toHaveBeenCalled()
+  })
 })

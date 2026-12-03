@@ -73,6 +73,11 @@ export const useAuthStore = defineStore('auth', () => {
   // temporarily unavailable. The token is preserved so the operator can retry
   // without retyping the password; routes stay closed until validation passes.
   const sessionCheckFailed = ref(false)
+  // Bumped on every session boundary (logout, reset, new login). A response
+  // from an earlier session must never write state into a newer one: a delayed
+  // 401 for a stale token, or a delayed /auth/me that resolves after logout,
+  // must not tear down or resurrect the current session.
+  const sessionEpoch = ref(0)
 
   const isAuthenticated = computed(() => user.value !== null)
   const canStartTransfers = computed(
@@ -81,6 +86,7 @@ export const useAuthStore = defineStore('auth', () => {
   const canManageSettings = computed(() => user.value?.role === 'admin')
 
   function resetSession(): void {
+    sessionEpoch.value += 1
     clearAccessToken()
     user.value = null
     sessionCheckFailed.value = false
@@ -96,11 +102,14 @@ export const useAuthStore = defineStore('auth', () => {
       return
     }
 
+    const epoch = sessionEpoch.value
     try {
       const response = await apiClient.get<unknown>('/auth/me')
+      if (epoch !== sessionEpoch.value) return
       user.value = parseCurrentUser(response.data)
       sessionCheckFailed.value = false
     } catch (error: unknown) {
+      if (epoch !== sessionEpoch.value) return
       if (isTemporaryAuthFailure(error) && readAccessToken()) {
         // Keep the token: the backend was unreachable, not rejecting it.
         user.value = null
@@ -109,7 +118,7 @@ export const useAuthStore = defineStore('auth', () => {
         resetSession()
       }
     } finally {
-      initialized.value = true
+      if (epoch === sessionEpoch.value) initialized.value = true
     }
   }
 
@@ -118,14 +127,17 @@ export const useAuthStore = defineStore('auth', () => {
       sessionCheckFailed.value = false
       return false
     }
+    const epoch = sessionEpoch.value
     loading.value = true
     try {
       const response = await apiClient.get<unknown>('/auth/me')
+      if (epoch !== sessionEpoch.value) return false
       user.value = parseCurrentUser(response.data)
       sessionCheckFailed.value = false
       initialized.value = true
       return true
     } catch (error: unknown) {
+      if (epoch !== sessionEpoch.value) return false
       if (isTemporaryAuthFailure(error)) {
         // Preserve the token and stay unauthenticated for another attempt.
         user.value = null
@@ -136,26 +148,33 @@ export const useAuthStore = defineStore('auth', () => {
       }
       return false
     } finally {
-      loading.value = false
+      if (epoch === sessionEpoch.value) loading.value = false
     }
   }
 
   async function login(username: string, password: string): Promise<boolean> {
     loading.value = true
     loginErrorCode.value = null
+    // A new login starts a new session epoch: a late failure from an earlier
+    // login attempt must not reset this session or overwrite its error state.
+    sessionEpoch.value += 1
+    const epoch = sessionEpoch.value
     clearAccessToken()
     user.value = null
 
     try {
       const response = await apiClient.post<LoginResponse>('/auth/login', { username, password })
+      if (epoch !== sessionEpoch.value) return false
       storeAccessToken(response.data.access_token)
       try {
         const currentUserResponse = await apiClient.get<unknown>('/auth/me')
+        if (epoch !== sessionEpoch.value) return false
         user.value = parseCurrentUser(currentUserResponse.data)
         sessionCheckFailed.value = false
         initialized.value = true
         return true
       } catch (error: unknown) {
+        if (epoch !== sessionEpoch.value) return false
         if (isTemporaryAuthFailure(error)) {
           // Login succeeded but validation is temporarily unavailable: keep the
           // fresh token so the operator can retry the check without re-entering
@@ -169,6 +188,7 @@ export const useAuthStore = defineStore('auth', () => {
         throw error
       }
     } catch (error: unknown) {
+      if (epoch !== sessionEpoch.value) return false
       resetSession()
       sessionCheckFailed.value = false
       loginErrorCode.value =
@@ -177,7 +197,7 @@ export const useAuthStore = defineStore('auth', () => {
           : 'authentication_unavailable'
       return false
     } finally {
-      loading.value = false
+      if (epoch === sessionEpoch.value) loading.value = false
     }
   }
 

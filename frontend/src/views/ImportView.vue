@@ -364,6 +364,19 @@ onBeforeUnmount(() => {
         <ImportDestinationMapping />
         <HarborProjectCreationPanel />
 
+        <div v-if="wizard.invalidArtifacts.length > 0" class="notice notice--warning" role="alert">
+          <AlertTriangle :size="20" aria-hidden="true" />
+          <div>
+            <strong>Повреждённые артефакты не будут импортированы.</strong>
+            <ul>
+              <li v-for="item in wizard.invalidArtifacts" :key="item.index">
+                {{ artifactLabel(item) }} — {{ item.error_code ?? 'bundle_payload_invalid' }}
+              </li>
+            </ul>
+            <p>Payload не совпадает с SHA-256 в manifest. Остальные исправные артефакты пакета можно импортировать.</p>
+          </div>
+        </div>
+
         <div v-if="wizard.unresolved.length > 0" class="notice notice--danger" role="alert">
           <XCircle :size="20" aria-hidden="true" />
           <div>

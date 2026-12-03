@@ -332,4 +332,64 @@ describe('auth store', () => {
     expect(auth.isAuthenticated).toBe(false)
     expect(clientMocks.clearAccessToken).toHaveBeenCalled()
   })
+
+  it('ignores a delayed tokenless 401 from an earlier login while a new session is active', async () => {
+    let rejectLogin: ((reason: AxiosError) => void) | undefined
+    clientMocks.post.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectLogin = reject
+        }),
+    )
+    const auth = useAuthStore()
+    const staleLogin = auth.login('operator', 'correct-password')
+    await vi.waitFor(() => expect(rejectLogin).toBeDefined())
+
+    // A second login (e.g. after a retry) succeeded and is the active session.
+    clientMocks.post.mockResolvedValueOnce({
+      data: { access_token: 'new-token', token_type: 'bearer' },
+    })
+    clientMocks.get.mockResolvedValue({ data: currentUser })
+    expect(await auth.login('operator', 'correct-password')).toBe(true)
+    expect(auth.isAuthenticated).toBe(true)
+    clientMocks.clearAccessToken.mockClear()
+
+    rejectLogin?.(
+      new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', undefined, undefined, {
+        status: 401,
+      } as AxiosResponse),
+    )
+    expect(await staleLogin).toBe(false)
+
+    expect(auth.isAuthenticated).toBe(true)
+    expect(auth.user).toEqual(currentUser)
+    expect(auth.loginErrorCode).toBeNull()
+    expect(clientMocks.clearAccessToken).not.toHaveBeenCalled()
+  })
+
+  it('never resurrects a session when a delayed auth/me resolves after logout', async () => {
+    clientMocks.readAccessToken.mockReturnValue('stored-token')
+    let resolveMe: ((value: { data: unknown }) => void) | undefined
+    clientMocks.get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveMe = resolve
+        }),
+    )
+    const auth = useAuthStore()
+    const bootstrap = auth.bootstrapSession()
+    await vi.waitFor(() => expect(resolveMe).toBeDefined())
+
+    // Operator logs out while the bootstrap validation is still in flight.
+    clientMocks.readAccessToken.mockReturnValue(null)
+    clientMocks.post.mockResolvedValue({ status: 204 })
+    await auth.logout()
+    expect(auth.isAuthenticated).toBe(false)
+
+    resolveMe?.({ data: currentUser })
+    await bootstrap
+
+    expect(auth.user).toBeNull()
+    expect(auth.isAuthenticated).toBe(false)
+  })
 })
