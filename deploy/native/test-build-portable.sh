@@ -44,6 +44,22 @@ MANIFEST="$ROOT/deploy/native/bundle_manifest.py"
 python3 -m py_compile "$MANIFEST" "$ROOT/deploy/native/portal_main.py" || fail 'python syntax'
 pass 'python helpers compile'
 
+# The bundle builder requires a prebuilt frontend/dist. CI has no Node in this
+# job, so stage a minimal but real SPA tree in frontend/dist unless the caller
+# already produced a full build. The directory is removed again on exit.
+FRONTEND_DIST="$ROOT/frontend/dist"
+MADE_FRONTEND=0
+if [ ! -f "$FRONTEND_DIST/index.html" ]; then
+  MADE_FRONTEND=1
+  mkdir -p "$FRONTEND_DIST/assets"
+  printf '<!doctype html><html><body><div id="app"></div></body></html>\n' > "$FRONTEND_DIST/index.html"
+  printf 'window.__HTP_TEST__=true;\n' > "$FRONTEND_DIST/assets/app-test.js"
+fi
+restore_frontend() {
+  if [ "$MADE_FRONTEND" = 1 ]; then rm -rf "$FRONTEND_DIST"; fi
+}
+trap 'restore_frontend; cleanup' EXIT HUP INT TERM
+
 # --- guard rails -------------------------------------------------------------
 if "$ROOT/deploy/native/build-portable.sh" --platform macos --out "$TMP/x" >/dev/null 2>&1; then
   fail 'unsupported platform was accepted'
