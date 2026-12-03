@@ -8,6 +8,7 @@ import type {
   ImportDestinationArtifactPlan,
   ImportPreviewState,
 } from '@/api/imports'
+import { artifactIntegrityView } from '@/presentation/integrity'
 import { useAuthStore } from '@/stores/auth'
 import { useImportWizardStore } from '@/stores/importWizard'
 
@@ -30,6 +31,13 @@ const hasCharts = computed(
 const planByIndex = computed(
   () => new Map(wizard.destinationPlan?.artifacts.map((item) => [item.index, item]) ?? []),
 )
+const integrityByIndex = computed(
+  () => new Map((wizard.preview?.artifact_integrity ?? []).map((item) => [item.index, item])),
+)
+
+function integrityView(index: number) {
+  return artifactIntegrityView(integrityByIndex.value.get(index))
+}
 
 const stateLabels: Record<ImportPreviewState, string> = {
   NEW: 'NEW · будет импортирован',
@@ -266,6 +274,19 @@ onMounted(() => {
             <span class="route-label">SOURCE</span>
             <strong>{{ sourceLabel(item) }}</strong>
             <small>{{ kindLabel(item.artifact_type) }}</small>
+            <small
+              :class="['integrity-tag', `integrity-tag--${integrityView(item.index).state}`]"
+              :data-testid="`integrity-${item.index}`"
+            >
+              {{ integrityView(item.index).label }}
+            </small>
+            <small
+              v-if="integrityView(item.index).hint"
+              class="integrity-hint"
+              :data-testid="`integrity-hint-${item.index}`"
+            >
+              {{ integrityView(item.index).hint }}
+            </small>
           </div>
           <span class="artifact-route__arrow" aria-hidden="true">→</span>
           <div class="artifact-route__target">
@@ -611,6 +632,22 @@ onMounted(() => {
   color: var(--color-warning-text);
 }
 .plan-state--error {
+  color: var(--color-danger-text);
+}
+.integrity-tag {
+  font-weight: 600;
+}
+.integrity-tag--verified {
+  color: var(--color-success-text);
+}
+.integrity-tag--broken {
+  color: var(--color-danger-text);
+}
+.integrity-tag--unchecked,
+.integrity-tag--pending {
+  color: var(--color-warning-text);
+}
+.integrity-hint {
   color: var(--color-danger-text);
 }
 .mapping-message {
