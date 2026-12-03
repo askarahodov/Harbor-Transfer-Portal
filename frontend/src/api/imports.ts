@@ -145,6 +145,9 @@ export type ImportRetry = {
   status: OperationStatus
   failure_policy: 'continue-on-error'
   destination_plan: ImportDestinationPlan
+  // Per-artifact retry (#639): set when only one original artifact was retried.
+  artifact_id?: number | null
+  artifact_ref?: string | null
 }
 
 export type ImportReceiptArtifact = {
@@ -230,9 +233,11 @@ export async function buildImportDestinationPlan(
 export async function prepareImportRetry(
   operationId: number,
   destinationPlanId: string,
+  artifactId?: number | null,
 ): Promise<ImportRetry> {
   const response = await apiClient.post<ImportRetry>(`/imports/${operationId}/retry`, {
     destination_plan_id: destinationPlanId,
+    ...(artifactId ? { artifact_id: artifactId } : {}),
   })
   return response.data
 }

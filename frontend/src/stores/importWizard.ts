@@ -204,23 +204,31 @@ export const useImportWizardStore = defineStore('import-wizard', () => {
   // Retry stays bound to the frozen destination plan and the existing backend
   // contract (`import_retry_not_allowed`): only terminal partial failures are
   // eligible, and the operator must own the original operation (or be admin).
-  const canRetryFailed = computed(() => {
+  function retryAuthorized(): boolean {
     const current = operation.value
+    if (!current || current.type !== 'IMPORT' || busy.value !== null) return false
     if (
-      !current ||
-      current.type !== 'IMPORT' ||
       current.status !== 'FAILED' ||
       current.error_code !== 'import_partial_failure' ||
-      failedArtifacts.value.length === 0 ||
-      !retryPlanId.value ||
-      busy.value !== null
+      !retryPlanId.value
     ) {
       return false
     }
     const role = auth.user?.role
     if (role === 'admin') return true
     return role === 'operator' && auth.user?.username === current.actor_username
-  })
+  }
+  const canRetryFailed = computed(
+    () => retryAuthorized() && failedArtifacts.value.length > 0,
+  )
+  // Per-artifact retry (#639): a single failed/conflict row can be retried on
+  // its own without re-running successful siblings.
+  function canRetryArtifact(artifact: { id: number; status: string }): boolean {
+    return (
+      retryAuthorized() &&
+      (artifact.status === 'FAILED' || artifact.status === 'CONFLICT')
+    )
+  }
 
   function clearError(): void {
     error.value = null
@@ -228,14 +236,30 @@ export const useImportWizardStore = defineStore('import-wizard', () => {
 
   async function retryFailed(): Promise<boolean> {
     if (!operation.value || !retryPlanId.value || !canRetryFailed.value) return false
+    return runRetry(null)
+  }
+
+  async function retryArtifact(artifact: { id: number; status: string }): Promise<boolean> {
+    if (!operation.value || !retryPlanId.value || !canRetryArtifact(artifact)) return false
+    return runRetry(artifact.id)
+  }
+
+  async function runRetry(artifactId: number | null): Promise<boolean> {
+    if (!operation.value || !retryPlanId.value) return false
     busy.value = 'retry'
     retryError.value = null
     retryNotice.value = null
     try {
-      const prepared = await prepareImportRetry(operation.value.id, retryPlanId.value)
+      const prepared = await prepareImportRetry(
+        operation.value.id,
+        retryPlanId.value,
+        artifactId,
+      )
       destinationPlan.value = prepared.destination_plan
       retryNotice.value =
-        `Создана операция повтора #${prepared.operation_id}. Проверьте план ниже и запустите импорт — успешные артефакты не перезагружаются.`
+        artifactId === null
+          ? `Создана операция повтора #${prepared.operation_id}. Проверьте план ниже и запустите импорт — успешные артефакты не перезагружаются.`
+          : `Создана операция повтора #${prepared.operation_id} только для ${prepared.artifact_ref ?? 'выбранного артефакта'}. Успешные артефакты не перезагружаются.`
       await selectOperation(prepared.operation_id)
       return true
     } catch (requestError) {
@@ -749,9 +773,11 @@ export const useImportWizardStore = defineStore('import-wizard', () => {
     failedArtifacts,
     retryPlanId,
     canRetryFailed,
+    canRetryArtifact,
     retryError,
     retryNotice,
     retryFailed,
+    retryArtifact,
     loadHarborProfiles,
     selectHarborProfile,
     upload,

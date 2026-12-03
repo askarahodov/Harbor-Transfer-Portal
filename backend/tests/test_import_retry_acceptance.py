@@ -414,19 +414,11 @@ def test_successful_artifact_target_drift_is_default_deny_and_mapping_cannot_be_
     )
 
     assert [item.classification for item in prepared.destination_plan.artifacts] == [
-        ImportPreviewState.CONFLICT,
         ImportPreviewState.NEW,
     ]
-    with pytest.raises(ImportOrchestrationError) as conflict:
-        asyncio.run(
-            orchestrator.start_import(
-                prepared.operation_id,
-                actor_username="operator",
-                overwrite_conflicts=False,
-                destination_plan_id=prepared.destination_plan.plan_id,
-            )
-        )
-    assert conflict.value.code == "import_conflict_blocked"
+    # Only the failed chart is retried; the image that already VERIFIED is not
+    # re-inspected, so TARGET drift on it is not a retry blocker.
+    assert [item.version for item in prepared.destination_plan.artifacts] == ["4.88.6"]
 
     with pytest.raises(ImportOrchestrationError) as remap:
         asyncio.run(
@@ -498,8 +490,9 @@ def test_retry_survives_restart_skips_same_and_retries_failed_artifact(tmp_path:
             ArtifactStatus.FAILED,
         ]
         assert retry.status is OperationStatus.COMPLETED
+        # Bulk retry only re-runs the failed chart; the already VERIFIED image
+        # is not re-attempted (#639).
         assert [row.status for row in sorted(retry.artifacts, key=lambda item: item.id)] == [
-            ArtifactStatus.SKIPPED,
             ArtifactStatus.VERIFIED,
         ]
         assert retry_of_operation_id(retry) == operation_id
@@ -521,10 +514,7 @@ def test_retry_survives_restart_skips_same_and_retries_failed_artifact(tmp_path:
     assert receipt.retry_of_operation_id == operation_id
     assert receipt.failure_policy == "continue-on-error"
     assert receipt.destination_plan_id == original_plan.plan_id
-    assert [item.status for item in receipt.artifacts] == [
-        ArtifactStatus.SKIPPED,
-        ArtifactStatus.VERIFIED,
-    ]
+    assert [item.status for item in receipt.artifacts] == [ArtifactStatus.VERIFIED]
     receipt_path = settings.import_receipt_root / f"import-{prepared.operation_id}.json"
     receipt_text = receipt_path.read_text(encoding="utf-8")
     assert f'"retry_of_operation_id": {operation_id}' in receipt_text

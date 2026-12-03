@@ -268,12 +268,10 @@ def test_retry_reuses_frozen_mapping_and_revalidates_current_target(tmp_path: Pa
     assert prepared.retry_of_operation_id == operation_id
     assert prepared.failure_policy == "continue-on-error"
     assert prepared.destination_plan.plan_id == original_plan.plan_id
-    assert [item.target_project for item in prepared.destination_plan.artifacts] == [
-        "docker-old",
-        "helm-old",
-    ]
+    # Bulk retry only covers artifacts that are not yet successful. The image
+    # already VERIFIED in the original operation is not retried again.
+    assert [item.target_project for item in prepared.destination_plan.artifacts] == ["helm-old"]
     assert [item.classification for item in prepared.destination_plan.artifacts] == [
-        ImportPreviewState.SAME,
         ImportPreviewState.CONFLICT,
     ]
     assert skopeo.mutations == 0
@@ -301,6 +299,9 @@ def test_retry_reuses_frozen_mapping_and_revalidates_current_target(tmp_path: Pa
         assert policy["mapping_request"]["container_image_project"] == "docker-old"
         assert policy["mapping_request"]["helm_chart_project"] == "helm-old"
         assert policy["retry"]["failure_policy"] == "continue-on-error"
+        assert policy["retry"].get("artifact_id") is None
+        assert len(retry.artifacts) == 1
+        assert retry.artifacts[0].version == "4.88.6"
         assert all(row.status is ArtifactStatus.PENDING for row in retry.artifacts)
 
 

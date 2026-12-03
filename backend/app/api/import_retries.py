@@ -27,6 +27,8 @@ def _retry_error(exc: ImportOrchestrationError) -> HTTPException:
         "import_retry_not_allowed",
         "import_retry_plan_mismatch",
         "import_retry_state_invalid",
+        "import_retry_artifact_not_found",
+        "import_retry_payload_missing",
     }:
         return HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -54,6 +56,7 @@ async def prepare_import_retry(
             actor_user_id=actor.id,
             actor_username=actor.username,
             destination_plan_id=payload.destination_plan_id,
+            artifact_id=payload.artifact_id,
         )
     except ImportOrchestrationError as exc:
         raise _retry_error(exc) from exc
@@ -69,6 +72,8 @@ async def prepare_import_retry(
             "destination_plan_id": prepared.destination_plan.plan_id,
             "destination_plan_hash": prepared.destination_plan.plan_hash,
             "failure_policy": prepared.failure_policy,
+            "artifact_id": prepared.artifact_id,
+            "artifact_ref": prepared.artifact_ref,
         },
     )
     session.commit()

@@ -477,6 +477,7 @@ onBeforeUnmount(() => {
                 <th scope="col">Размер</th>
                 <th scope="col">Digest</th>
                 <th scope="col">Последняя ошибка</th>
+                <th scope="col"><span class="visually-hidden">Действия</span></th>
               </tr>
             </thead>
             <tbody>
@@ -493,6 +494,19 @@ onBeforeUnmount(() => {
                   <span v-if="row.errorCode" class="error-code">{{ row.errorCode }}</span>
                   <span v-if="row.errorMessage" class="error-message"> · {{ row.errorMessage }}</span>
                   <span v-if="!row.errorMessage && !row.errorCode" class="muted">—</span>
+                </td>
+                <td class="row-actions">
+                  <button
+                    v-if="wizard.canRetryArtifact(row)"
+                    class="button button--secondary button--sm"
+                    type="button"
+                    :disabled="wizard.busy !== null"
+                    :aria-label="`Повторить артефакт ${row.label}`"
+                    @click="wizard.retryArtifact(row)"
+                  >
+                    <RefreshCw :size="16" aria-hidden="true" />
+                    Повторить
+                  </button>
                 </td>
               </tr>
             </tbody>
@@ -618,6 +632,8 @@ th { color: var(--color-text-muted); font-size: 12px; }
 .button--primary { background: var(--color-action-surface); color: var(--color-on-accent); }
 .button--secondary { border-color: var(--color-border-control); background: var(--color-surface); color: var(--color-text); }
 .button--danger { background: var(--color-danger-text); color: var(--color-on-accent); }
+.button--sm { min-height: 28px; padding: 0 var(--space-2); font-size: 13px; }
+.row-actions { text-align: right; white-space: nowrap; }
 .icon-button { min-width: var(--control-height); min-height: var(--control-height); display: grid; place-items: center; border: 1px solid var(--color-border-control); border-radius: var(--radius-md); background: var(--color-surface); cursor: pointer; }
 .selection-message { margin: 0; color: var(--color-text-muted); }
 .muted { color: var(--color-text-muted); }
