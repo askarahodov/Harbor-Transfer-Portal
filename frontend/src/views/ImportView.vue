@@ -22,7 +22,7 @@ import ImportDestinationMapping from '@/components/ImportDestinationMapping.vue'
 import ImportReceiptDestinations from '@/components/ImportReceiptDestinations.vue'
 import StatePlaceholder from '@/components/StatePlaceholder.vue'
 import WizardStepper from '@/components/WizardStepper.vue'
-import { buildArtifactRows } from '@/presentation/artifacts'
+import { buildArtifactRows, describeOperatorError } from '@/presentation/artifacts'
 import {
   formatBytes,
   formatDateTimeMedium as formatDate,
@@ -91,6 +91,12 @@ const resultRows = computed(() =>
       ? (item.source_digest ?? item.target_digest ?? null)
       : (item.target_digest ?? item.source_digest ?? null),
   ),
+)
+const errorDetail = computed(() =>
+  describeOperatorError(wizard.error?.code, wizard.error?.message),
+)
+const retryErrorDetail = computed(() =>
+  describeOperatorError(wizard.retryError?.code, wizard.retryError?.message),
 )
 const failedRowCount = computed(
   () => resultRows.value.filter((row) => row.status === 'FAILED' || row.status === 'CONFLICT').length,
@@ -191,8 +197,9 @@ onBeforeUnmount(() => {
       <div v-if="wizard.error" class="notice notice--danger" role="alert">
         <AlertTriangle :size="20" aria-hidden="true" />
         <div>
-          <strong>{{ wizard.error.code }}</strong>
-          <p>{{ wizard.error.message }}</p>
+          <strong>{{ errorDetail.title ?? wizard.error.code }}</strong>
+          <p>{{ errorDetail.message }}</p>
+          <p v-if="errorDetail.hint" class="notice__hint">{{ errorDetail.hint }}</p>
           <p v-if="largeBundleGuidance" class="notice__hint">
             Для большого пакета скопируйте <code>.htp.tar.gz</code> и его <code>.sha256</code> в настроенный incoming directory или смонтированный transfer media, затем используйте «Обнаружить готовые пакеты».
           </p>
@@ -370,7 +377,7 @@ onBeforeUnmount(() => {
             <strong>Повреждённые артефакты не будут импортированы.</strong>
             <ul>
               <li v-for="item in wizard.invalidArtifacts" :key="item.index">
-                {{ artifactLabel(item) }} — {{ item.error_code ?? 'bundle_payload_invalid' }}
+                {{ artifactLabel(item) }} — {{ describeOperatorError(item.error_code ?? 'bundle_payload_checksum_mismatch', item.message).title }}
               </li>
             </ul>
             <p>Payload не совпадает с SHA-256 в manifest. Остальные исправные артефакты пакета можно импортировать.</p>
@@ -533,7 +540,11 @@ onBeforeUnmount(() => {
           <p v-if="wizard.retryNotice" class="notice-inline" role="status">{{ wizard.retryNotice }}</p>
           <div v-if="wizard.retryError" class="notice notice--danger" role="alert">
             <AlertTriangle :size="18" aria-hidden="true" />
-            <div><strong>{{ wizard.retryError.code }}</strong><p>{{ wizard.retryError.message }}</p></div>
+            <div>
+              <strong>{{ retryErrorDetail.title ?? wizard.retryError.code }}</strong>
+              <p>{{ retryErrorDetail.message }}</p>
+              <p v-if="retryErrorDetail.hint" class="notice__hint">{{ retryErrorDetail.hint }}</p>
+            </div>
           </div>
         </div>
 

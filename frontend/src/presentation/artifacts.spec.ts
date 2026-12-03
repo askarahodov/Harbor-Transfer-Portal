@@ -5,6 +5,7 @@ import {
   artifactStatusTone,
   buildArtifactRows,
   describeArtifactError,
+  describeOperatorError,
   isArtifactErrorRetryable,
   isArtifactRetryable,
   retryFailure,
@@ -88,5 +89,32 @@ describe('artifact presentation helpers', () => {
     }
     expect(isArtifactRetryable({ status: 'VERIFIED', error_code: null })).toBe(false)
     expect(isArtifactErrorRetryable(null)).toBe(false)
+  })
+
+  it('gives operator-facing text and an action for the new retry/integrity codes', () => {
+    for (const code of [
+      'export_source_changed',
+      'export_artifact_not_retryable',
+      'import_retry_payload_missing',
+      'bundle_payload_checksum_mismatch',
+      'legacy_bundle_unsupported',
+    ]) {
+      const detail = describeOperatorError(code, 'technical backend text')
+      expect(detail.title).toBeTruthy()
+      expect(detail.hint).toBeTruthy()
+      expect(detail.message).toBe('technical backend text')
+    }
+    expect(describeOperatorError('export_source_changed', null).hint).toContain('digest')
+    expect(describeOperatorError('bundle_payload_checksum_mismatch', null).title?.toLowerCase())
+      .not.toContain('подлинн')
+  })
+
+  it('falls back to the backend message for an unknown code', () => {
+    expect(describeOperatorError('some_new_code', 'detail text')).toEqual({
+      title: null,
+      message: 'detail text',
+      hint: null,
+    })
+    expect(describeOperatorError(null, null).message).toBeNull()
   })
 })

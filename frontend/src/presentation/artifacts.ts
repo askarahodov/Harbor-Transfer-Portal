@@ -47,6 +47,44 @@ export function artifactStatusTone(status: ArtifactStatus): ArtifactTone {
 const REGISTRY_HINT = 'Registry недоступен или отклонил credentials — это не сессия Portal.'
 
 /**
+ * Operator-facing text for codes introduced by per-artifact retry (#638/#639),
+ * Bundle v2 integrity (#642) and registry reconnect (#640). The backend
+ * `message` is technical and often English; these texts explain the safe next
+ * action without implying source authenticity (ADR-010: SHA-256 is integrity).
+ */
+const OPERATOR_ERROR_TEXT: Record<string, { title: string; hint: string }> = {
+  export_source_changed: {
+    title: 'Источник изменился после проверки.',
+    hint: 'Выбранный tag теперь указывает на другой digest. Повторите «Проверить выбранное» и запустите новый экспорт — старые digest не переносятся.',
+  },
+  export_artifact_not_retryable: {
+    title: 'Этот артефакт нельзя повторить автоматически.',
+    hint: 'Ошибка постоянная (credentials, TLS, отсутствие или смена digest). Исправьте причину в реестре и запустите новый экспорт.',
+  },
+  import_retry_payload_missing: {
+    title: 'Payload артефакта больше недоступен для повтора.',
+    hint: 'Bundle или его файлы удалены после импорта. Загрузите исходный bundle заново и повторите импорт.',
+  },
+  bundle_payload_checksum_mismatch: {
+    title: 'Целостность артефакта нарушена.',
+    hint: 'SHA-256 payload не совпадает с manifest.json. Артефакт не будет импортирован — повторите экспорт из SOURCE и передайте новый bundle.',
+  },
+  legacy_bundle_unsupported: {
+    title: 'Bundle формата 1.x не поддерживается.',
+    hint: 'Portal 2.0 принимает только Bundle v2 (unsigned, per-artifact SHA-256). Повторите экспорт из SOURCE на актуальной версии Portal.',
+  },
+}
+
+export function describeOperatorError(
+  code: string | null | undefined,
+  fallback: string | null | undefined,
+): { title: string | null; message: string | null; hint: string | null } {
+  const known = code ? OPERATOR_ERROR_TEXT[code] : undefined
+  if (known) return { title: known.title, message: fallback || known.title, hint: known.hint }
+  return { title: null, message: fallback || code || null, hint: null }
+}
+
+/**
  * Mirrors the backend retry classification (#638). Manual retry is only
  * offered for transient/retryable failures; permanent errors (auth, 404,
  * digest drift, kind change, TLS, conflicts) require a new explicit action and
@@ -118,7 +156,7 @@ export function describeArtifactError(
   if (isRegistryErrorCode(code)) {
     return { scope: 'registry', message: message || REGISTRY_HINT }
   }
-  return { scope: 'portal', message: message || code || null }
+  return { scope: 'portal', message: describeOperatorError(code, message).message }
 }
 
 function isArtifactStatus(value: string): value is ArtifactStatus {
