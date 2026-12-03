@@ -861,4 +861,59 @@ describe('SOURCE export wizard view', () => {
     wrapper.unmount()
   })
 
+
+  async function mountFailedOperation(errorCode: string) {
+    mockHappyPath()
+    vi.mocked(exportsApi.getOperation).mockResolvedValue({
+      ...(await exportsApi.getOperation(42)),
+      status: 'FAILED',
+      finished_at: '2026-09-11T20:01:00Z',
+      error_code: 'export_partial_failure',
+      error_message: 'Retry завершён с ошибками отдельных артефактов',
+      bundle: null,
+      artifacts: [
+        {
+          ...(await exportsApi.getOperation(42)).artifacts[0],
+          status: 'FAILED',
+          error_code: errorCode,
+          error_message: 'artifact failed',
+        },
+      ],
+    })
+    sessionStorage.setItem('htp.export.operation-id', '42')
+    useRuntimeStore(pinia).setContour('SOURCE')
+    const wrapper = mount(ExportView, {
+      global: {
+        plugins: [pinia],
+        stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      },
+    })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('shows a per-row Retry for a retryable failed artifact and calls the API', async () => {
+    const wrapper = await mountFailedOperation('helm_timeout')
+    const retry = vi.spyOn(exportsApi, 'retryExportArtifact').mockResolvedValue({
+      operation_id: 42,
+      artifact_id: 1,
+      delivery_id: 'DELIVERY-20260911-ABCDEF',
+      status: 'VALIDATING',
+    })
+    const retryButton = button(wrapper, 'Повторить')
+    expect(retryButton.attributes('type')).toBe('button')
+    await retryButton.trigger('click')
+    await flushPromises()
+    expect(retry).toHaveBeenCalledWith(42, 1)
+    wrapper.unmount()
+  })
+
+  it('does not offer Retry for a permanent artifact failure', async () => {
+    const wrapper = await mountFailedOperation('helm_forbidden')
+    expect(
+      wrapper.findAll('button').some((item) => item.text().includes('Повторить')),
+    ).toBe(false)
+    wrapper.unmount()
+  })
+
 })

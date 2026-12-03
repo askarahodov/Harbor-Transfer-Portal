@@ -11,6 +11,7 @@
 - Повреждённый `manifest.json` отклоняет весь пакет; повреждённый payload одного артефакта помечается `invalid`, остальные валидные артефакты импортируются (#635).
 - Импорт подписанного Bundle v1 отклоняется типизированной ошибкой `legacy_bundle_unsupported`; legacy signature не показывается как подтверждённая (#635).
 - Внешний `.sha256` sidecar архива сохранён как дополнительная проверка копирования (#635).
+- Per-artifact retry для SOURCE export: `POST /api/exports/{operation_id}/artifacts/{artifact_id}/retry` повторяет только выбранный failed артефакт в той же операции/delivery, переиспользуя успешные payload и сохранённый profile snapshot; SOURCE digest перепроверяется (drift требует нового export), permanent ошибки не ретраятся, а в ExportView рядом с каждой failed строкой появляется кнопка «Повторить» (#638).
 
 ## 1.1.4 - опубликован 2026-12-01
 

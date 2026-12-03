@@ -17,12 +17,17 @@ from app.db.models import User, UserRole
 from app.db.repositories import UserRepository
 from app.domain.bundle import OperationStatus, OperationType
 from app.schemas.exports import (
+    ExportArtifactRetryResponse,
     ExportBundleResponse,
     ExportDownloadTicketResponse,
     ExportPreviewResponse,
     ExportResolvedArtifactResponse,
     ExportSelectionRequest,
     ExportStartResponse,
+)
+from app.services.export_artifact_retry import (
+    ExportArtifactRetryService,
+    ExportRetryError,
 )
 from app.services.export_orchestrator import ExportOrchestrationError, ExportOrchestrator
 from app.services.export_publication_guard import PublicationSafeExportOrchestrator
@@ -50,6 +55,27 @@ ExportOrchestratorDep = Annotated[ExportOrchestrator, Depends(get_export_orchest
 
 def _api_error(status_code: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status_code, detail={"code": code, "message": message})
+
+
+def _retry_error(exc: ExportRetryError) -> HTTPException:
+    mapping = {
+        "export_wrong_contour": status.HTTP_409_CONFLICT,
+        "export_operation_not_found": status.HTTP_404_NOT_FOUND,
+        "export_artifact_not_found": status.HTTP_404_NOT_FOUND,
+        "export_retry_not_allowed": status.HTTP_409_CONFLICT,
+        "export_artifact_retry_invalid": status.HTTP_409_CONFLICT,
+        "export_artifact_not_retryable": status.HTTP_409_CONFLICT,
+        "export_retry_in_progress": status.HTTP_409_CONFLICT,
+        "export_retry_staging_unavailable": status.HTTP_409_CONFLICT,
+        "export_source_changed": status.HTTP_409_CONFLICT,
+        "export_artifact_kind_changed": status.HTTP_409_CONFLICT,
+        "export_source_not_found": status.HTTP_404_NOT_FOUND,
+    }
+    return _api_error(
+        mapping.get(exc.code, status.HTTP_422_UNPROCESSABLE_CONTENT),
+        exc.code,
+        exc.message,
+    )
 
 
 def _export_error(exc: ExportOrchestrationError) -> HTTPException:
@@ -83,6 +109,12 @@ def _export_error(exc: ExportOrchestrationError) -> HTTPException:
         "export_bundle_path_invalid": status.HTTP_500_INTERNAL_SERVER_ERROR,
         "export_handoff_metadata_invalid": status.HTTP_500_INTERNAL_SERVER_ERROR,
         "export_operation_create_failed": status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "export_artifact_retry_invalid": status.HTTP_409_CONFLICT,
+        "export_artifact_not_retryable": status.HTTP_409_CONFLICT,
+        "export_retry_not_allowed": status.HTTP_409_CONFLICT,
+        "export_retry_in_progress": status.HTTP_409_CONFLICT,
+        "export_retry_staging_unavailable": status.HTTP_409_CONFLICT,
+        "export_artifact_not_found": status.HTTP_404_NOT_FOUND,
     }
     return _api_error(
         mapping.get(exc.code, status.HTTP_422_UNPROCESSABLE_CONTENT),
@@ -255,6 +287,35 @@ async def start_export(
         operation_id=result.operation_id,
         delivery_id=result.delivery_id,
         status=OperationStatus.CREATED,
+    )
+
+
+@router.post(
+    "/{operation_id}/artifacts/{artifact_id}/retry",
+    response_model=ExportArtifactRetryResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def retry_export_artifact(
+    operation_id: int,
+    artifact_id: int,
+    actor: ExportActorDep,
+    orchestrator: ExportOrchestratorDep,
+) -> ExportArtifactRetryResponse:
+    _authorize_operation(orchestrator, operation_id, actor)
+    service = ExportArtifactRetryService(
+        orchestrator, orchestrator.operation_manager, orchestrator.settings
+    )
+    try:
+        result = await service.retry(
+            operation_id, artifact_id, actor_username=actor.username
+        )
+    except ExportRetryError as exc:
+        raise _retry_error(exc) from exc
+    return ExportArtifactRetryResponse(
+        operation_id=result.operation_id,
+        artifact_id=result.retried_artifact_id,
+        delivery_id=result.delivery_id,
+        status=OperationStatus.VALIDATING,
     )
 
 

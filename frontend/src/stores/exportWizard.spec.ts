@@ -656,4 +656,62 @@ describe('export wizard store', () => {
     expect(exportsApi.listHarborProjects).toHaveBeenCalledWith(1, 25, '', 'default')
   })
 
+
+  async function seedFailedOperation(errorCode: string): Promise<void> {
+    const failed = operation('FAILED')
+    failed.artifacts[0].error_code = errorCode
+    failed.artifacts[0].error_message = 'artifact failed'
+    sessionStorage.setItem('htp.export.operation-id', '42')
+    vi.spyOn(exportsApi, 'getOperation').mockResolvedValue(failed)
+    const store = useExportWizardStore()
+    await store.initialize()
+    expect(store.operation?.artifacts[0].status).toBe('FAILED')
+  }
+
+  it('retries a retryable failed artifact in place and resumes polling', async () => {
+    await seedFailedOperation('helm_timeout')
+    const retry = vi.spyOn(exportsApi, 'retryExportArtifact').mockResolvedValue({
+      operation_id: 42,
+      artifact_id: 1,
+      delivery_id: 'DELIVERY-20260911-ABCDEF',
+      status: 'VALIDATING',
+    })
+    const running = operation('RUNNING')
+    vi.spyOn(exportsApi, 'getOperation').mockResolvedValue(running)
+    const store = useExportWizardStore()
+    vi.useFakeTimers()
+
+    await store.retryArtifact(1)
+
+    expect(retry).toHaveBeenCalledWith(42, 1)
+    expect(store.retryingArtifactId).toBeNull()
+    expect(store.retryError).toBeNull()
+    expect(store.operation?.status).toBe('RUNNING')
+    store.stopPolling()
+  })
+
+  it('never calls the retry API for a permanent failure', async () => {
+    await seedFailedOperation('helm_forbidden')
+    const retry = vi.spyOn(exportsApi, 'retryExportArtifact')
+    const store = useExportWizardStore()
+
+    await store.retryArtifact(1)
+
+    expect(retry).not.toHaveBeenCalled()
+    expect(store.retryingArtifactId).toBeNull()
+  })
+
+  it('surfaces a typed retry error without dropping the operation', async () => {
+    await seedFailedOperation('harbor_unavailable')
+    vi.spyOn(exportsApi, 'retryExportArtifact').mockRejectedValue(
+      new Error('retry failed'),
+    )
+    const store = useExportWizardStore()
+
+    await store.retryArtifact(1)
+
+    expect(store.retryingArtifactId).toBeNull()
+    expect(store.retryError?.message).toContain('Не удалось повторить артефакт')
+    expect(store.operation?.id).toBe(42)
+  })
 })

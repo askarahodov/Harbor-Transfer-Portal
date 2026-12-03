@@ -13,7 +13,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import PortalContour, Settings
-from app.db.models import Operation
+from app.db.models import ArtifactResult, Operation
 from app.db.repositories import AuditEventRepository
 from app.domain.artifacts import ArtifactKind
 from app.domain.bundle import ArtifactStatus, BundleSource, OperationStatus, OperationType
@@ -1046,6 +1046,51 @@ class ExportOrchestrator:
             version=version,
             source_digest=item.digest,
             size_bytes=item.size_bytes,
+        )
+
+    def resolve_artifact_selection(
+        self,
+        operation_id: int,
+        artifact: ArtifactResult,
+        profile: HarborProfile,
+    ) -> ExportArtifactSelection:
+        """Rebuild the exact source selection pinned on a persisted artifact row.
+
+        Used by per-artifact retry to re-verify the SOURCE artifact (#638) without
+        trusting a client-supplied selection. Harbor stores the project inside
+        ``repository`` (``project/repository``); Nexus root-level images have no
+        project while Nexus Helm reuses the repository name as the Helm
+        repository.
+        """
+        reference = artifact.version or artifact.reference
+        if artifact.source_digest is None or not reference:
+            raise ExportOrchestrationError(
+                "export_artifact_retry_invalid",
+                "Persisted artifact row не содержит source selection",
+            )
+        kind = (
+            ArtifactKind.HELM_CHART
+            if artifact.artifact_type == ArtifactKind.HELM_CHART.value
+            else ArtifactKind.CONTAINER_IMAGE
+        )
+        project: str | None = None
+        repository = artifact.repository
+        if profile.registry_type == "harbor":
+            head, _, tail = repository.partition("/")
+            if not tail:
+                raise ExportOrchestrationError(
+                    "export_artifact_retry_invalid",
+                    "Harbor artifact repository не содержит project",
+                )
+            project, repository = head, tail
+        elif kind is ArtifactKind.HELM_CHART:
+            project, repository = repository, artifact.name or repository
+        return ExportArtifactSelection(
+            kind=kind,
+            project=project,
+            repository=repository,
+            reference=reference,
+            digest=artifact.source_digest,
         )
 
     def _prepare_helm_root(self, operation_id: int) -> Path:
