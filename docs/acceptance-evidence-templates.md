@@ -8,7 +8,7 @@
 - **Gate B — [#434](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/434)**: физически изолированный Harbor Core ↔ Nexus SOURCE→TARGET handoff.
 - **Gate C — [#436](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/436)**: региональная приёмка Nexus (TLS/CA, ACL, версии/редакции, внешний writer).
 
-Это шаблоны для операторов и security. Они **не** заменяют [Testing/CI](testing.md), [Signed physical handoff](physical-handoff.md), [Security](security.md) и не подменяют независимую региональную приёмку [#434](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/434)/[#436](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/436).
+Это шаблоны для операторов и security. Они **не** заменяют [Testing/CI](testing.md), [offline-bundle-v2.md](offline-bundle-v2.md), [Security](security.md) и не подменяют независимую региональную приёмку [#434](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/434)/[#436](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/436).
 
 ## 0. Общие правила
 
@@ -28,7 +28,7 @@
 
 - `.env` и любые полные environment dumps;
 - пароли, service passwords, `JWT_SECRET`, bearer/`Set-Cookie` токены;
-- SOURCE private signing key и любые private keys;
+- ключи (private/public) и key material;
 - backup ZIP/архивы с секретами;
 - Harbor/Nexus credentials и credential-bearing URL;
 - сырые `stderr`/тела ответов с URL, токенами или внутренними именами.
@@ -174,10 +174,10 @@ Gate проверяет **физическую** передачу signed deliver
 | Project/repository и test namespace | `НЕ ЗАПОЛНЕНО` | `НЕ ЗАПОЛНЕНО` |
 | Service identity ID (без секрета) | `НЕ ЗАПОЛНЕНО` | `НЕ ЗАПОЛНЕНО` |
 | TLS trust: CA, SAN, chain | `НЕ ПРОВЕРЕНО` | `НЕ ПРОВЕРЕНО` |
-| SOURCE public signing key fingerprint, доверенный TARGET | `НЕ ЗАПОЛНЕНО` | `НЕ ЗАПОЛНЕНО` |
-| Наличие SOURCE private key на TARGET | — | `NOT RUN` (ожидается отсутствие) |
+| Bundle v2 unsigned: подпись/trust не используются | `NOT RUN` | `NOT RUN` |
+| Legacy key material на TARGET | — | `NOT RUN` (ожидается отсутствие) |
 
-### 2.3. Delivery triplet и chain-of-custody
+### 2.3. Unsigned delivery и chain-of-custody
 
 | Поле | Значение | Evidence |
 | --- | --- | --- |
@@ -185,12 +185,11 @@ Gate проверяет **физическую** передачу signed deliver
 | Bundle filename | `НЕ ЗАПОЛНЕНО` | download record |
 | Bundle SHA-256 | `НЕ ЗАПОЛНЕНО` | `.sha256` |
 | Sidecar SHA-256 совпал с bundle | `NOT RUN` | сравнение |
-| Signed handoff `.htp-handoff.json` присутствует | `NOT RUN` | файл |
-| Handoff Ed25519 signature доверена TARGET | `NOT RUN` | verification result |
-| SOURCE fingerprint в handoff совпал с доверенным | `NOT RUN` | сравнение |
+| Legacy `.htp-handoff.json` отсутствует | `NOT RUN` | файл |
+| Canonical manifest per-artifact SHA-256 проверены TARGET | `NOT RUN` | verification result |
 | Носитель/канал передачи | `НЕ ЗАПОЛНЕНО` | custody record |
 | Chain-of-custody: кто/когда/кому передал | `НЕ ЗАПОЛНЕНО` | подписанная ведомость |
-| Verify-before-import (handoff `VERIFIED`) | `NOT RUN` | UI/API status |
+| Verify-before-import (Bundle v2 `READY`) | `NOT RUN` | UI/API status |
 | TARGET receipt: immutable, привязан к operation | `NOT RUN` | receipt path/hash |
 | Source digest = target digest | `NOT RUN` | digest comparison |
 
@@ -206,7 +205,7 @@ Gate проверяет **физическую** передачу signed deliver
 | Idempotent replay того же bundle | `SAME`/`SKIPPED`, без перепубликации | `NOT RUN` | replay record |
 | Conflict с другим digest | Default deny, без mutation | `NOT RUN` | conflict record |
 | Receipt/history/audit сохранены и неизменяемы | Присутствуют, retention соблюдён | `NOT RUN` | receipt |
-| SOURCE private key не попал в TARGET/bundle | Подтверждено отсутствие | `NOT RUN` | inventory check |
+| Legacy/private key material не попал в TARGET/bundle | Подтверждено отсутствие | `NOT RUN` | inventory check |
 
 ### 2.5. Negative cases Gate B
 
@@ -214,21 +213,21 @@ Gate проверяет **физическую** передачу signed deliver
 | --- | --- | --- | --- |
 | Tampered bundle (изменён payload) | Отклонение до registry mutation | `NOT RUN` | код отказа |
 | Tampered/отсутствующий `.sha256` sidecar | Отклонение | `NOT RUN` | код отказа |
-| Подделанный handoff / неизвестный signer | `UNTRUSTED`/`MISMATCH`, импорт заблокирован | `NOT RUN` | статус handoff |
+| Legacy signed Bundle v1 / `.htp-handoff.json` | `legacy_bundle_unsupported`, импорт заблокирован | `NOT RUN` | код отказа |
 | Неверный CA/TLS trust | Отказ без bypass | `NOT RUN` | код отказа |
 | Replay с изменённым digest | `CONFLICT`, без overwrite | `NOT RUN` | conflict record |
 | Partial failure / потеря соединения | Без ложного успешного receipt, recovery по процедуре | `NOT RUN` | operation status |
-| Попытка импорта без физического handoff | Заблокирована | `NOT RUN` | код отказа |
+| Попытка импорта без `.sha256` sidecar | Discovery игнорирует, импорт заблокирован | `NOT RUN` | код/статус |
 
 ### 2.6. Обязательные артефакты Gate B
 
-- паспорт SOURCE/TARGET §2.2 с реальными версиями/edition и fingerprint;
-- delivery triplet: bundle, `.sha256`, signed handoff (публичные файлы) + их SHA-256;
+- паспорт SOURCE/TARGET §2.2 с реальными версиями/edition;
+- unsigned delivery: bundle, `.sha256` (публичные файлы) + их SHA-256;
 - подписанная chain-of-custody ведомость носителя;
-- handoff verification result и TARGET receipt с operation ID;
+- Bundle v2 verification result и TARGET receipt с operation ID;
 - digest comparison SOURCE/TARGET;
 - redacted transcript replay/conflict и negative cases;
-- подтверждение отсутствия SOURCE private key и credentials противоположного контура;
+- подтверждение отсутствия legacy/private key material и credentials противоположного контура;
 - подписи §2.8.
 
 ### 2.7. Критерии PASS Gate B
@@ -346,8 +345,8 @@ Gate проверяет корпоративный Nexus разных верси
 
 | Проверка | Ожидание | Статус | Evidence |
 | --- | --- | --- | --- |
-| SOURCE Preview → export `COMPLETED` | Signed triplet | `NOT RUN` | operation ID |
-| Физический browser handoff `READY` | Verify до import | `NOT RUN` | статус |
+| SOURCE Preview → export `COMPLETED` | Unsigned Bundle v2 (archive+`.sha256`) | `NOT RUN` | operation ID |
+| Офлайн перенос + TARGET intake `READY` | Verify до import | `NOT RUN` | статус |
 | TARGET destination plan `NEW` | Только hosted import | `NOT RUN` | plan |
 | Target digest + immutable receipt | Совпали с source | `NOT RUN` | receipt |
 | Replay `SAME`/`SKIPPED` | Без перепубликации | `NOT RUN` | replay record |
@@ -372,7 +371,7 @@ Gate проверяет корпоративный Nexus разных верси
 3. Per-repository ACL изолированы: отказ одного repo не ломает другой, скрытые имена не утекают.
 4. Multi-repo Docker и Helm HTTP работают; Helm OCI не используется; proxy/group read-only.
 5. No-overwrite гарантия против внешнего writer подтверждена негативным тестом.
-6. Signed handoff, receipt и digest проверены; replay/conflict/tamper fail-closed.
+6. Bundle v2 per-artifact SHA-256, receipt и digest проверены; replay/conflict/tamper fail-closed.
 7. Подписи operator, security и owner получены.
 
 ### 3.11. Подписи Gate C
@@ -399,7 +398,7 @@ Gate проверяет корпоративный Nexus разных верси
 ## 5. Связанные документы
 
 - [Testing/CI](testing.md) — какие проверки автоматизированы и что остаётся внешним.
-- [Signed physical handoff](physical-handoff.md) — triplet, custody и verify-before-import.
+- [Bundle v2](offline-bundle-v2.md) — unsigned delivery, custody и verify-before-import.
 - [Security](security.md) — trust boundaries и граница гарантии no-overwrite.
 - [Offline lifecycle](offline-lifecycle.md) — backup/restore/upgrade контракт.
 - [Deferred tasks](deferred-tasks.md) и [ROADMAP](../ROADMAP.md) — границы релиза и внешние blockers.

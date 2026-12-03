@@ -50,7 +50,6 @@ function preview(): ImportPreview {
     source_delivery_id: 'DELIVERY-PROJECT-CREATE',
     bundle_sha256: 'c'.repeat(64),
     bundle_size_bytes: 4096,
-    signing_key_fingerprint: 'd'.repeat(64),
     verified_at: '2026-09-15T10:00:00Z',
     checksum_verified: true,
     signature_verified: true,

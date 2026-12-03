@@ -667,13 +667,8 @@ class ImportDestinationPlanOrchestrator(ImportPreviewProjectionOrchestrator):
                     "import_preview_not_ready",
                     "Verified preview отсутствует",
                 )
-            preview = ImportPreviewResponse.model_validate_json(
-                operation.import_preview_json
-            )
-            if preview.signing_key_fingerprint:
-                # Only legacy signed previews carry a signer; Bundle v2 is
-                # unsigned and never re-checks trust on import start.
-                self._require_preview_signer_trusted(preview)
+            # Validate the persisted preview is readable before starting import.
+            ImportPreviewResponse.model_validate_json(operation.import_preview_json)
             policy = self._policy_object(operation)
             persisted = self._plan_from_policy(policy)
             if persisted is None or persisted.plan_id != plan.plan_id:

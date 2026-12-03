@@ -1,7 +1,7 @@
-"""Real Nexus classic Helm chart via signed SOURCE bundle, browser handoff and TARGET receipt.
+"""Real Nexus classic Helm chart via unsigned Bundle v2 SOURCE delivery and TARGET receipt.
 
 This is an opt-in disposable integration test. Two independent Portal instances
-share no database or signing private key; Nexus hosts separate Helm repositories.
+share no database or key material; Nexus hosts separate Helm repositories.
 """
 
 from __future__ import annotations
@@ -17,10 +17,9 @@ import pytest
 from fastapi.testclient import TestClient
 from test_nexus_helm_http import chart_bytes
 from test_nexus_legacy_e2e import make_settings, seeded_schema2_image
-from test_nexus_source_e2e import _settings as source_settings
 from test_nexus_target_e2e import TARGET_REGISTRY_URL, _app, _auth, _terminal
 
-from app.config import PortalContour
+from app.config import PortalContour, Settings
 from app.services.nexus_helm_http import NexusHelmHttpService
 from app.services.nexus_service import ImageReference, NexusService
 
@@ -30,6 +29,27 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def source_settings(tmp_path: Path):
+    # Opt-in E2E fixture with distinct SOURCE/TARGET data roots. Bundle v2 is
+    # unsigned, so neither a signing private key nor trusted public keys exist.
+    data = tmp_path / "data"
+    return Settings(
+        _env_file=None,
+        portal_contour=PortalContour.SOURCE,
+        database_url=f"sqlite:///{tmp_path / 'nexus-helm.db'}",
+        jwt_secret="nexus-helm-e2e-jwt-secret-1234567890",
+        harbor_url="https://unreachable-harbor.invalid",
+        operation_workspace_root=data / "tmp" / "operations",
+        operation_disk_reserve_bytes=0,
+        skopeo_payload_root=data,
+        skopeo_temp_root=data / "tmp" / "skopeo",
+        helm_workspace_root=data / "packages",
+        helm_temp_root=data / "tmp" / "helm",
+        bundle_payload_root=data,
+        bundle_temp_root=data / "tmp" / "bundles",
+        bundle_outgoing_root=data / "outgoing",
+        bundle_extract_root=data / "incoming" / "verified",
+    )
 def _helm_service(password: str) -> NexusHelmHttpService:
     service = NexusHelmHttpService.__new__(NexusHelmHttpService)
     service.base_url = os.environ["HTP_NEXUS_HELM_HTTPS_URL"]
@@ -42,7 +62,7 @@ def _helm_service(password: str) -> NexusHelmHttpService:
     return service
 
 
-def test_real_helm_signed_browser_handoff_to_target_receipt(tmp_path: Path) -> None:
+def test_real_helm_unsigned_delivery_to_target_receipt(tmp_path: Path) -> None:
     password = Path(os.environ["HTP_NEXUS_E2E_PASSWORD_FILE"]).read_text().strip()
     source_http = _helm_service(password)
     chart = tmp_path / "htp-bundle-2.1.0.tgz"
@@ -90,14 +110,7 @@ def test_real_helm_signed_browser_handoff_to_target_receipt(tmp_path: Path) -> N
 
     filename = metadata["archive_name"]
     sidecar = (source.bundle_outgoing_root / f"{filename}.sha256").read_bytes()
-    handoff = (
-        source.bundle_outgoing_root
-        / f"{metadata['delivery_id']}.htp-handoff.json"
-    ).read_bytes()
     target_seed = source_settings(tmp_path / "target")
-    public = (source.bundle_trusted_public_keys_dir / "source.pem").read_bytes()
-    (target_seed.bundle_trusted_public_keys_dir / "source.pem").write_bytes(public)
-    target_seed.bundle_signing_private_key_file.unlink()
     target = target_seed.model_copy(update={
         "portal_contour": PortalContour.TARGET,
         "import_staging_root": tmp_path / "target" / "data" / "incoming" / "staged",
@@ -110,7 +123,6 @@ def test_real_helm_signed_browser_handoff_to_target_receipt(tmp_path: Path) -> N
     handoff_headers = {
         "x-htp-bundle-filename": filename,
         "x-htp-sidecar-base64": base64.b64encode(sidecar).decode("ascii"),
-        "x-htp-handoff-base64": base64.b64encode(handoff).decode("ascii"),
     }
 
     with TestClient(target_app) as client:
@@ -135,7 +147,7 @@ def test_real_helm_signed_browser_handoff_to_target_receipt(tmp_path: Path) -> N
             f"/api/imports/{operation_id}/preview", headers=headers
         )
         assert verified.status_code == 200, verified.text
-        assert verified.json()["signature_verified"] is True
+        assert verified.json()["signature_verified"] is False
         assert verified.json()["checksum_verified"] is True
         assert verified.json()["artifacts"][0]["expected_digest"] == digest
 
@@ -220,7 +232,7 @@ def test_real_mixed_docker_and_classic_helm_signed_bundle_to_target(
 ) -> None:
     """One signed bundle must move two different Nexus protocols without OCI.
 
-    Distinct Portal DBs, private/source signing key only, browser download,
+    Distinct Portal DBs, unsigned Bundle v2, browser download,
     one TARGET plan with two repository mappings, receipt, and replay.
     """
     password = Path(os.environ["HTP_NEXUS_E2E_PASSWORD_FILE"]).read_text().strip()
@@ -283,14 +295,7 @@ def test_real_mixed_docker_and_classic_helm_signed_bundle_to_target(
 
     filename = metadata["archive_name"]
     sidecar = (source.bundle_outgoing_root / f"{filename}.sha256").read_bytes()
-    handoff = (
-        source.bundle_outgoing_root
-        / f"{metadata['delivery_id']}.htp-handoff.json"
-    ).read_bytes()
     target_seed = source_settings(tmp_path / "target-mixed")
-    public = (source.bundle_trusted_public_keys_dir / "source.pem").read_bytes()
-    (target_seed.bundle_trusted_public_keys_dir / "source.pem").write_bytes(public)
-    target_seed.bundle_signing_private_key_file.unlink()
     target = target_seed.model_copy(update={
         "portal_contour": PortalContour.TARGET,
         "import_staging_root": tmp_path / "target-mixed" / "data" / "incoming" / "staged",
@@ -304,7 +309,6 @@ def test_real_mixed_docker_and_classic_helm_signed_bundle_to_target(
     handoff_headers = {
         "x-htp-bundle-filename": filename,
         "x-htp-sidecar-base64": base64.b64encode(sidecar).decode("ascii"),
-        "x-htp-handoff-base64": base64.b64encode(handoff).decode("ascii"),
     }
     with TestClient(target_app) as client:
         headers = _auth(client)

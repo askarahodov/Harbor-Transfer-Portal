@@ -70,15 +70,6 @@ async function mountSettings(overrides: Partial<typeof transferSettings> = {}) {
     if (url === '/harbor/connection') {
       return Promise.resolve(response({ connected: true, version: '2.13.0', auth_mode: 'basic' }))
     }
-    if (url === '/settings/keys') {
-      return Promise.resolve(
-        response({
-          contour: 'SOURCE',
-          signing_key: { configured: true, fingerprint: `sha256:${'a'.repeat(64)}` },
-          trusted_keys: [],
-        }),
-      )
-    }
     return Promise.resolve(response(safeSettings))
   })
   const wrapper = mount(SettingsView)
@@ -116,8 +107,12 @@ describe('Harbor settings view', () => {
     expect(wrapper.text()).toContain('Revision 3')
     expect(wrapper.text()).toContain('First-run readiness')
     expect(wrapper.text()).toContain('Harbor: доступен')
-    expect(wrapper.text()).toContain('Signing identity: готова')
-    expect(wrapper.text()).toContain('Trust package: можно скачать')
+    expect(wrapper.text()).toContain('Readiness: готов')
+    // Signing & Trust management is gone in Portal 2.0.
+    expect(wrapper.text()).not.toContain('Signing identity')
+    expect(wrapper.text()).not.toContain('Trust package')
+    const requestedUrls = vi.mocked(apiClient.get).mock.calls.map((call) => call[0])
+    expect(requestedUrls).not.toContain('/settings/keys')
   })
 
   it('switches readiness to the live runtime contour without remounting', async () => {
@@ -144,21 +139,6 @@ describe('Harbor settings view', () => {
       if (url === '/harbor/connection') {
         return Promise.resolve(response({ connected: true, version: '2.13.0', auth_mode: 'basic' }))
       }
-      if (url === '/settings/keys') {
-        return Promise.resolve(
-          runtime.contour === 'TARGET'
-            ? response({
-                contour: 'TARGET',
-                signing_key: null,
-                trusted_keys: [{ fingerprint: `sha256:${'b'.repeat(64)}`, enabled: true }],
-              })
-            : response({
-                contour: 'SOURCE',
-                signing_key: { configured: true, fingerprint: `sha256:${'a'.repeat(64)}` },
-                trusted_keys: [],
-              }),
-        )
-      }
       return Promise.resolve(
         response({
           ...safeSettings,
@@ -169,16 +149,14 @@ describe('Harbor settings view', () => {
 
     const wrapper = mount(SettingsView)
     await flushPromises()
-    expect(wrapper.text()).toContain('Signing identity: готова')
-    expect(wrapper.text()).toContain('Trust package: можно скачать')
+    expect(wrapper.text()).toContain('Readiness: готов')
 
     runtime.setContour('TARGET')
     await flushPromises()
 
     expect(wrapper.text()).toContain('TARGET')
-    expect(wrapper.text()).toContain('SOURCE trust: 1 active key(s)')
-    expect(wrapper.text()).toContain('Import readiness: готов')
-    expect(wrapper.text()).not.toContain('Signing identity: готова')
+    expect(wrapper.text()).toContain('Readiness: готов')
+    expect(wrapper.text()).not.toContain('Signing identity')
   })
 
   it('saves only non-secret Harbor settings through PATCH', async () => {

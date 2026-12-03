@@ -33,7 +33,6 @@ def _build_app(tmp_path: Path):
             bundle_extract_root=tmp_path / "verified",
             bundle_temp_root=tmp_path / "bundles",
             bundle_payload_root=tmp_path,
-            bundle_trusted_public_keys_dir=tmp_path / "trusted",
         )
     )
     with app.state.session_factory() as session:

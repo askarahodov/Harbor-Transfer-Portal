@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { apiClient } from '@/api/client'
 import * as exportsApi from '@/api/exports'
-import { useAuthStore } from '@/stores/auth'
 import { useRuntimeStore } from '@/stores/runtime'
 
 import ExportView from './ExportView.vue'
@@ -275,45 +274,24 @@ describe('SOURCE export wizard view', () => {
     wrapper.unmount()
   })
 
-  it('lets an admin generate missing signing identity and continue export', async () => {
+  it('does not offer signing identity recovery when export fails', async () => {
     mockHappyPath()
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
-    vi.mocked(exportsApi.startExport)
-      .mockRejectedValueOnce({
-        isAxiosError: true,
-        response: {
-          status: 409,
-          data: {
-            detail: {
-              code: 'bundle_signing_key_not_configured',
-              message: 'SOURCE signing identity не настроена',
-            },
+    vi.mocked(exportsApi.startExport).mockRejectedValueOnce({
+      isAxiosError: true,
+      response: {
+        status: 409,
+        data: {
+          detail: {
+            code: 'export_harbor_profile_required',
+            message: 'Harbor profile обязателен',
           },
         },
-      })
-      .mockResolvedValueOnce({
-        operation_id: 42,
-        delivery_id: 'DELIVERY-20260911-ABCDEF',
-        status: 'CREATED',
-      })
-    const generate = vi.spyOn(apiClient, 'post').mockResolvedValue({
-      data: { action: 'generated', fingerprint: `sha256:${'c'.repeat(64)}` },
-      status: 201,
-      statusText: 'Created',
-      headers: {},
-      config: { headers: {} },
+      },
     })
+    const generate = vi.spyOn(apiClient, 'post')
 
     const runtime = useRuntimeStore(pinia)
     runtime.setContour('SOURCE')
-    const auth = useAuthStore(pinia)
-    auth.user = {
-      id: 1,
-      username: 'admin',
-      role: 'admin',
-      is_active: true,
-    }
-
     const wrapper = mount(ExportView, {
       global: {
         plugins: [pinia],
@@ -332,14 +310,10 @@ describe('SOURCE export wizard view', () => {
     await button(wrapper, 'Запустить экспорт').trigger('click')
     await flushPromises()
 
-    expect(wrapper.text()).toContain('SOURCE signing identity не настроена')
-    await button(wrapper, 'Создать identity и продолжить экспорт').trigger('click')
-    await flushPromises()
-
-    expect(window.confirm).toHaveBeenCalledOnce()
-    expect(generate).toHaveBeenCalledWith('/settings/keys/signing/generate')
-    expect(exportsApi.startExport).toHaveBeenCalledTimes(2)
-    expect(wrapper.text()).toContain('Bundle готов к физическому переносу')
+    expect(wrapper.text()).toContain('Harbor profile обязателен')
+    // Signing identity recovery was removed with signing in Portal 2.0.
+    expect(wrapper.text()).not.toContain('Создать identity')
+    expect(generate).not.toHaveBeenCalledWith('/settings/keys/signing/generate')
   })
 
   it('shows unknown OCI references for diagnostics without export controls', async () => {

@@ -124,10 +124,8 @@ case "${1:-}" in
             : > "$FAKE_DOCKER_FAIL_STATE"
             if [ "${FAKE_DOCKER_MUTATE_ON_FAILED_UP:-0}" = 1 ] && [ -n "${FAKE_DOCKER_VOLUME_DIR:-}" ]; then
               printf 'migrated-new-schema\n' > "$FAKE_DOCKER_VOLUME_DIR/marker.txt"
-              printf 'rotated-by-failed-upgrade\n' > "$FAKE_DOCKER_VOLUME_DIR/keys/source-signing-private.pem"
-              rm -f "$FAKE_DOCKER_VOLUME_DIR/keys/source-signing-pending-private.pem"
-              rm -f "$FAKE_DOCKER_VOLUME_DIR/keys/trusted-source/old.pem"
-              rm -f "$FAKE_DOCKER_VOLUME_DIR/keys/trusted-source/new.pem"
+              printf 'rotated-by-failed-upgrade\n' > "$FAKE_DOCKER_VOLUME_DIR/keys/registry-credential.bin"
+              rm -f "$FAKE_DOCKER_VOLUME_DIR/keys/legacy-source-signing-private.pem"
             fi
             exit 17
           fi
@@ -148,17 +146,18 @@ export PATH="$FAKE_BIN:$PATH"
 export FAKE_DOCKER_LOG="$FAKE_LOG"
 
 FAKE_VOLUME="$TMP/fake-volume"
-mkdir -p "$FAKE_VOLUME/keys/trusted-source"
+# Signing/trust was removed in 2.0 (#636). Only legacy files from an older
+# install (plus a current registry credential) may remain on the volume; they
+# must survive backup/restore unchanged and must not block the upgrade.
+mkdir -p "$FAKE_VOLUME/keys/legacy"
 printf 'fake persistent volume snapshot\n' > "$FAKE_VOLUME/marker.txt"
-printf 'active-private-key\n' > "$FAKE_VOLUME/keys/source-signing-private.pem"
-printf 'pending-private-key\n' > "$FAKE_VOLUME/keys/source-signing-pending-private.pem"
-printf 'old-public-key\n' > "$FAKE_VOLUME/keys/trusted-source/old.pem"
-printf 'new-public-key\n' > "$FAKE_VOLUME/keys/trusted-source/new.pem"
+printf 'registry-credential\n' > "$FAKE_VOLUME/keys/registry-credential.bin"
+printf 'legacy-private-key\n' > "$FAKE_VOLUME/keys/legacy/source-signing-private.pem"
+printf 'legacy-public-key\n' > "$FAKE_VOLUME/keys/legacy/trusted-source.pem"
 chmod 0600 \
-  "$FAKE_VOLUME/keys/source-signing-private.pem" \
-  "$FAKE_VOLUME/keys/source-signing-pending-private.pem" \
-  "$FAKE_VOLUME/keys/trusted-source/old.pem" \
-  "$FAKE_VOLUME/keys/trusted-source/new.pem"
+  "$FAKE_VOLUME/keys/registry-credential.bin" \
+  "$FAKE_VOLUME/keys/legacy/source-signing-private.pem" \
+  "$FAKE_VOLUME/keys/legacy/trusted-source.pem"
 export FAKE_DOCKER_VOLUME_DIR="$FAKE_VOLUME"
 
 SOURCE_REVISION=$(git -C "$ROOT" rev-parse --verify HEAD 2>/dev/null || printf 'unknown')
@@ -235,14 +234,12 @@ grep -Fx 'CUSTOM_SETTING=preserve-me' "$PREVIOUS/.env" >/dev/null || \
   fail 'automatic rollback did not restore previous configuration'
 grep -Fx 'fake persistent volume snapshot' "$FAKE_VOLUME/marker.txt" >/dev/null || \
   fail 'automatic rollback did not restore pre-upgrade persistent state'
-grep -Fx 'active-private-key' "$FAKE_VOLUME/keys/source-signing-private.pem" >/dev/null || \
-  fail 'automatic rollback did not restore active SOURCE signing key'
-grep -Fx 'pending-private-key' "$FAKE_VOLUME/keys/source-signing-pending-private.pem" >/dev/null || \
-  fail 'automatic rollback did not restore pending SOURCE signing key'
-grep -Fx 'old-public-key' "$FAKE_VOLUME/keys/trusted-source/old.pem" >/dev/null || \
-  fail 'automatic rollback did not restore old TARGET trust key'
-grep -Fx 'new-public-key' "$FAKE_VOLUME/keys/trusted-source/new.pem" >/dev/null || \
-  fail 'automatic rollback did not restore new TARGET trust key'
+grep -Fx 'registry-credential' "$FAKE_VOLUME/keys/registry-credential.bin" >/dev/null || \
+  fail 'automatic rollback did not restore registry credential'
+grep -Fx 'legacy-private-key' "$FAKE_VOLUME/keys/legacy/source-signing-private.pem" >/dev/null || \
+  fail 'automatic rollback did not preserve legacy signing key file'
+grep -Fx 'legacy-public-key' "$FAKE_VOLUME/keys/legacy/trusted-source.pem" >/dev/null || \
+  fail 'automatic rollback did not preserve legacy trust key file'
 
 backup_fail=$(find "$TMP/backups-fail" -maxdepth 1 -type f -name '*.tar.gz' | head -n 1)
 [ -n "$backup_fail" ] && [ -f "$backup_fail" ] || fail 'failed upgrade did not create pre-upgrade backup'
@@ -263,12 +260,11 @@ grep -Fx "PORTAL_VERSION=$OLD_VERSION" "$BACKUP_EXTRACT/.env" >/dev/null || \
 tar -tzf "$BACKUP_EXTRACT/portal-data.tar.gz" | grep -F './marker.txt' >/dev/null || \
   fail 'backup does not contain the persistent-volume snapshot archive'
 for member in \
-  './keys/source-signing-private.pem' \
-  './keys/source-signing-pending-private.pem' \
-  './keys/trusted-source/old.pem' \
-  './keys/trusted-source/new.pem'; do
+  './keys/registry-credential.bin' \
+  './keys/legacy/source-signing-private.pem' \
+  './keys/legacy/trusted-source.pem'; do
   tar -tzf "$BACKUP_EXTRACT/portal-data.tar.gz" | grep -Fx "$member" >/dev/null || \
-    fail "backup dropped key lifecycle material: $member"
+    fail "backup dropped persistent volume material: $member"
 done
 
 backup_line=$(grep -n '^run ' "$FAKE_LOG" | head -n 1 | cut -d: -f1)
@@ -322,10 +318,9 @@ rollback_failed_backup=$(find "$TMP/backups-rollback-fail" -maxdepth 1 -type f -
 
 # Successful upgrade must preserve every setting except PORTAL_VERSION.
 printf 'fake persistent volume snapshot\n' > "$FAKE_VOLUME/marker.txt"
-printf 'active-private-key\n' > "$FAKE_VOLUME/keys/source-signing-private.pem"
-printf 'pending-private-key\n' > "$FAKE_VOLUME/keys/source-signing-pending-private.pem"
-printf 'old-public-key\n' > "$FAKE_VOLUME/keys/trusted-source/old.pem"
-printf 'new-public-key\n' > "$FAKE_VOLUME/keys/trusted-source/new.pem"
+printf 'registry-credential\n' > "$FAKE_VOLUME/keys/registry-credential.bin"
+printf 'legacy-private-key\n' > "$FAKE_VOLUME/keys/legacy/source-signing-private.pem"
+printf 'legacy-public-key\n' > "$FAKE_VOLUME/keys/legacy/trusted-source.pem"
 : > "$FAKE_LOG"
 PORTAL_BACKUP_DIR="$TMP/backups-ok" sh "$KIT_OK/upgrade.sh" "$PREVIOUS" >/dev/null
 grep -Fx "PORTAL_VERSION=$NEW_VERSION" "$KIT_OK/.env" >/dev/null || \
@@ -406,27 +401,23 @@ sed 's/^CUSTOM_SETTING=.*/CUSTOM_SETTING=changed-after-backup/' "$KIT_OK/.env" >
 chmod 0600 "$KIT_OK/.env.changed"
 mv "$KIT_OK/.env.changed" "$KIT_OK/.env"
 : > "$FAKE_LOG"
-printf 'mutated\n' > "$FAKE_VOLUME/keys/source-signing-private.pem"
+printf 'mutated\n' > "$FAKE_VOLUME/keys/registry-credential.bin"
 rm -f \
-  "$FAKE_VOLUME/keys/source-signing-pending-private.pem" \
-  "$FAKE_VOLUME/keys/trusted-source/old.pem" \
-  "$FAKE_VOLUME/keys/trusted-source/new.pem"
+  "$FAKE_VOLUME/keys/legacy/source-signing-private.pem" \
+  "$FAKE_VOLUME/keys/legacy/trusted-source.pem"
 
 sh "$KIT_OK/restore.sh" "$restore_backup" --confirm-restore "$KIT_OK" >/dev/null
 
-grep -Fx 'active-private-key' "$FAKE_VOLUME/keys/source-signing-private.pem" >/dev/null || \
-  fail 'restore did not recover active SOURCE signing key'
-grep -Fx 'pending-private-key' "$FAKE_VOLUME/keys/source-signing-pending-private.pem" >/dev/null || \
-  fail 'restore did not recover pending SOURCE signing key'
-grep -Fx 'old-public-key' "$FAKE_VOLUME/keys/trusted-source/old.pem" >/dev/null || \
-  fail 'restore did not recover old TARGET overlap trust key'
-grep -Fx 'new-public-key' "$FAKE_VOLUME/keys/trusted-source/new.pem" >/dev/null || \
-  fail 'restore did not recover new TARGET overlap trust key'
+grep -Fx 'registry-credential' "$FAKE_VOLUME/keys/registry-credential.bin" >/dev/null || \
+  fail 'restore did not recover registry credential'
+grep -Fx 'legacy-private-key' "$FAKE_VOLUME/keys/legacy/source-signing-private.pem" >/dev/null || \
+  fail 'restore did not recover legacy signing key file'
+grep -Fx 'legacy-public-key' "$FAKE_VOLUME/keys/legacy/trusted-source.pem" >/dev/null || \
+  fail 'restore did not recover legacy trust key file'
 for key_file in \
-  "$FAKE_VOLUME/keys/source-signing-private.pem" \
-  "$FAKE_VOLUME/keys/source-signing-pending-private.pem" \
-  "$FAKE_VOLUME/keys/trusted-source/old.pem" \
-  "$FAKE_VOLUME/keys/trusted-source/new.pem"; do
+  "$FAKE_VOLUME/keys/registry-credential.bin" \
+  "$FAKE_VOLUME/keys/legacy/source-signing-private.pem" \
+  "$FAKE_VOLUME/keys/legacy/trusted-source.pem"; do
   mode=$(stat -c '%a' "$key_file")
   [ "$mode" = 600 ] || fail "restore changed restrictive key permissions for $key_file: $mode"
 done

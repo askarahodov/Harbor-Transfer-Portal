@@ -27,7 +27,6 @@ class _RetrySourceSnapshot:
     import_storage_key: str | None
     import_intake_mode: str | None
     source_delivery_id: str | None
-    bundle_signing_key_fingerprint: str | None
 
 
 class ImportRetryService:
@@ -122,7 +121,6 @@ class ImportRetryService:
                 import_storage_key=original.import_storage_key,
                 import_intake_mode=original.import_intake_mode,
                 source_delivery_id=original.source_delivery_id,
-                bundle_signing_key_fingerprint=original.bundle_signing_key_fingerprint,
             )
 
         # Fail before creating retry history if the original physical bundle is gone
@@ -151,7 +149,6 @@ class ImportRetryService:
                 import_storage_key=snapshot.import_storage_key,
                 import_intake_mode=snapshot.import_intake_mode,
                 source_delivery_id=snapshot.source_delivery_id,
-                bundle_signing_key_fingerprint=snapshot.bundle_signing_key_fingerprint,
                 total_artifacts=len(preview.artifacts),
                 progress_current=0,
                 progress_total=len(preview.artifacts),

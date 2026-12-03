@@ -15,8 +15,6 @@ from threading import Event
 from unittest.mock import MagicMock
 
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 from test_nexus_legacy_e2e import REGISTRY_URL, make_settings, seeded_schema2_image
 
@@ -40,21 +38,6 @@ pytestmark = pytest.mark.skipif(
 
 def _settings(tmp_path: Path) -> Settings:
     data = tmp_path / "data"
-    signing = data / "keys" / "source-private.pem"
-    trusted = data / "keys" / "trusted"
-    signing.parent.mkdir(parents=True)
-    trusted.mkdir(parents=True)
-    key = Ed25519PrivateKey.generate()
-    signing.write_bytes(key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption(),
-    ))
-    signing.chmod(0o600)
-    (trusted / "source.pem").write_bytes(key.public_key().public_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo,
-    ))
     return Settings(
         _env_file=None,
         portal_contour=PortalContour.SOURCE,
@@ -76,12 +59,10 @@ def _settings(tmp_path: Path) -> Settings:
         bundle_temp_root=data / "tmp" / "bundles",
         bundle_outgoing_root=data / "outgoing",
         bundle_extract_root=data / "incoming" / "verified",
-        bundle_signing_private_key_file=signing,
-        bundle_trusted_public_keys_dir=trusted,
     )
 
 
-def test_real_source_api_signed_bundle_and_browser_ticket(
+def test_real_source_api_unsigned_bundle_and_browser_ticket(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     password = Path(os.environ["HTP_NEXUS_E2E_PASSWORD_FILE"]).read_text(
@@ -216,9 +197,9 @@ def test_real_source_api_signed_bundle_and_browser_ticket(
         assert metadata["sha256"]
         assert metadata["archive_size"] > 0
 
+        # Bundle v2 is unsigned: the legacy signed-handoff endpoint is gone.
         handoff = client.get(f"/api/exports/{operation_id}/handoff", headers=auth)
-        assert handoff.status_code == 200, handoff.text
-        assert handoff.headers["content-type"].startswith("application/json")
+        assert handoff.status_code == 404, handoff.text
 
         no_ticket = client.get(f"/api/exports/{operation_id}/download")
         assert no_ticket.status_code == 401
@@ -337,7 +318,7 @@ def test_real_source_api_signed_bundle_and_browser_ticket(
     assert verified.manifest.source.registry == REGISTRY_URL
     assert verified.manifest.source.harbor is None
     assert verified.manifest.artifacts[0].source_digest == expected
-    # Guard the exact Docker namespace after preview -> materialization -> signing.
+    # Guard the exact Docker namespace after preview -> materialization -> bundling.
     assert verified.manifest.artifacts[0].repository == "htp-e2e/source"
     with tarfile.open(archive, "r:gz") as packed:
         manifest_file = packed.extractfile("manifest.json")

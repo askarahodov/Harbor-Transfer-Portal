@@ -2,7 +2,7 @@
 
 **Статус:** актуальная эксплуатационная инструкция baseline **v1.0.0** для универсального runtime `SOURCE`/`TARGET`, включая shipped offline installation kit.
 
-Этот документ описывает администрирование одной установки Harbor Transfer Portal: offline install, runtime role, local Harbor, users/RBAC, credentials/CA, signing/trust keys, transfer policies, persistent data и lifecycle. Пошаговый operator flow SOURCE → physical transfer → TARGET описан в [user-guide.md](user-guide.md). Полный contract переключения роли — [runtime-mode.md](runtime-mode.md). Нормативный переносимый формат задаёт [Offline Bundle Protocol v1](offline-bundle-v1.md), security model — [security.md](security.md).
+Этот документ описывает администрирование одной установки Harbor Transfer Portal: offline install, runtime role, local Harbor, users/RBAC, credentials/CA, (бывшие) signing/trust keys, transfer policies, persistent data и lifecycle. Пошаговый operator flow SOURCE → physical transfer → TARGET описан в [user-guide.md](user-guide.md). Полный contract переключения роли — [runtime-mode.md](runtime-mode.md). Нормативный переносимый формат задаёт [Offline Bundle Protocol v1](offline-bundle-v1.md), security model — [security.md](security.md).
 
 Фактическая структура экрана **Настройки** — Harbor profiles, readiness, default Harbor, credential/CA, keys, transfer policies, retention и TARGET mapping defaults — описана отдельно в [settings.md](settings.md).
 
@@ -34,8 +34,8 @@ Helm HTTP требует отдельного профиля с точным rep
 
 Один и тот же Harbor Transfer Portal deployment поддерживает обе runtime-роли:
 
-- `SOURCE` — export workspace и SOURCE signing semantics;
-- `TARGET` — import workspace и TARGET trust semantics.
+- `SOURCE` — export workspace и unsigned Bundle v2 (ADR-010);
+- `TARGET` — import workspace и per-artifact SHA-256 verification.
 
 Role **не выбирает удалённый Harbor**. Одна installation знает только настроенный локальный Harbor, не хранит credentials противоположного Harbor и не создаёт сетевой путь между физически изолированными контурами. В реальном air-gap процессе на разных площадках обычно остаются отдельные installations, но software/deployment больше не фиксируется навсегда как SOURCE или TARGET.
 
@@ -87,7 +87,7 @@ PORTAL_CONTOUR=TARGET ./install.sh
 
 Installer проверяет internal checksums, Docker Engine/Compose, architecture и disk capacity, выполняет `docker load`, проверяет exact local image identity и запускает Compose только с bundled images (`--no-build --pull never`). `.env` создаётся локально, JWT secret генерируется на площадке; существующий regular `.env` не перезаписывается молча.
 
-Release kit **не содержит** Harbor credentials, JWT secret, SOURCE private key, TARGET trust material, SQLite DB, receipts/history или backup archives.
+Release kit **не содержит** Harbor credentials, JWT secret, signing/trust keys (удалены в 2.0), SQLite DB, receipts/history или backup archives.
 
 Полная installation/lifecycle процедура: [deploy/offline/README.md](../deploy/offline/README.md).
 
@@ -101,11 +101,9 @@ Release kit **не содержит** Harbor credentials, JWT secret, SOURCE pri
 - достаточный disk capacity;
 - local Harbor текущей установки;
 - отдельный Harbor service account;
-- для SOURCE role — Ed25519 signing private key;
-- для TARGET role — trusted SOURCE public key(s);
 - утверждённый physical transfer process/media.
 
-В universal installation обе категории key material могут физически присутствовать в persistent storage, но backend никогда не смешивает их semantics: SOURCE signing использует только private signing key, TARGET verification — только explicit trusted public keys. Подробнее: [universal-mode-key-isolation.md](universal-mode-key-isolation.md).
+Signing private key и trusted public keys в 2.0 **не требуются**: Bundle v2 unsigned, а TARGET проверяет per-artifact SHA-256 и структуру архива. Legacy key material из 1.x остаётся в `data/keys/` как аудит и не используется.
 
 Runtime закрытого контура не должен зависеть от internet/CDN. Не выполняйте `docker compose build`, `npm install`, `pip install` или image pull как часть штатной offline установки.
 
@@ -159,7 +157,7 @@ Backend entrypoint применяет Alembic migrations до запуска API
 
 | Роль | Возможности |
 |---|---|
-| `admin` | settings, users, policies, signing/trust keys, административные операции |
+| `admin` | settings, users, policies, административные операции |
 | `operator` | SOURCE export, TARGET intake/import, разрешённые operation actions |
 | `viewer` | read-only dashboard/history/reports |
 
@@ -245,66 +243,29 @@ HARBOR_MANAGED_CA_FILE=./data/secrets/harbor-ca.pem
 
 `HARBOR_VERIFY_TLS=false` не является штатным исправлением x509/private-CA ошибки. Harbor TLS и Browser ↔ Portal HTTPS — независимые trust boundaries; `PORTAL_BROWSER_SCHEME` не изменяет Harbor verification.
 
-## 9. SOURCE signing key
+## 9. Signing и trust — удалены (Portal 2.0)
 
-SOURCE создаёт Bundle v1 и хранит Ed25519 private key только локально.
+В Portal 2.0 нет Ed25519-подписи bundle и управления trust-ключами. Offline Bundle v2
+(**unsigned**) доказывает только целостность: per-artifact **SHA-256** в
+`manifest.json` и readiness `.sha256` sidecar. Это подтверждает, что payload не
+изменён относительно manifest, и **не подтверждает** подлинность источника. Подробнее:
+[offline-bundle-v2.md](offline-bundle-v2.md) и [ADR-010](adr/ADR-010-native-simple-2.0.md).
 
-Для новой установки рекомендуемый путь — **Settings → Signing и trust keys → Создать signing identity**. Backend сам генерирует Ed25519 private key, сохраняет его server-side с restrictive permissions и показывает только public fingerprint.
+Что изменилось при обновлении:
 
-После этого admin скачивает **SOURCE trust package** (`.htp-trust.tar.gz`). В нём только public material: public PEM, identity metadata и fingerprint. Private key туда не входит.
+- Из Settings удалён экран **Signing & Trust**, а из API — `/api/settings/keys/*`
+  (генерация/загрузка ключей, rotation, trust packages, trusted SOURCE keys).
+- Существующие файлы ключей в `data/keys/` и исторические signing/receipt поля
+  **не удаляются автоматически**: они игнорируются новым workflow и остаются
+  аудиторским материалом. Резервная копия может содержать их как legacy-данные.
+- История операций и receipts сохраняются. Записи, созданные в 1.x, могут
+  содержать legacy signing-метаданные; новые операции их не пишут.
 
-Trust package можно перенести в TARGET на разрешённой USB-флешке/съёмном
-носителе. Для первого bootstrap полный `sha256:...` fingerprint SOURCE
-передайте **отдельным доверенным каналом** и сверьте в TARGET UI. Не считайте
-файл fingerprint, лежащий на той же флешке, независимым доказательством
-происхождения ключа.
+Переносите только пару `<delivery>.htp.tar.gz` + `<delivery>.htp.tar.gz.sha256`.
+Импорт подписанного Bundle v1 отклоняется ошибкой `legacy_bundle_unsupported` —
+выполните повторный экспорт из SOURCE 2.0.
 
-Ручная генерация через OpenSSL остаётся advanced-вариантом для controlled rotation/import существующей identity:
-
-```bash
-umask 077
-openssl genpkey -algorithm ED25519 -out source-signing-private.pem
-openssl pkey -in source-signing-private.pem -pubout -out source-signing-public.pem
-```
-
-UI показывает status/fingerprint, но не возвращает private key после сохранения. Backend валидирует Ed25519, нормализует key и хранит его с restrictive permissions.
-
-Private key нельзя передавать:
-
-- в Offline Bundle;
-- на TARGET;
-- в release kit;
-- в Git/logs/issues/chats;
-- как постоянный command-line argument.
-
-Rotation выполняется только staged-flow: **Подготовить rotation → перенести pending trust package → TARGET проверяет package подписью уже trusted old SOURCE key → убедиться, что old+new enabled → Активировать pending key**. Pending package содержит public identity и Ed25519 endorsement от текущего active SOURCE key; private key не переносится. Прямая замена уже настроенного active private key запрещена.
-
-## 10. TARGET trusted SOURCE keys
-
-TARGET хранит только public keys:
-
-```text
-BUNDLE_TRUSTED_PUBLIC_KEYS_DIR=./data/keys/trusted-source
-```
-
-Для первичной настройки admin выбирает **Импортировать SOURCE trust package**,
-вводит полный expected SOURCE fingerprint, полученный отдельно от USB/media, и
-подтверждает enrollment. TARGET проверяет allowlist archive, Ed25519 public key,
-metadata и exact expected fingerprint до изменения trust set. Без expected
-fingerprint fresh TARGET первый trust не создаёт.
-
-При плановой rotation expected fingerprint вручную не требуется: pending package
-подписан текущим SOURCE active key, а TARGET проверяет endorsement против уже
-enabled trusted public key. Unknown/disabled endorser или invalid signature
-отклоняются. Повторный импорт уже известной identity идемпотентен.
-
-Через UI также можно вручную добавить/заменить, enable/disable и удалить Ed25519 public key по fingerprint. Private/malformed/oversized material отклоняется.
-
-Trust package/public key должен поступать по утверждённому организационному каналу. Перед disable/remove старого key Portal показывает impact: historical imports, enabled-key count и READY/in-flight operations. Retirement блокируется, пока незавершённые imports зависят от этого fingerprint.
-
-Подробнее: [key-management.md](key-management.md).
-
-## 11. Transfer policies и limits
+## 10. Transfer policies и limits
 
 Admin Settings поддерживает runtime policies, включая:
 
@@ -320,7 +281,7 @@ Admin Settings поддерживает runtime policies, включая:
 
 Подробнее: [transfer-policies.md](transfer-policies.md).
 
-## 12. Persistent data
+## 11. Persistent data
 
 Release Compose использует stable named volume `harbor-transfer-portal_portal-data`, монтируемый в `/app/data`.
 
@@ -360,7 +321,7 @@ History, receipt, checksum/size metadata и audit events после physical cle
 
 Подробнее: [storage-retention.md](storage-retention.md).
 
-## 13. Backup
+## 12. Backup
 
 Для offline installation используйте shipped:
 
@@ -372,14 +333,15 @@ Backup включает `.env` и persistent `/app/data`, следователь
 
 - SQLite/history/audit state, включая authoritative runtime mode и `runtime.portal_mode_version`;
 - Harbor managed secret/CA;
-- SOURCE private key и/или TARGET trust set, если они настроены на universal instance;
+- legacy signing/trust файлы в `data/keys/`, если они остались от установки 1.x
+  (2.0 их не использует, но backup сохраняет без изменений — см. раздел 9);
 - receipts и другую retained metadata.
 
-Такой archive является sensitive secret backup. Храните его отдельно от release kit и публичного trust material.
+Такой archive является sensitive secret backup. Храните его отдельно от release kit.
 
 Script создаёт internal/external checksums и использует локальный backend image без network pull.
 
-## 14. Restore
+## 13. Restore
 
 Restore выполняется matching-version kit и требует explicit confirmation:
 
@@ -393,7 +355,7 @@ Restore выполняется matching-version kit и требует explicit c
 
 Restore не является автоматическим Alembic downgrade. Для recovery сначала восстановите matching version, подтвердите health и runtime mode, затем выполняйте штатный upgrade.
 
-## 15. Upgrade
+## 14. Upgrade
 
 Распакуйте новый kit отдельно и выполните из него:
 
@@ -405,7 +367,7 @@ Upgrade сначала создаёт обязательный pre-upgrade backu
 
 При startup failure configuration возвращается к предыдущей версии, но уже применённая DB migration может требовать restore pre-upgrade backup. Автоматический database rollback не обещается. Persistent runtime mode переживает штатный upgrade; installation без runtime metadata bootstrap-ит его один раз из `PORTAL_CONTOUR` при первом startup новой версии.
 
-## 16. Uninstall
+## 15. Uninstall
 
 Безопасный uninstall:
 
@@ -423,23 +385,26 @@ PORTAL_CONFIRM_PURGE=DELETE_PORTAL_DATA ./uninstall.sh --purge-data
 
 Даже purge не удаляет `.env` и release files автоматически.
 
-## 17. SOURCE → TARGET штатный workflow
+## 16. SOURCE → TARGET штатный workflow
 
 После admin configuration operator работает через browser. На universal instance текущая role выбирается runtime switcher; при физически раздельных контурах каждая installation всё равно взаимодействует только со своим local Harbor.
 
-Для первого обмена admin сначала выполняет trust bootstrap: SOURCE создаёт signing identity и скачивает `.htp-trust.tar.gz`; package переносится на разрешённом USB/media, а полный SHA-256 fingerprint SOURCE передаётся TARGET отдельным доверенным каналом. TARGET admin вводит expected fingerprint и импортирует identity только при exact match. First-run readiness в Settings показывает Harbor + identity/trust state.
+Trust bootstrap (signing identity, `.htp-trust.tar.gz`, expected fingerprint) в 2.0
+не требуется: Bundle v2 unsigned, а TARGET проверяет per-artifact SHA-256 и
+структуру архива. First-run readiness в Settings показывает только состояние
+Harbor profile.
 
 После bootstrap штатный operator flow:
 
 1. в `SOURCE` role `/export`: выбирает точные image/chart versions из local Harbor;
 2. проверяет preview/digests;
 3. запускает export и ждёт `COMPLETED`;
-4. скачивает `.htp.tar.gz` и `.sha256`;
-5. физически переносит файлы по утверждённой процедуре;
+4. скачивает `.htp.tar.gz` и readiness `.sha256`;
+5. физически переносит оба файла по утверждённой процедуре;
 6. переключает принимающий Portal в `TARGET` role (если это universal single-instance scenario) и открывает `/import`;
-7. TARGET выполняет upload archive или discovery готовой archive+sidecar пары;
-8. TARGET проверяет archive/schema/signature/checksums до mutation;
-9. перед mutation повторно проверяются signer trust, destination-plan integrity и final TARGET state;
+7. TARGET выполняет upload archive (+ sidecar) или discovery готовой archive+sidecar пары;
+8. TARGET проверяет archive structure, canonical manifest, per-artifact SHA-256 и checksums до mutation;
+9. перед mutation повторно проверяются destination-plan integrity и final TARGET state;
 10. operator анализирует `NEW/SAME/CONFLICT/UNKNOWN/ERROR` и запускает допустимый import;
 11. проверяет receipt/history/CSV/PDF reports.
 
@@ -447,13 +412,13 @@ PORTAL_CONFIRM_PURGE=DELETE_PORTAL_DATA ./uninstall.sh --purge-data
 
 Подробности: [user-guide.md](user-guide.md) и [runtime-mode.md](runtime-mode.md).
 
-## 18. Restart и interrupted operations
+## 17. Restart и interrupted operations
 
 Resume середины Skopeo/Helm subprocess после restart baseline v1 не поддерживает. Active interrupted operations reconciles в safe terminal state; SOURCE cleanup не должен оставлять ready-looking partial publication. TARGET `READY` может сохраняться, пока mutation не началась.
 
 Выбранный runtime mode и monotonic revision сохраняются в SQLite и переживают restart. Не определяйте operation state по text logs — источник истины persisted DB state/API.
 
-## 19. Release identity v1.0.0
+## 18. Release identity v1.0.0
 
 Оператор видит version в UI; `/api/health` возвращает ту же runtime version. SOURCE Bundle записывает `source.portal_version`.
 
@@ -461,7 +426,7 @@ Release tooling fail-closed проверяет согласованность ar
 
 Release notes: [release-notes-v1.0.0.md](release-notes-v1.0.0.md). Changelog: [CHANGELOG.md](../CHANGELOG.md).
 
-## 20. Release qualification
+## 19. Release qualification
 
 Release-critical behavior покрывается двумя слоями. CI автоматически проверяет:
 

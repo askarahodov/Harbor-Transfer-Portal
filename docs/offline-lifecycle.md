@@ -32,7 +32,7 @@
 PORTAL_BACKUP_DIR=/secure/offline-backups ./backup.sh
 ```
 
-Backup **содержит секреты**: JWT secret, portal-managed Harbor credential/CA, SOURCE private signing key или TARGET trust material могут находиться в `.env` и `/app/data`. Поэтому backup не является переносимым публичным release artifact. Храните его как secret backup с ограниченным доступом. Release builder никогда не включает каталог `backups/` в install archive.
+Backup **содержит секреты**: JWT secret, portal-managed Harbor credential/CA и (от установки 1.x) legacy key material могут находиться в `.env` и `/app/data`. Поэтому backup не является переносимым публичным release artifact. Храните его как secret backup с ограниченным доступом. Release builder никогда не включает каталог `backups/` в install archive.
 
 Runtime role и `runtime.portal_mode_version` хранятся в SQLite внутри `/app/data`, поэтому корректный backup сохраняет authoritative runtime mode вместе с остальным persistent state. `PORTAL_CONTOUR` в `.env` остаётся bootstrap metadata, а не источником текущей роли после инициализации базы.
 
@@ -103,8 +103,7 @@ Upgrade выполняет операции в таком порядке:
 - SQLite schema/state до возможной forward Alembic migration;
 - authoritative runtime mode;
 - Harbor credential/CA;
-- SOURCE active и pending signing private keys;
-- TARGET overlap trust set;
+- legacy signing/trust файлы в `data/keys/`, если они остались от 1.x;
 - остальные данные `/app/data`.
 
 Rollback выполняется matching-version local images с `--pull never --network none`; network helper или registry не нужны.

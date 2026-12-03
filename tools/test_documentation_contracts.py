@@ -511,14 +511,15 @@ class DocumentationContractTests(unittest.TestCase):
         self.assertIn("py -3 tools/dev.py up", contributing)
         self.assertIn("не требует GNU Make, WSL, Git Bash или выполнения PowerShell scripts", contributing)
 
-    def test_project_passport_uses_signed_delivery_triplet(self) -> None:
+    def test_project_passport_uses_unsigned_v2_delivery(self) -> None:
         passport = self.read("docs/project-passport.md")
 
         self.assertIn("Выбрать SOURCE Harbor profile", passport)
         self.assertIn("Выбрать TARGET Harbor profile", passport)
-        self.assertIn("три файла одной delivery", passport)
-        self.assertIn("signed `*.htp-handoff.json`", passport)
-        self.assertIn("**delivery triplet**", passport)
+        self.assertIn("unsigned delivery", passport)
+        self.assertIn("`*.htp.tar.gz.sha256`", passport)
+        self.assertNotIn("delivery triplet", passport)
+        self.assertNotIn("signed `*.htp-handoff.json`", passport)
         self.assertIn("несколько именованных Harbor profiles", passport)
 
     def test_release_notes_follow_current_language_handoff_and_multiharbor_contract(self) -> None:
@@ -547,26 +548,29 @@ class DocumentationContractTests(unittest.TestCase):
         self.assertIn("operation-bound profile", security)
         self.assertIn("**Legacy fallback Harbor**", security)
 
-    def test_import_discovery_requires_signed_delivery_triplet(self) -> None:
+    def test_import_discovery_documents_unsigned_v2_pair_and_legacy_rejection(
+        self,
+    ) -> None:
         import_doc = self.read("docs/import-orchestration.md")
         troubleshooting = self.read("docs/troubleshooting.md")
         policies = self.read("docs/transfer-policies.md")
+        bundle_v2 = self.read("docs/offline-bundle-v2.md")
 
-        self.assertNotIn("claim готовых archive + `.sha256` pairs", import_doc)
-        self.assertIn("полный **triplet**", import_doc)
-        self.assertIn("<delivery>.htp-handoff.json", import_doc)
-        self.assertIn("signed handoff", import_doc)
+        self.assertNotIn("полный **triplet**", import_doc)
+        self.assertNotIn("signed SOURCE/policy projection", import_doc)
+        self.assertIn("unsigned", import_doc)
+        self.assertIn("`legacy_bundle_unsupported`", import_doc)
 
-        self.assertNotIn("готовую пару archive + `.sha256`", troubleshooting)
-        self.assertIn("physical delivery triplet", troubleshooting)
-        self.assertIn("<delivery>.htp-handoff.json", troubleshooting)
+        self.assertIn("unsigned", troubleshooting)
+        self.assertIn("`legacy_bundle_unsupported`", troubleshooting)
+        self.assertNotIn("physical delivery triplet", troubleshooting)
 
-        self.assertNotIn(
-            "archive + `.sha256` в incoming directory",
-            policies,
-        )
-        self.assertIn("**delivery triplet**", policies)
-        self.assertIn("signed `.htp-handoff.json`", policies)
+        self.assertNotIn("**delivery triplet**", policies)
+        self.assertIn("`<delivery>.htp.tar.gz`", policies)
+        self.assertIn("`<delivery>.htp.tar.gz.sha256`", policies)
+
+        self.assertIn("unsigned", bundle_v2)
+        self.assertIn("`legacy_bundle_unsupported`", bundle_v2)
 
     def test_deployment_and_qualification_docs_use_current_handoff_flow(self) -> None:
         deploy = self.read("deploy/README.md")

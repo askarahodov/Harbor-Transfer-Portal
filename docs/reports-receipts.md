@@ -64,7 +64,7 @@ Authorization и terminal-state policy совпадают с CSV. PDF содер
 - summary counts;
 - persisted artifact outcomes, source/target digests и safe errors;
 - для mapped import — SOURCE identity и actual TARGET reference отдельными колонками плюс destination plan id;
-- для import — доступные SOURCE metadata, signing-key fingerprint и persisted checksum/signature/schema verification flags.
+- для import — доступные SOURCE metadata и persisted checksum/schema verification flags; legacy signing-key fingerprint из 1.x показывается только как legacy-аудит, если он есть.
 
 Helm identity выводится как `repository/chart:version`; chart name не теряется при отображении SOURCE. Длинный TARGET reference может визуально переноситься внутри PDF cell; перенос является только layout и не изменяет сохранённое значение.
 

@@ -10,13 +10,10 @@ import {
 } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { apiClient } from '@/api/client'
 import {
   apiErrorInfo,
   createExportDownloadTicket,
   navigateToExportDownload,
-  downloadExportHandoff,
-  getExportHandoffRecord,
   inspectExactNexusImage,
   getNexusInventory,
   listNexusHelmCharts,
@@ -36,13 +33,11 @@ import NexusDockerBrowser from '@/components/NexusDockerBrowser.vue'
 import WizardStepper from '@/components/WizardStepper.vue'
 import { buildArtifactRows } from '@/presentation/artifacts'
 import { formatBytes, shortDigest as formatShortDigest } from '@/presentation/format'
-import { useAuthStore } from '@/stores/auth'
 import { useExportWizardStore } from '@/stores/exportWizard'
 import { useRuntimeStore } from '@/stores/runtime'
 
 const wizard = useExportWizardStore()
 const runtime = useRuntimeStore()
-const auth = useAuthStore()
 const exactRepository = ref('')
 const exactReference = ref('')
 const exactResult = ref<ExactNexusInspection | null>(null)
@@ -315,8 +310,6 @@ watch(() => wizard.selectedHarborProfileId, () => {
 })
 
 const downloadError = ref<string | null>(null)
-const printHandoffBusy = ref(false)
-const signingRecoveryBusy = ref(false)
 const now = ref(Date.now())
 let clock: ReturnType<typeof setInterval> | null = null
 
@@ -401,34 +394,6 @@ function kindLabel(kind: string): string {
 }
 
 
-async function generateIdentityAndContinueExport(): Promise<void> {
-  if (auth.user?.role !== 'admin' || signingRecoveryBusy.value) return
-  if (
-    !window.confirm(
-      'Создать SOURCE signing identity и продолжить экспорт? Private key останется только на этом сервере.',
-    )
-  ) {
-    return
-  }
-
-  signingRecoveryBusy.value = true
-  try {
-    await apiClient.post('/settings/keys/signing/generate')
-    wizard.clearError()
-    await wizard.start()
-  } catch (reason) {
-    const info = apiErrorInfo(reason, 'Не удалось создать SOURCE signing identity.')
-    if (info.code === 'signing_key_already_configured') {
-      wizard.clearError()
-      await wizard.start()
-    } else {
-      wizard.error = info
-    }
-  } finally {
-    signingRecoveryBusy.value = false
-  }
-}
-
 async function downloadBundle(): Promise<void> {
   if (!wizard.operation || !wizard.bundle) return
   const operationId = wizard.operation.id
@@ -459,103 +424,6 @@ function downloadSidecar(): void {
   URL.revokeObjectURL(href)
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&apos;')
-}
-
-async function printHandoffRecord(): Promise<void> {
-  if (!wizard.operation || printHandoffBusy.value) return
-  const popup = window.open('', '_blank')
-  if (!popup) {
-    downloadError.value = 'Браузер заблокировал окно печати handoff.'
-    return
-  }
-  popup.opener = null
-  printHandoffBusy.value = true
-  downloadError.value = null
-  try {
-    const record = await getExportHandoffRecord(wizard.operation.id)
-    const rows = record.payload.files
-      .map(
-        (item) =>
-          `<tr><td>${escapeHtml(item.role)}</td><td>${escapeHtml(item.name)}</td><td>${item.size_bytes}</td><td><code>${escapeHtml(item.sha256)}</code></td></tr>`,
-      )
-      .join('')
-    popup.document.write(`<!doctype html>
-<html lang="ru">
-<head>
-<meta charset="utf-8">
-<title>Handoff ${escapeHtml(record.payload.delivery_id)}</title>
-<style>
-body{font-family:Arial,sans-serif;margin:32px;color:CanvasText}
-h1{font-size:22px}
-dl{display:grid;grid-template-columns:180px 1fr;gap:8px 16px}
-dt{font-weight:700}
-dd{margin:0}
-table{width:100%;border-collapse:collapse;margin-top:24px}
-th,td{border:1px solid ButtonBorder;padding:8px;text-align:left;vertical-align:top}
-code{word-break:break-all;font-size:11px}
-.signatures{margin-top:40px;display:grid;grid-template-columns:1fr 1fr;gap:48px}
-.line{border-bottom:1px solid CanvasText;height:32px}
-@media print{button{display:none}}
-</style>
-</head>
-<body>
-<h1>Harbor Transfer Portal — ведомость физической передачи</h1>
-<dl>
-<dt>Delivery ID</dt><dd>${escapeHtml(record.payload.delivery_id)}</dd>
-<dt>SOURCE signer</dt><dd><code>${escapeHtml(record.payload.signing_key_fingerprint)}</code></dd>
-<dt>Создано UTC</dt><dd>${escapeHtml(record.payload.created_at)}</dd>
-<dt>Создал</dt><dd>${escapeHtml(record.payload.created_by)}</dd>
-<dt>Schema</dt><dd>${escapeHtml(record.payload.schema_version)}</dd>
-</dl>
-<table>
-<thead><tr><th>Role</th><th>Файл</th><th>Размер, bytes</th><th>SHA-256</th></tr></thead>
-<tbody>${rows}</tbody>
-</table>
-<div class="signatures">
-<div><div class="line"></div><p>SOURCE передал / дата</p></div>
-<div><div class="line"></div><p>TARGET принял / дата</p></div>
-</div>
-<button onclick="window.print()">Печать</button>
-</body>
-</html>`)
-    popup.document.close()
-    popup.focus()
-  } catch (error) {
-    popup.close()
-    downloadError.value = apiErrorInfo(
-      error,
-      'Не удалось подготовить печатную handoff-ведомость.',
-    ).message
-  } finally {
-    printHandoffBusy.value = false
-  }
-}
-
-async function downloadHandoff(): Promise<void> {
-  if (!wizard.operation || !wizard.bundle) return
-  downloadError.value = null
-  try {
-    const blob = await downloadExportHandoff(wizard.operation.id)
-    const href = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = href
-    anchor.download = `${wizard.bundle.delivery_id}.htp-handoff.json`
-    anchor.click()
-    URL.revokeObjectURL(href)
-  } catch (error) {
-    downloadError.value = apiErrorInfo(
-      error,
-      'Не удалось скачать signed physical handoff.',
-    ).message
-  }
-}
 
 onMounted(async () => {
   if (!runtime.contour) {
@@ -616,20 +484,6 @@ onBeforeUnmount(() => {
         <div>
           <strong>{{ wizard.error.message }}</strong>
           <p class="error-code">Код: {{ wizard.error.code }}</p>
-          <div v-if="wizard.error.code === 'bundle_signing_key_not_configured'" class="signing-recovery">
-            <button
-              v-if="auth.user?.role === 'admin'"
-              class="secondary-button secondary-button--compact"
-              type="button"
-              :disabled="signingRecoveryBusy"
-              @click="generateIdentityAndContinueExport"
-            >
-              Создать identity и продолжить экспорт
-            </button>
-            <p v-else>
-              SOURCE signing identity может создать только администратор в настройках Portal.
-            </p>
-          </div>
         </div>
       </div>
 
@@ -1094,11 +948,8 @@ onBeforeUnmount(() => {
         :bundle="wizard.bundle"
         :operation="wizard.operation"
         :download-error="downloadError"
-        :print-handoff-busy="printHandoffBusy"
         @download-bundle="downloadBundle"
         @download-sidecar="downloadSidecar"
-        @download-handoff="downloadHandoff"
-        @print-handoff="printHandoffRecord"
         @reset="wizard.startNewExport"
       />
     </template>
@@ -1195,8 +1046,6 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .notice--warning { background: var(--color-warning-surface); color: var(--color-warning-text); }
 .notice--danger { background: var(--color-danger-surface); color: var(--color-danger-text); }
 .error-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-.signing-recovery { display: grid; justify-items: start; gap: var(--space-2); margin-top: var(--space-3); }
-.signing-recovery p { margin: 0; }
 .actions { align-items: center; }
 .actions--end { justify-content: flex-end; }
 .primary-button, .secondary-button, .danger-button { min-height: var(--control-height-large); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); border-radius: var(--radius-md); padding: 0 var(--space-4); font: inherit; font-weight: 700; cursor: pointer; }

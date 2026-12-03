@@ -21,7 +21,7 @@ Harbor SOURCE
     ↓
 Harbor Transfer Portal в SOURCE role
     ↓
-подписанный offline bundle
+unsigned offline Bundle v2
     ↓
 разрешённый физический носитель
     ↓
@@ -40,7 +40,7 @@ Harbor TARGET
 
 ### Администратор
 
-Настраивает локальные Harbor profiles, пользователей, политики передачи, ключи подписи/доверия и эксплуатационные параметры Portal.
+Настраивает локальные Harbor profiles, пользователей, политики передачи и эксплуатационные параметры Portal.
 
 ### Наблюдатель
 
@@ -68,11 +68,11 @@ Harbor TARGET
 5. Проверить состав будущей поставки, версии и digest.
 6. Запустить export.
 7. Дождаться успешного завершения.
-8. Скачать **три файла одной delivery**: `*.htp.tar.gz`, соответствующий `*.sha256` и signed `*.htp-handoff.json`.
+8. Скачать **unsigned delivery**: `*.htp.tar.gz` и readiness `*.htp.tar.gz.sha256`.
 
 ### 2. Физический перенос
 
-Скопировать **delivery triplet** — archive, `.sha256` и signed `.htp-handoff.json` — вместе на разрешённый носитель и перенести их в TARGET-контур по действующей организационной процедуре. Не переименовывайте и не редактируйте файлы по отдельности.
+Скопировать **unsigned delivery** — archive и `.htp.tar.gz.sha256` — вместе на разрешённый носитель и перенести их в TARGET-контур по действующей организационной процедуре. Не переименовывайте и не редактируйте файлы по отдельности.
 
 Portal не управляет физическим носителем и не заменяет правила информационной безопасности организации.
 
@@ -81,8 +81,8 @@ Portal не управляет физическим носителем и не �
 1. Войти в Portal.
 2. Убедиться, что текущая runtime role — **TARGET**.
 3. Выбрать TARGET Harbor profile.
-4. Передать Portal все три файла полученной delivery.
-5. Дождаться проверки signed handoff, checksum, структуры/canonical manifest и Ed25519 signature Bundle v1.
+4. Передать Portal оба файла полученной delivery (archive + `.sha256`).
+5. Дождаться проверки структуры archive, canonical `manifest.json` и per-artifact SHA-256 (Bundle v2 unsigned).
 6. Просмотреть состав пакета и состояния `NEW`, `SAME`, `CONFLICT`, `UNKNOWN`, `ERROR`.
 7. Запустить разрешённый import.
 8. Проверить итоговый результат, receipt, History и при необходимости скачать отчёт.
@@ -96,21 +96,17 @@ Portal не управляет физическим носителем и не �
 - **container images** из Harbor;
 - **Helm OCI charts** из Harbor.
 
-Пакет передачи является не произвольным архивом, а версионированным форматом доставки со служебным manifest, контрольными суммами и электронной подписью.
+Пакет передачи является не произвольным архивом, а версионированным форматом доставки (Bundle v2) со служебным canonical `manifest.json` и per-artifact SHA-256. Формат **unsigned**: подписи и управления ключами в 2.0 нет.
 
 ## Как Portal защищает передачу
 
 Безопасность строится из нескольких независимых проверок.
 
-### Подпись
-
-SOURCE подписывает manifest пакета. TARGET доверяет только заранее настроенным открытым ключам SOURCE. Подпись нужна для проверки происхождения и подлинности данных.
-
 ### Контрольные суммы
 
-SHA-256 используется для обнаружения повреждения или изменения содержимого пакета.
+SHA-256 используется для обнаружения повреждения или изменения содержимого пакета: целого archive (readiness sidecar) и каждого артефакта в `manifest.json`.
 
-Контрольная сумма сама по себе не доказывает, кто создал пакет, поэтому она не заменяет электронную подпись.
+Контрольная сумма сама по себе не доказывает, кто создал пакет. Bundle v2 **unsigned**, поэтому подлинность источника обеспечивается организационным контролем физического носителя и канала передачи, а не криптографической подписью.
 
 ### Проверка структуры пакета
 
@@ -142,7 +138,7 @@ SHA-256 используется для обнаружения поврежде�
 - не использует прямую Harbor-to-Harbor replication через границу изоляции;
 - не хранит credentials противоположного контура;
 - не отключает TLS verification незаметно для администратора;
-- не заменяет signature одной только SHA-256 checksum;
+- не выдаёт SHA-256 за доказательство подлинности источника (Bundle v2 unsigned);
 - не перезаписывает конфликтующий artifact автоматически;
 - не заменяет организационные правила обращения с физическими носителями;
 - не делает непроверенный, отменённый или частично созданный bundle «успешной поставкой».
@@ -156,7 +152,6 @@ SHA-256 используется для обнаружения поврежде�
 - локального change/release approval;
 - проверки поддерживаемой инфраструктуры и storage;
 - безопасной настройки Harbor credentials и private CA;
-- provisioning SOURCE signing identity и TARGET trusted public keys;
 - проверки backup/restore и организационного порядка физического переноса.
 
 Release identity и ограничения текущей версии описаны в [release-notes-v1.0.0.md](release-notes-v1.0.0.md).
@@ -171,7 +166,6 @@ Release identity и ограничения текущей версии опис�
 | **Bundle / пакет** | Файл поставки с артефактами и данными для их проверки |
 | **Digest** | Криптографический идентификатор содержимого OCI-артефакта |
 | **SHA-256** | Контрольная сумма для проверки целостности |
-| **Подпись** | Проверка того, что manifest создан доверенным SOURCE |
 | **CONFLICT** | В TARGET есть та же ссылка/версия, но с другим содержимым |
 | **Receipt** | Зафиксированный результат приёма/импорта поставки |
 
@@ -180,7 +174,7 @@ Release identity и ограничения текущей версии опис�
 Для работы с продуктом:
 
 - [user-guide.md](user-guide.md) — пошаговый SOURCE → physical transfer → TARGET для operator/viewer;
-- [admin-guide.md](admin-guide.md) — Harbor, users, CA, policies, keys, backup/restore и эксплуатация;
+- [admin-guide.md](admin-guide.md) — Harbor, users, CA, policies, backup/restore и эксплуатация;
 - [../deploy/offline/README.md](../deploy/offline/README.md) — установка и lifecycle versioned offline kit;
 - [troubleshooting.md](troubleshooting.md) — диагностика проблем;
 - [security.md](security.md) — trust/security model.
@@ -189,7 +183,7 @@ Release identity и ограничения текущей версии опис�
 
 - [README](../README.md) — входная страница проекта и developer quick start;
 - [architecture.md](architecture.md) — текущие components, boundaries, data flows и status реализации;
-- [offline-bundle-v1.md](offline-bundle-v1.md) — нормативный Bundle v1 contract;
+- [offline-bundle-v2.md](offline-bundle-v2.md) — нормативный unsigned Bundle v2 contract;
 - [testing.md](testing.md) — scoped tests и release qualification gates;
 - [README карты документации](README.md) — приоритет источников и полный индекс;
 - [harbor-transfer-portal.md](harbor-transfer-portal.md) — исторический design reference; не определяет current runtime/protocol/security behavior.

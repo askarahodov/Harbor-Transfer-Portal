@@ -9,7 +9,6 @@ server-side validation и там, где это предусмотрено, от
 Связанные подробные документы:
 
 - [Harbor profiles](harbor-profiles.md);
-- [Signing и trusted-key management](key-management.md);
 - [Политики переноса](transfer-policies.md);
 - [Storage retention](storage-retention.md);
 - [Руководство администратора](admin-guide.md).
@@ -20,7 +19,7 @@ Route `/settings` доступен только роли `admin`. Огранич
 скрытие экрана во frontend не является security boundary.
 
 В заголовке Settings отображается текущий runtime contour. SOURCE/TARGET влияет прежде
-всего на readiness и key-management controls, но не превращает Settings в отдельную
+всего на readiness, но не превращает Settings в отдельную
 конфигурацию другого физического Harbor.
 
 ## Профили реестров Nexus :id=rc-registry-profiles
@@ -93,9 +92,7 @@ Legacy fallback сохраняется для backward compatibility и адми
 
 Карточка **First-run readiness** проверяет минимальные условия текущего runtime contour:
 
-- доступность Harbor;
-- в SOURCE — наличие signing identity;
-- в TARGET — наличие хотя бы одного enabled trusted SOURCE key.
+- доступность Harbor выбранного профиля; дополнительных ключей в 2.0 не требуется.
 
 Кнопка **Обновить readiness** повторно запрашивает backend state. Readiness — это
 операционная подсказка; конкретная export/import mutation всё равно выполняет собственные
@@ -128,17 +125,6 @@ profile. Существующее значение не выдаётся обр�
 
 Secrets и CA paths не должны попадать в screenshots, issue, audit metadata или
 repository files.
-
-## Signing и trust keys :id=keys
-
-`KeyManagementPanel` меняет доступные действия в зависимости от contour.
-
-В SOURCE admin управляет signing identity и staged rotation. В TARGET admin управляет
-trusted SOURCE public keys и trust-package enrollment.
-
-Private SOURCE signing key через normal API/UI не возвращается. Полный lifecycle,
-confirmation requirements и overlap rotation описаны в
-[key-management.md](key-management.md).
 
 ## Политики переноса :id=transfer-policies
 
@@ -209,7 +195,7 @@ error message и не должен подменяться frontend optimistic st
 - malformed mapping line отклоняется;
 - credential должен быть непустым;
 - CA должен пройти backend validation;
-- key/trust mutation может требовать explicit confirmation.
+- изменения credential/CA могут требовать explicit confirmation.
 
 При ошибке сначала исправляйте указанное server-side condition, а не изменяйте persistent
 SQLite/files вручную.
@@ -218,7 +204,6 @@ SQLite/files вручную.
 
 - [Руководство администратора](admin-guide.md)
 - [Harbor profiles](harbor-profiles.md)
-- [Signing и trusted-key management](key-management.md)
 - [Политики переноса](transfer-policies.md)
 - [Storage retention](storage-retention.md)
 - [Runtime mode](runtime-mode.md)

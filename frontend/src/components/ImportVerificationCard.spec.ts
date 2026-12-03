@@ -42,7 +42,6 @@ function preview(): ImportPreview {
     source_delivery_id: 'DELIVERY-1',
     bundle_sha256: 'a'.repeat(64),
     bundle_size_bytes: 4096,
-    signing_key_fingerprint: 'b'.repeat(64),
     verified_at: '2026-09-22T07:00:00Z',
     bundle_filename: 'bundle.htp.tar.gz',
     intake_mode: 'upload',
@@ -65,7 +64,7 @@ describe('ImportVerificationCard', () => {
       props: {
         operation: operation('VERIFYING'),
         preview: null,
-        phaseLabel: 'Криптографическая проверка пакета',
+        phaseLabel: 'Проверка целостности пакета',
         activeFilename: 'bundle.htp.tar.gz',
         activeSize: 4096,
         canCancel: true,
@@ -96,7 +95,8 @@ describe('ImportVerificationCard', () => {
 
     expect(wrapper.text()).toContain('подтверждена')
     expect(wrapper.text()).toContain('совместима')
-    expect(wrapper.text()).toContain('подпись доверена')
+    expect(wrapper.text()).not.toContain('подпись доверена')
+    expect(wrapper.text()).not.toContain('Ed25519')
     expect(wrapper.find('button.button--danger').exists()).toBe(false)
   })
 

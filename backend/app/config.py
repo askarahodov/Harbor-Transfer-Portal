@@ -94,17 +94,6 @@ class Settings(BaseSettings):
     bundle_temp_root: Path = Path("./data/tmp/bundles")
     bundle_outgoing_root: Path = Path("./data/outgoing")
     bundle_extract_root: Path = Path("./data/incoming/verified")
-    bundle_signing_private_key_file: Path = Path("./data/keys/source-signing-private.pem")
-    bundle_pending_signing_private_key_file: Path = Path(
-        "./data/keys/source-signing-pending-private.pem"
-    )
-    bundle_trusted_public_keys_dir: Path = Path("./data/keys/trusted-source")
-    bundle_key_material_max_bytes: int = Field(default=65_536, ge=1024, le=1_048_576)
-    bundle_trust_package_max_bytes: int = Field(
-        default=131_072,
-        ge=4096,
-        le=1_048_576,
-    )
     bundle_max_archive_bytes: int = Field(
         default=50 * 1024**3,
         ge=1,
@@ -119,7 +108,6 @@ class Settings(BaseSettings):
     bundle_max_path_bytes: int = Field(default=512, ge=64, le=4096)
     bundle_max_metadata_bytes: int = Field(default=2 * 1024**2, ge=4096, le=16 * 1024**2)
     bundle_max_compression_ratio: float = Field(default=200.0, ge=1.0, le=10_000.0)
-    bundle_max_trusted_keys: int = Field(default=32, ge=1, le=256)
 
     import_discovery_root: Path = Path("./data/incoming")
     import_staging_root: Path = Path("./data/incoming/staged")

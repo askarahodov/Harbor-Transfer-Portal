@@ -260,8 +260,8 @@ CI выполняет jobs из раздела 4: scoped backend/frontend/protoc
   1. отдельный SOURCE registry fixture;
   2. container image и Helm chart fixture;
   3. SOURCE export;
-  4. unsigned Bundle v2 delivery: archive + `.sha256` (без signed handoff);
-  5. physical boundary — перенос только разрешённых delivery/trust files и Bundle v2 verification (per-artifact SHA-256, tamper отклоняется) до preview;
+  4. unsigned Bundle v2 delivery: archive + `.sha256` (без handoff и подписи);
+  5. physical boundary — перенос только archive + `.sha256` и Bundle v2 verification (per-artifact SHA-256, tamper отклоняется) до preview;
   6. отдельный TARGET registry без runtime source dependency;
   7. backend verification/preview/import;
   8. target image digest verification;
@@ -303,9 +303,9 @@ python -m pytest \
 Targeted security suite защищает:
 
 - auth/RBAC/login throttling;
-- Bundle build/verify/key bounds;
+- Bundle build/verify/archive bounds;
 - export/import orchestration и publication guards;
-- key-management lifecycle;
+- legacy signing/trust history remains readable after removal (#636);
 - Skopeo/Helm argv, metadata/digest behavior;
 - bounded Registry retry policy (`tests/test_retry_policy.py`): exponential backoff с jitter и cap, `Retry-After`, retryable vs fatal классификация (timeout/reset/refused/DNS/429/5xx против 401/403/404/digest/TLS/conflict), cancel во время backoff и дочернего процесса, сохранение исходной ошибки после исчерпания попыток;
 - structured logging redaction.
@@ -419,7 +419,7 @@ Product release version задаётся backend `app.__version__` и испол
 
 ## 14. Package-level performance baseline
 
-`backend/tests/test_bundle_package_performance.py` проверяет synthetic streaming payload 16 MiB по умолчанию: SOURCE build/sign/self-verify, копирование трёх файлов, независимый TARGET signed handoff, verify/extract и SHA-256 извлечённого blob. TARGET получает только public key. Метрики `BUNDLE_PROFILE_JSON` выводятся в pytest/CI log; они не содержат credentials или payload.
+`backend/tests/test_bundle_package_performance.py` проверяет synthetic streaming payload 16 MiB по умолчанию: SOURCE build (unsigned v2)/self-verify, копирование archive + `.sha256`, независимый TARGET verify/extract и SHA-256 извлечённого blob. Phase не включает signing/trust. Метрики `BUNDLE_PROFILE_JSON` выводятся в pytest/CI log; они не содержат credentials или payload.
 
 Для расширенного измерения на disposable Linux test runner с достаточным свободным диском:
 
@@ -430,7 +430,7 @@ HTP_BUNDLE_PROFILE_MIB=128 python -m pytest -s tests/test_bundle_package_perform
 
 При выбранной области protocol отдельный шаг Protocol CI выполняет тот же профиль с 128 MiB.
 
-Размер ограничен 8..256 MiB, требуется свободное место не менее шести размеров payload плюс 64 MiB. Test directory автоматически удаляется. Сравнивайте build/copy/handoff/verify+extract wall-clock и Python-traced allocation peak только на сопоставимых runner/config. `tracemalloc` не измеряет native RSS; цифры включают overhead instrumentation. Это package-level baseline с synthetic OCI layout, а не Skopeo/Helm throughput, hardware SLA, реальные GiB-scale bundles или regional acceptance. Пока нет репрезентативной статистики, числовой latency SLA не установлен.
+Размер ограничен 8..256 MiB, требуется свободное место не менее шести размеров payload плюс 64 MiB. Test directory автоматически удаляется. Сравнивайте build/copy/verify+extract wall-clock и Python-traced allocation peak только на сопоставимых runner/config. `tracemalloc` не измеряет native RSS; цифры включают overhead instrumentation. Это package-level baseline с synthetic OCI layout, а не Skopeo/Helm throughput, hardware SLA, реальные GiB-scale bundles или regional acceptance. Пока нет репрезентативной статистики, числовой latency SLA не установлен.
 
 ## 15. Remaining quality work
 

@@ -19,16 +19,6 @@ class ImportIntakeResponse(BaseModel):
     intake_mode: ImportIntakeMode
 
 
-class MediaHandoffVerificationResponse(BaseModel):
-    delivery_id: str
-    signing_key_fingerprint: str
-    bundle_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    bundle_size_bytes: int = Field(ge=1)
-    created_at: str
-    created_by: str
-    verified: bool = True
-
-
 class ImportDiscoveryResponse(BaseModel):
     operations: list[ImportIntakeResponse]
 
@@ -70,8 +60,6 @@ class ImportPreviewResponse(BaseModel):
     source_delivery_id: str
     bundle_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     bundle_size_bytes: int = Field(ge=1)
-    # Empty for unsigned Bundle v2 (no signature/trust in 2.0).
-    signing_key_fingerprint: str = ""
     verified_at: datetime
     bundle_format: str | None = None
     manifest_verified: bool = False
@@ -93,6 +81,9 @@ class ImportPreviewResponse(BaseModel):
     source_created_by: str | None = None
     source_comment: str | None = None
     checksum_verified: bool = False
+    # Bundle v2 is unsigned: signature/trust fields are gone. These two remain
+    # read-only so previews persisted by 1.x stay readable (legacy audit).
+    legacy_signed_bundle: bool = False
     signature_verified: bool = False
     schema_verified: bool = False
     overwrite_allowed: bool = False

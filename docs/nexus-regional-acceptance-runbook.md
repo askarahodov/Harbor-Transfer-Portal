@@ -118,7 +118,7 @@ SOURCE preview выбирает adapter по `registry_type` сохранённ�
 даёт `export_source_changed` **до** создания export operation.
 Сохранённая операция привязана к идентификатору и URL
 выбранного профиля; materialization повторно проверяет SOURCE
-digest перед созданием подписанного bundle.
+digest перед созданием unsigned Bundle v2.
 
 Для Nexus **только с обычными Helm HTTP charts** preview работает
 через `index.yaml` и SHA-256 chart, не создавая Docker v2
@@ -186,7 +186,7 @@ Link URL/redirect. Список по-прежнему зависит от реа
 себе не подтверждает доступность этих API для сервисной учётной записи.
 При `401/403`, отсутствии каталога или неиндексированном proxy
 артефакте допускается точная проверка известного `repository:tag`
-через подписанный SOURCE workflow.
+через SOURCE Bundle v2 workflow.
 
 ### Новый каталог Nexus SOURCE (Harbor-style выбор)
 
@@ -252,12 +252,12 @@ dump, выводить Authorization / \`Set-Cookie\` / bearer token, включ
 \`curl -k\`, \`--insecure\`, \`-L\` или редиректы с credentials; отключать
 TLS, использовать административный список как подтверждение прав
 сервисной учётной записи; запускать POST/PUT/DELETE без явного
-разрешения test namespace; копировать приватный SOURCE signing key
+разрешения test namespace; копировать legacy/private key material
 на TARGET.
 
 **Стоп:** неверный TLS trust/SAN/chain, неожиданный redirect,
 несовпадающий \`source_digest\`/\`target_digest\`, непроверенный chart
-checksum, неверная подпись, отсутствие разрешённого test namespace,
+checksum, legacy Bundle v1, отсутствие разрешённого test namespace,
 чужой репозиторий или неразрешённая операция записи. Отметить FAIL
 и не обходить проверку безопасности.
 
@@ -275,7 +275,7 @@ checksum, неверная подпись, отсутствие разрешён
 | Docker Token Realm / Force Basic Auth / bearer challenge | НЕ ПРОВЕРЕНО | НЕ ПРОВЕРЕНО |
 | Уникальные service identity / отдельные права | НЕ ПРОВЕРЕНО | НЕ ПРОВЕРЕНО |
 | Разрешённый test namespace и writability | НЕ СОГЛАСОВАНО | НЕ СОГЛАСОВАНО |
-| Bundle, sidecar, handoff, receipt paths и retention | НЕ ЗАПОЛНЕНО | НЕ ЗАПОЛНЕНО |
+| Bundle, sidecar, receipt paths и retention | НЕ ЗАПОЛНЕНО | НЕ ЗАПОЛНЕНО |
 
 По каждому Nexus репозиторию заполнить **отдельную** строку
 с \`source|target, name, format, hosted|proxy|group, connector/UI HTTPS origin,
@@ -399,14 +399,12 @@ hash/digest, время, URL origin по разрешённой политике
    Для обычного Helm выбрать \`helm repository\`, chart/version и SHA-256
    \`.tgz\`, без OCI. Зафиксировать действительный profile ID для каждой
    операции. **Не смешивать разные Docker connectors в одном профиле**.
-2. Preview → подписанный Export \`COMPLETED\`; получить через browser
-   download ticket \`*.htp.tar.gz\`, \`*.sha256\`,
-   \`*.htp-handoff.json\`; записать operation ID, SHA-256, fingerprint,
-   schema и \`source.registry_type=nexus\`.
+2. Preview → unsigned Export \`COMPLETED\`; получить через browser
+   download ticket \`*.htp.tar.gz\` и \`*.sha256\`; записать
+   operation ID, SHA-256, schema и \`source.registry_type=nexus\`.
 3. Передать физически/утверждённым носителем без связи
-   SOURCE↔TARGET. TARGET хранит только проверенный SOURCE **public**
-   signing key, не private key. Проверить SHA-256/подпись/handoff и
-   статус \`READY\`.
+   SOURCE↔TARGET. Bundle v2 unsigned: подпись/trust не используются.
+   Проверить per-artifact SHA-256 и статус \`READY\`.
 4. TARGET: destination plan только на заранее согласованный Docker
    hosted connector или Helm hosted repository. Проверить \`NEW\`,
    \`target_repository\` и source digest; выполнить
@@ -510,13 +508,13 @@ Evidence записывается в приватный временный фа�
 Сканирование остаётся **только GET/HEAD**, не проверяет write ACL
 и всегда выдаёт релизный `NO-GO` без ручной приёмки.
 
-### Целостность TARGET upload: подписанный digest и snapshot файла
+### Целостность TARGET upload: payload digest и snapshot файла
 
 Перед любым Nexus Components POST TARGET читает `.tgz` из
 локального обычного файла с запретом следования symlink
 (`O_NOFOLLOW`), ограничивает чтение **100 MiB + 1 byte** и сверяет
 SHA-256 **тех же байтов**, которые станут телом запроса, с
-`source_digest` подписанного bundle. При несоответствии возвращается
+`source_digest` Bundle v2. При несоответствии возвращается
 `helm_payload_digest_mismatch`, при превышении размера —
 `helm_chart_too_large`, при небезопасном файле —
 `helm_package_invalid`; запись и обращения к Nexus не выполняются.
@@ -535,7 +533,7 @@ package проверяют **последовательно**, не загруж
 некорректный `Chart.yaml` отклоняются с `helm_package_invalid`;
 метаданные chart/version могут находиться не первыми в архиве.
 Это ограничивает обработку злонамеренных заголовков и не заменяет
-проверку SHA-256 `.tgz`, подписанного bundle и региональный handoff.
+проверку SHA-256 `.tgz`, per-artifact SHA-256 Bundle v2 и региональный физический перенос.
 
 ### Однозначность YAML метаданных Helm
 
@@ -553,7 +551,7 @@ SOURCE и TARGET; пакет с неоднозначным `Chart.yaml` откл
 При загрузке Helm chart для SOURCE используется строгая проверка всего
 `index.yaml`. Дублирующиеся `chart/version`, повреждённые digest,
 неверные записи или опасные URL вызывают `helm_index_invalid` **до
-запроса .tgz** и до создания подписанного bundle. Это исключает
+запроса .tgz** и до создания Bundle v2. Это исключает
 произвольный выбор одной из конфликтующих версий и импорт
 неоднозначного содержимого в изолированный TARGET. Каталог для
 ознакомительного просмотра может фильтровать некорректные entries;
@@ -580,7 +578,7 @@ read-only диагностику; не удаляет данные и не об�
 | Gate | CI / disposable Nexus | Региональный SOURCE/TARGET |
 | --- | --- | --- |
 | Docker multi-connector profile isolation, digest | PASS — [#42005739752](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/42005739752) | **НЕ ПРОВЕРЕНО** |
-| Helm index/tgz, signed bundle, TARGET receipt | PASS — [#42005739752](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/42005739752) | **НЕ ПРОВЕРЕНО** |
+| Helm index/tgz, unsigned Bundle v2, TARGET receipt | PASS — [#42005739752](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/42005739752) | **НЕ ПРОВЕРЕНО** |
 | Backend/frontend/integration/security/protocol/docs | PASS — [CI #42005739662](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/42005739662) | **НЕ УСТАНОВЛЕН В РЕГИОНЕ** |
 | Per-repository ACL + TLS/CA + reverse proxy | Самоподписанный тестовый CA; **не** корпоративный | **НЕ ПРОВЕРЕНО** |
 | Версии/редакции Nexus и HTTP Helm совместимость | CI baseline 3.69 OSS, не матрица регионов | **НЕ ПРОВЕРЕНО** |
@@ -602,7 +600,7 @@ read-only диагностику; не удаляет данные и не об�
 | SHA развернутой ревизии Portal + версии Nexus | **НЕ УСТАНОВЛЕНО** |
 | Sanitized preflight report / подпись оператора | **НЕ ПРЕДОСТАВЛЕНО** |
 | Пер-репозиторные ACL/CA/proxy evidence | **НЕ ПРЕДОСТАВЛЕНО** |
-| Реальные signed archive / sidecar / handoff / receipt / SHA | **НЕ ПРЕДОСТАВЛЕНО** |
+| Реальные unsigned archive / sidecar / receipt / SHA | **НЕ ПРЕДОСТАВЛЕНО** |
 | Browser download + physical handoff + replay/conflict | **НЕ ПРОВЕРЕНО** |
 | Открытый независимый Harbor incident #422 | **Не входит в решение по Nexus** |
 | Релизный вердикт | **NO-GO** |
@@ -622,14 +620,14 @@ Nexus formats/types/versions и полномочий сервисного пол
 
 - **Независимый Docker Distribution 2.8.3** с Harbor-профилем,
   стабилизированными REST metadata и project/RBAC — проверка транспорта,
-  подписанных бандлов, `NEW/SAME/CONFLICT/SKIPPED`, отказа overwrite.
+  Bundle v2, `NEW/SAME/CONFLICT/SKIPPED`, отказа overwrite.
   Это не фактический Harbor Core.
 - **Настоящий одноразовый Harbor Core 2.14.6** со своими registry,
   token service и двумя приватными проектами, HTTPS с тестовым CA,
   отдельно настроенными project-scoped robots для SOURCE-read и
   TARGET-write. Используются **настоящие** Harbor REST metadata, проверка
   отрицательных ACL (каждый robot не видит чужой private project),
-  Docker v2 через Skopeo и подписанный SOURCE→TARGET handoff в обоих
+  Docker v2 через Skopeo и unsigned Bundle v2 SOURCE→TARGET перенос в обоих
   направлениях, вместе с Nexus 3.69.0 OSS. В test fixture нет
   административного обхода scoped credentials; `GET /users/current`
   подтверждает admin только при первоначальном создании тестовых

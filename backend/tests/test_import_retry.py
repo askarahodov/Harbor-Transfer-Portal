@@ -102,7 +102,6 @@ def _preview(operation_id: int) -> ImportPreviewResponse:
         source_delivery_id="DELIVERY-RETRY-001",
         bundle_sha256=BUNDLE_SHA,
         bundle_size_bytes=4096,
-        signing_key_fingerprint="1" * 64,
         verified_at=datetime(2026, 9, 15, 10, 0, tzinfo=UTC),
         overwrite_allowed=True,
         artifacts=[
@@ -174,7 +173,6 @@ def _environment(tmp_path: Path):  # type: ignore[no-untyped-def]
             import_storage_key=STORAGE_KEY,
             import_intake_mode="upload",
             source_delivery_id="DELIVERY-RETRY-001",
-            bundle_signing_key_fingerprint="1" * 64,
             total_artifacts=2,
             progress_total=2,
         )

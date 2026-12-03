@@ -2,14 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.config import PortalContour, Settings
 from app.db.base import Base
@@ -125,31 +122,7 @@ class PublishThenFailPackageService:
         )
 
 
-def _write_keys(tmp_path: Path) -> tuple[Path, Path]:
-    private_key = Ed25519PrivateKey.generate()
-    private_path = tmp_path / "data" / "keys" / "source-private.pem"
-    trusted_dir = tmp_path / "data" / "keys" / "trusted"
-    private_path.parent.mkdir(parents=True, exist_ok=True)
-    trusted_dir.mkdir(parents=True, exist_ok=True)
-    private_path.write_bytes(
-        private_key.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.PKCS8,
-            encryption_algorithm=serialization.NoEncryption(),
-        )
-    )
-    os.chmod(private_path, 0o600)
-    (trusted_dir / "source.pem").write_bytes(
-        private_key.public_key().public_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PublicFormat.SubjectPublicKeyInfo,
-        )
-    )
-    return private_path, trusted_dir
-
-
 def _environment(tmp_path: Path):  # type: ignore[no-untyped-def]
-    private_key, trusted_dir = _write_keys(tmp_path)
     data = tmp_path / "data"
     database_url = f"sqlite:///{tmp_path / 'export.db'}"
     engine = create_db_engine(database_url)
@@ -169,8 +142,6 @@ def _environment(tmp_path: Path):  # type: ignore[no-untyped-def]
         bundle_temp_root=data / "tmp" / "bundles",
         bundle_outgoing_root=data / "outgoing",
         bundle_extract_root=data / "incoming" / "verified",
-        bundle_signing_private_key_file=private_key,
-        bundle_trusted_public_keys_dir=trusted_dir,
     )
     session_factory = create_session_factory(engine)
     manager = OperationManager(session_factory, settings)
@@ -339,18 +310,17 @@ def test_mixed_export_creates_one_signed_verified_bundle(tmp_path: Path) -> None
 
     metadata = orchestrator.bundle_metadata(operation_id)
     assert metadata.archive_size == metadata.archive_path.stat().st_size
-    # Bundle v2 is unsigned: no handoff/signature metadata is persisted.
+    # Bundle v2 is unsigned: no handoff/signature metadata is persisted and the
+    # legacy signed-handoff endpoint was removed entirely.
     assert operation.handoff_filename is None
-    assert operation.bundle_signing_key_fingerprint is None
-    with pytest.raises(ExportOrchestrationError) as no_handoff:
-        orchestrator.handoff_metadata(operation_id)
-    assert no_handoff.value.code == "export_handoff_not_available"
+    assert operation.legacy_bundle_signing_key_fingerprint is None
+    assert not hasattr(orchestrator, "handoff_metadata")
     assert metadata.archive_path.parent == settings.bundle_outgoing_root.resolve()
     sidecar = metadata.archive_path.with_name(metadata.archive_path.name + ".sha256")
     verified = package_service.verify_bundle(metadata.archive_path, sidecar_path=sidecar)
     assert verified.is_bundle_v2
     assert verified.manifest.delivery_id == operation.delivery_id
-    assert verified.signing_key_fingerprint == ""
+    assert not hasattr(verified, "signing_key_fingerprint")
     assert len(verified.manifest.artifacts) == 2
 
 

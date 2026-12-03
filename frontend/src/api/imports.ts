@@ -14,10 +14,9 @@ import {
 export { apiErrorInfo, cancelOperation, getOperation }
 export type { ApiErrorInfo, ArtifactStatus, Operation, OperationStatus }
 
-export type BrowserPhysicalHandoffFiles = {
+export type BrowserDeliveryFiles = {
   bundle: File
   sidecar: File
-  handoff: File
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -39,16 +38,6 @@ function fileToBase64(file: File): Promise<string> {
 
 export type ImportIntakeMode = 'upload' | 'incoming'
 export type ImportPreviewState = 'NEW' | 'SAME' | 'CONFLICT' | 'UNKNOWN' | 'ERROR'
-
-export type MediaHandoffVerification = {
-  delivery_id: string
-  signing_key_fingerprint: string
-  bundle_sha256: string
-  bundle_size_bytes: number
-  created_at: string
-  created_by: string
-  verified: boolean
-}
 
 export type ImportIntake = {
   operation_id: number
@@ -81,7 +70,6 @@ export type ImportPreview = {
   source_delivery_id: string
   bundle_sha256: string
   bundle_size_bytes: number
-  signing_key_fingerprint: string
   verified_at: string
   bundle_filename: string | null
   intake_mode: ImportIntakeMode | null
@@ -93,6 +81,7 @@ export type ImportPreview = {
   source_created_by: string | null
   source_comment: string | null
   checksum_verified: boolean
+  // Legacy 1.x previews may still carry signature_verified=true; Bundle v2 is unsigned.
   signature_verified: boolean
   schema_verified: boolean
   overwrite_allowed: boolean
@@ -188,34 +177,18 @@ export type ImportReceipt = {
   artifacts: ImportReceiptArtifact[]
 }
 
-export async function verifyPhysicalHandoff(
-  file: File,
-): Promise<MediaHandoffVerification> {
-  const response = await apiClient.post<MediaHandoffVerification>(
-    '/imports/handoff/verify',
-    file,
-    {
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    },
-  )
-  return response.data
-}
-
 export async function uploadImportBundle(
   file: File,
   onProgress?: (loaded: number, total: number | null) => void,
-  physicalHandoff?: Pick<BrowserPhysicalHandoffFiles, 'sidecar' | 'handoff'>,
+  deliveryFiles?: BrowserDeliveryFiles,
   profileId?: string,
 ): Promise<ImportIntake> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/gzip',
   }
-  if (physicalHandoff) {
+  if (deliveryFiles) {
     headers['X-HTP-Bundle-Filename'] = file.name
-    headers['X-HTP-Sidecar-Base64'] = await fileToBase64(physicalHandoff.sidecar)
-    headers['X-HTP-Handoff-Base64'] = await fileToBase64(physicalHandoff.handoff)
+    headers['X-HTP-Sidecar-Base64'] = await fileToBase64(deliveryFiles.sidecar)
   }
   const response = await apiClient.post<ImportIntake>('/imports/upload', file, {
     headers,

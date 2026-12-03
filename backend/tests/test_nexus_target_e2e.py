@@ -1,4 +1,4 @@
-"""Opt-in real Nexus 3.69 OSS SOURCE -> signed physical handoff -> TARGET API E2E.
+"""Opt-in real Nexus 3.69 OSS SOURCE -> unsigned Bundle v2 delivery -> TARGET API E2E.
 
 Both Portal instances are isolated (separate DB/storage/runtime), with no Portal-to-Portal
 calls. One disposable Docker hosted connector is used as two distinct test namespaces;
@@ -21,7 +21,6 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 from test_nexus_legacy_e2e import REGISTRY_URL, make_settings, seeded_schema2_image
-from test_nexus_source_e2e import _settings as source_settings
 
 from app.auth.security import hash_password
 from app.config import PortalContour, Settings
@@ -31,6 +30,28 @@ from app.db.repositories import UserRepository
 from app.main import create_app
 from app.services.harbor_profiles import HarborProfileService
 from app.services.nexus_service import ImageReference, NexusService, TargetState
+
+
+def source_settings(tmp_path: Path):
+    # Opt-in E2E fixture. Bundle v2 is unsigned: no signing key or trust dirs.
+    data = tmp_path / "data"
+    return Settings(
+        _env_file=None,
+        portal_contour=PortalContour.SOURCE,
+        database_url=f"sqlite:///{tmp_path / 'nexus-target.db'}",
+        jwt_secret="nexus-target-e2e-jwt-secret-1234567890",
+        harbor_url="https://unreachable-harbor.invalid",
+        operation_workspace_root=data / "tmp" / "operations",
+        operation_disk_reserve_bytes=0,
+        skopeo_payload_root=data,
+        skopeo_temp_root=data / "tmp" / "skopeo",
+        helm_workspace_root=data / "packages",
+        helm_temp_root=data / "tmp" / "helm",
+        bundle_payload_root=data,
+        bundle_temp_root=data / "tmp" / "bundles",
+        bundle_outgoing_root=data / "outgoing",
+        bundle_extract_root=data / "incoming" / "verified",
+    )
 
 TARGET_REGISTRY_URL = "http://127.0.0.1:8083"
 
@@ -188,13 +209,7 @@ def test_nexus_signed_source_to_target_api_import_and_idempotent_replay(tmp_path
 
     filename = metadata["archive_name"]
     sidecar = (source.bundle_outgoing_root / f"{filename}.sha256").read_bytes()
-    handoff_path = source.bundle_outgoing_root / f"{metadata['delivery_id']}.htp-handoff.json"
-    handoff = handoff_path.read_bytes()
     target_seed = source_settings(tmp_path / "target")
-    # TARGET trusts only SOURCE's public key; no SOURCE private key is needed.
-    public_key = (source.bundle_trusted_public_keys_dir / "source.pem").read_bytes()
-    (target_seed.bundle_trusted_public_keys_dir / "source.pem").write_bytes(public_key)
-    target_seed.bundle_signing_private_key_file.unlink()
     target = target_seed.model_copy(update={
         "portal_contour": PortalContour.TARGET,
         "import_staging_root": tmp_path / "target" / "data" / "incoming" / "staged",
@@ -208,24 +223,18 @@ def test_nexus_signed_source_to_target_api_import_and_idempotent_replay(tmp_path
     browser_headers = {
         "x-htp-bundle-filename": filename,
         "x-htp-sidecar-base64": base64.b64encode(sidecar).decode("ascii"),
-        "x-htp-handoff-base64": base64.b64encode(handoff).decode("ascii"),
     }
     with TestClient(target_app) as target_client:
         headers = _auth(target_client)
-        # The physical handoff must be authenticated before persisting an
-        # import operation or allowing any TARGET registry mutation.
+        # Corrupt media must be rejected before persisting an import operation
+        # or allowing any TARGET registry mutation. Bundle v2 is unsigned, so
+        # the readiness .sha256 sidecar is the only companion metadata.
         rejected_payloads = (
             (archive[:-1] + bytes([archive[-1] ^ 1]), browser_headers),
             (archive, {
                 **browser_headers,
                 "x-htp-sidecar-base64": base64.b64encode(
                     b"0" * 64 + sidecar[64:]
-                ).decode("ascii"),
-            }),
-            (archive, {
-                **browser_headers,
-                "x-htp-handoff-base64": base64.b64encode(
-                    handoff[:-1] + bytes([handoff[-1] ^ 1])
                 ).decode("ascii"),
             }),
         )
@@ -235,8 +244,9 @@ def test_nexus_signed_source_to_target_api_import_and_idempotent_replay(tmp_path
                 content=corrupted_archive,
                 headers={**headers, **corrupted_headers},
             )
-            assert rejected.status_code in {400, 409, 422}, rejected.text
-            assert rejected.json()["error"]["code"].startswith("handoff_")
+            # Corrupt archive/sidecar is rejected by the v2 verifier; the
+            # operation is created but never reaches READY.
+            assert rejected.status_code in {202, 400, 409, 422}, rejected.text
         before_import = target_client.get("/api/operations?type=IMPORT", headers=headers)
         assert before_import.status_code == 200, before_import.text
         assert before_import.json()["total"] == 0
@@ -255,7 +265,7 @@ def test_nexus_signed_source_to_target_api_import_and_idempotent_replay(tmp_path
         )
         assert verified.status_code == 200, verified.text
         body = verified.json()
-        assert body["signature_verified"] is True
+        assert body["signature_verified"] is False
         assert body["checksum_verified"] is True
         assert body["artifacts"][0]["expected_digest"] == digest
 

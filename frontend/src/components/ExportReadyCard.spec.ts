@@ -49,7 +49,6 @@ describe('ExportReadyCard', () => {
         bundle: null,
         operation,
         downloadError: null,
-        printHandoffBusy: false,
       },
     })
 
@@ -62,38 +61,35 @@ describe('ExportReadyCard', () => {
         bundle,
         operation,
         downloadError: null,
-        printHandoffBusy: false,
       },
     })
 
     const buttons = wrapper.findAll('.download-actions button')
+    expect(buttons).toHaveLength(2)
     await buttons[0]!.trigger('click')
     await buttons[1]!.trigger('click')
-    await buttons[2]!.trigger('click')
-    await buttons[3]!.trigger('click')
     await wrapper.get('button.text-button').trigger('click')
 
     expect(wrapper.emitted('downloadBundle')).toHaveLength(1)
     expect(wrapper.emitted('downloadSidecar')).toHaveLength(1)
-    expect(wrapper.emitted('downloadHandoff')).toHaveLength(1)
-    expect(wrapper.emitted('printHandoff')).toHaveLength(1)
+    expect(wrapper.emitted('downloadHandoff')).toBeUndefined()
+    expect(wrapper.emitted('printHandoff')).toBeUndefined()
     expect(wrapper.emitted('reset')).toHaveLength(1)
     expect(wrapper.text()).toContain('DELIVERY-1.htp.tar.gz')
     expect(wrapper.text()).toContain('Проверено artifacts: 2 / 2')
   })
 
-  it('surfaces download errors and disables print while handoff is prepared', () => {
+  it('surfaces download errors and never offers a signed handoff', () => {
     const wrapper = mount(ExportReadyCard, {
       props: {
         bundle,
         operation,
         downloadError: 'download failed',
-        printHandoffBusy: true,
       },
     })
 
     expect(wrapper.get('[role="alert"]').text()).toContain('download failed')
-    expect(wrapper.findAll('.download-actions button')[3]!.attributes('disabled')).toBeDefined()
-    expect(wrapper.text()).toContain('Подготовка…')
+    expect(wrapper.text()).not.toContain('handoff')
+    expect(wrapper.text()).toContain('два файла')
   })
 })

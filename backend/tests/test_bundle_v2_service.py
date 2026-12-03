@@ -4,15 +4,12 @@ import gzip
 import hashlib
 import io
 import json
-import os
 import tarfile
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.config import PortalContour, Settings
 from app.domain.bundle import BundleSource
@@ -29,44 +26,18 @@ DIGEST = "sha256:" + "a" * 64
 DELIVERY_ID = "DELIVERY-20260911-ABC123"
 
 
-def _write_keys(tmp_path: Path) -> tuple[Path, Path]:
-    private_key = Ed25519PrivateKey.generate()
-    private_path = tmp_path / "keys" / "source-private.pem"
-    trusted_dir = tmp_path / "keys" / "trusted"
-    private_path.parent.mkdir(parents=True, exist_ok=True)
-    trusted_dir.mkdir(parents=True, exist_ok=True)
-    private_path.write_bytes(
-        private_key.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.PKCS8,
-            encryption_algorithm=serialization.NoEncryption(),
-        )
-    )
-    os.chmod(private_path, 0o600)
-    (trusted_dir / "source.pem").write_bytes(
-        private_key.public_key().public_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PublicFormat.SubjectPublicKeyInfo,
-        )
-    )
-    return private_path, trusted_dir
-
-
 def _settings(
     tmp_path: Path,
     *,
     contour: PortalContour = PortalContour.SOURCE,
     **overrides: object,
 ) -> Settings:
-    private_path, trusted_dir = _write_keys(tmp_path)
     defaults: dict[str, object] = {
         "portal_contour": contour,
         "bundle_payload_root": tmp_path / "data",
         "bundle_temp_root": tmp_path / "data" / "tmp" / "bundles",
         "bundle_outgoing_root": tmp_path / "data" / "outgoing",
         "bundle_extract_root": tmp_path / "data" / "verified",
-        "bundle_signing_private_key_file": private_path,
-        "bundle_trusted_public_keys_dir": trusted_dir,
         "bundle_max_archive_bytes": 20 * 1024 * 1024,
         "bundle_max_extracted_bytes": 20 * 1024 * 1024,
         "bundle_max_member_count": 1000,
@@ -131,6 +102,49 @@ def _build(
         media_types=media_types,
     )
     return service, result
+
+
+def _archive_members(path: Path) -> dict[str, bytes]:
+    members: dict[str, bytes] = {}
+    with tarfile.open(path, "r:gz") as archive:
+        for member in archive.getmembers():
+            if not member.isfile():
+                continue
+            stream = archive.extractfile(member)
+            assert stream is not None
+            members[member.name] = stream.read()
+    return members
+
+
+def test_unsigned_v2_contains_no_keys_or_signing_metadata(tmp_path: Path) -> None:
+    service, result = _build(tmp_path)
+    service.verify_bundle(result.archive_path)
+    members = _archive_members(result.archive_path)
+
+    # Bundle v2 is unsigned: no signature, checksum sidecar or key material.
+    assert set(members) == {"manifest.json"} | {
+        name for name in members if name.startswith(("images/", "charts/"))
+    }
+    assert not {"manifest.sig", "checksums.sha256"} & set(members)
+    assert not any(
+        name.lower().endswith((".pem", ".key", ".pub", ".crt", ".sig"))
+        for name in members
+    )
+
+    manifest = json.loads(members["manifest.json"])
+    forbidden = ("signature", "trust", "fingerprint", "public_key", "private_key")
+    serialized = json.dumps(manifest).lower()
+    for token in forbidden:
+        assert token not in serialized
+    for artifact in manifest["artifacts"]:
+        keys = set(artifact)
+        assert "payload_sha256" in keys and "payload_size" in keys
+        for token in forbidden:
+            assert not any(token in key for key in keys)
+
+    # Build/verify results expose no signing attributes at all.
+    assert not hasattr(result, "signing_key_fingerprint")
+    assert not hasattr(result, "handoff_path")
 
 
 def _canonical(payload: dict[str, object]) -> bytes:
@@ -206,7 +220,7 @@ def test_unsigned_v2_round_trip_with_per_artifact_sha256(tmp_path: Path) -> None
     )
     assert verified.is_bundle_v2
     assert verified.integrity_sha256_verified is True
-    assert verified.signing_key_fingerprint == ""
+    assert not hasattr(verified, "signing_key_fingerprint")
     assert verified.schema_version == "2.0"
     assert all(item.valid and item.checksum_verified for item in verified.artifact_integrity)
     assert len(verified.manifest.artifacts) == 2
@@ -406,37 +420,50 @@ def test_compression_ratio_bomb_is_rejected(tmp_path: Path) -> None:
     assert exc.value.code == "bundle_compression_ratio_exceeded"
 
 
+def _legacy_v1_archive(tmp_path: Path) -> Path:
+    # Minimal signed Bundle v1 fixture: signing/trust was removed from the
+    # product (#636), so the archive is hand-built to prove 2.0 still rejects
+    # the legacy format with a typed error instead of trusting it.
+    manifest = {
+        "schema_version": "1.0",
+        "delivery_id": DELIVERY_ID,
+        "created_at": "2026-09-11T09:00:00Z",
+        "created_by": "operator",
+        "source": {"contour": "SOURCE", "harbor": "harbor.source.local"},
+        "artifacts": [],
+    }
+    archive_path = tmp_path / "legacy-v1.htp.tar.gz"
+    with archive_path.open("wb") as raw:
+        with gzip.GzipFile(fileobj=raw, mode="wb", filename="", mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode="w") as archive:
+                for name, payload in (
+                    ("manifest.json", _canonical(manifest)),
+                    ("manifest.sig", b"\x00" * 64),
+                    ("checksums.sha256", b""),
+                ):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(payload)
+                    archive.addfile(info, io.BytesIO(payload))
+    return archive_path
+
+
 def test_legacy_signed_v1_bundle_is_rejected_typed(tmp_path: Path) -> None:
-    settings = _settings(tmp_path)
-    service = BundlePackageService(settings)
-    legacy = service.build_bundle_legacy_v1(
-        source=BundleSource(contour="SOURCE", harbor="harbor.source.local"),
-        created_by="operator",
-        artifacts=_inputs(tmp_path),
-        delivery_id=DELIVERY_ID,
-        created_at=datetime(2026, 9, 11, 9, 0, tzinfo=UTC),
-    )
+    service = BundlePackageService(_settings(tmp_path))
+    legacy = _legacy_v1_archive(tmp_path)
 
     with pytest.raises(BundlePackageError) as exc:
-        service.verify_bundle(legacy.archive_path)
+        service.verify_bundle(legacy)
     assert exc.value.code == LEGACY_BUNDLE_UNSUPPORTED_CODE
     assert "1.x" in exc.value.message or "1." in exc.value.message
 
 
 def test_legacy_signature_is_never_reported_as_verified(tmp_path: Path) -> None:
-    settings = _settings(tmp_path)
-    service = BundlePackageService(settings)
-    legacy = service.build_bundle_legacy_v1(
-        source=BundleSource(contour="SOURCE", harbor="harbor.source.local"),
-        created_by="operator",
-        artifacts=_inputs(tmp_path)[:1],
-        delivery_id=DELIVERY_ID,
-        created_at=datetime(2026, 9, 11, 9, 0, tzinfo=UTC),
-    )
+    service = BundlePackageService(_settings(tmp_path))
+    legacy = _legacy_v1_archive(tmp_path)
     # Any attempt to import legacy v1 through the production verifier is a hard
     # error, so no signature_verified=True result can ever be produced.
     with pytest.raises(BundlePackageError) as exc:
-        service.verify_bundle(legacy.archive_path)
+        service.verify_bundle(legacy)
     assert exc.value.code == LEGACY_BUNDLE_UNSUPPORTED_CODE
 
 

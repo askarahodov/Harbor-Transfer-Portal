@@ -14,7 +14,7 @@ Harbor Transfer Portal работает в двух независимых се�
 - одна установка не хранит credentials противоположного контура;
 - прямой Harbor-to-Harbor replication через границу изоляции нет.
 
-Главное следствие: **переносимый файл считается недоверенным входом на TARGET независимо от того, откуда физически пришёл носитель**. Доверие появляется только после успешной проверки структуры, protocol version, Ed25519 signature и payload integrity.
+Главное следствие: **переносимый файл считается недоверенным входом на TARGET независимо от того, откуда физически пришёл носитель**. Доверие к содержимому появляется только после успешной проверки структуры, protocol version, canonical manifest и per-artifact payload integrity. Bundle v2 unsigned: подпись не проверяется, подлинность источника — организационный контроль носителя.
 
 ## 2. Что защищаем
 
@@ -24,14 +24,12 @@ Harbor Transfer Portal работает в двух независимых се�
 |---|---|
 | Harbor credentials | кража доступа к локальному registry |
 | `JWT_SECRET` | выпуск/подделка portal access tokens |
-| SOURCE signing private key | возможность подписывать поддельные delivery |
-| TARGET trusted SOURCE public keys | подмена trust root |
 | Offline Bundle payload | tamper/corruption/malicious archive |
 | SQLite history/settings | несанкционированное изменение пользователей, metadata и истории |
 | Managed CA | подмена TLS trust для local Harbor |
 | Operation/report/audit data | утечка внутренней metadata или сокрытие результата операции |
 
-Пароли, tokens, Harbor credentials и private signing key **не являются содержимым Offline Bundle**.
+Пароли, tokens, Harbor credentials и legacy ключи **не являются содержимым Offline Bundle**.
 
 ## 3. Границы доверия
 
@@ -65,7 +63,7 @@ callers/operations без explicit profile binding.
 
 ### 3.4. SOURCE ↔ Offline Bundle
 
-Граница canonical manifest, Ed25519 signing, checksums и atomic publication.
+Граница canonical manifest, per-artifact SHA-256 (unsigned Bundle v2) и atomic publication. Signing/trust удалены в 2.0 (#636).
 
 ### 3.5. Physical media ↔ TARGET
 
@@ -241,75 +239,42 @@ Helm chart `.tgz` и Harbor OCI artifact digest имеют разные уров
 
 Подробности: [helm-oci-service.md](helm-oci-service.md).
 
-## 10. Offline Bundle: authenticity и integrity
+## 10. Offline Bundle: integrity (unsigned Bundle v2)
 
-Bundle v1 использует два независимых механизма.
-
-### Ed25519 signature — authenticity
-
-`manifest.sig` является подписью точных canonical UTF-8 bytes `manifest.json`.
-
-Подпись отвечает на вопрос:
-
-> manifest подписан приватным ключом, соответствующим одному из заранее доверенных SOURCE public keys?
+Bundle v2 unsigned использует один механизм целостности — SHA-256 — и не
+содержит подписи, trust metadata или ключей.
 
 ### SHA-256 — integrity
 
-`checksums.sha256` и descriptor checksum/size metadata обнаруживают повреждение или изменение payload.
+Whole-file `.sha256` sidecar и per-artifact `payload_sha256`/`payload_size` в
+`manifest.json` обнаруживают повреждение или изменение payload.
 
 Checksum отвечает на вопрос:
 
 > payload совпадает с байтами, для которых была рассчитана контрольная сумма?
 
-**SHA-256 сам по себе не подтверждает, кто создал файл.** Злоумышленник, способный заменить и payload, и checksum, может пересчитать SHA-256. Поэтому checksum не заменяет подпись.
+**SHA-256 сам по себе не подтверждает, кто создал файл.** Злоумышленник, способный заменить и payload, и checksum, может пересчитать SHA-256. Bundle v2 unsigned: подлинность источника обеспечивается только организационным контролем физического носителя и доверенным каналом передачи delivery, а не криптографической подписью.
 
-## 11. Ключи подписи и доверия
+## 11. Signing и trust — удалены (2.0)
 
-### SOURCE private key
+Portal 2.0 не подписывает Offline Bundle и не управляет trust-ключами. Удалены
+Ed25519 signing, SOURCE private signing key, TARGET trusted public keys, rotation
+и trust packages, а также API `/api/settings/keys/*` и экран Signing & Trust.
 
-Настраивается через:
+Что остаётся гарантией:
 
-```text
-BUNDLE_SIGNING_PRIVATE_KEY_FILE=./data/keys/source-signing-private.pem
-```
+- **SHA-256** целого archive (readiness sidecar) и **per-artifact SHA-256** в
+  `manifest.json` — обнаружение изменения/повреждения;
+- **safe archive validation** (пути, типы, resource limits) до extraction;
+- **TLS verification** к local Harbor и Portal login/RBAC;
+- **atomic publication** bundle.
 
-Штатный admin workflow позволяет установить/ротировать Ed25519 private key через browser. Требования реализации:
+SHA-256 доказывает целостность относительно переданного manifest, но **не**
+подлинность источника. Подписанный Bundle v1 отклоняется ошибкой
+`legacy_bundle_unsupported`. Legacy файлы ключей и исторические signing-поля в
+операциях сохраняются как аудит и не используются новым workflow.
 
-- принимается bounded key material (`BUNDLE_KEY_MATERIAL_MAX_BYTES`);
-- private key проверяется как Ed25519 до замены;
-- normal form — PEM PKCS#8;
-- file replacement атомарный, restrictive permissions штатно `0600`;
-- private key существует только на SOURCE;
-- private key не включается в bundle;
-- API/UI после submission возвращает только configured status/fingerprint и никогда не экспортирует key material;
-- audit фиксирует install/rotate без PEM.
-
-### TARGET trust set
-
-TARGET хранит доверенные SOURCE public keys в:
-
-```text
-BUNDLE_TRUSTED_PUBLIC_KEYS_DIR=./data/keys/trusted-source
-```
-
-Admin UI/API позволяет list/add/replace/enable/disable/remove только валидные Ed25519 **public** keys по стабильному `sha256:` fingerprint. Private/malformed/oversized input отклоняется, filesystem filename создаётся server-side, а user-controlled path не принимается.
-
-Enabled keys представлены active `*.pem` и потребляются тем же `BundlePackageService.verify_bundle()` path. Disabled key исключён из active trust set, поэтому его состояние реально влияет на verification. Verifier возвращает fingerprint совпавшего public key, но не key material.
-
-### Rotation v1
-
-Рекомендуемая последовательность:
-
-1. создать новую SOURCE key pair;
-2. заранее добавить новый public key на TARGET, сохранив старый enabled;
-3. переключить SOURCE на новый private key;
-4. выдержать окно доставки старых bundle;
-5. disable старый TARGET key и подтвердить ожидаемый migration state;
-6. после завершения окна удалить старый public key из TARGET trust set.
-
-Так old/new SOURCE deliveries могут сосуществовать во время controlled overlap. Private key не переносится вместе с delivery.
-
-Подробности: [key-management.md](key-management.md).
+См. [ADR-010](adr/ADR-010-native-simple-2.0.md) и [offline-bundle-v2.md](offline-bundle-v2.md).
 
 ## 12. Безопасная проверка archive
 
@@ -331,22 +296,20 @@ Verifier до controlled extraction отклоняет как минимум:
 - unexpected top-level layout;
 - undeclared/overlapping payload roots.
 
-`manifest.json`, `manifest.sig` и `checksums.sha256` должны присутствовать ровно один раз и быть обычными файлами.
+`manifest.json` должен присутствовать ровно один раз и быть обычным файлом; legacy `manifest.sig`/`checksums.sha256` относятся к Bundle v1 и приводят к отказу `legacy_bundle_unsupported`.
 
 Extraction разрешается только после успешных verification checks в новый controlled directory. Реализация не использует небезопасный `tar.extractall()` над непроверенным archive.
 
 ## 13. Resource exhaustion / decompression limits
 
-Bundle verifier/key-management применяют server-side upper bounds:
+Bundle verifier применяет server-side upper bounds:
 
 - `BUNDLE_MAX_ARCHIVE_BYTES`;
 - `BUNDLE_MAX_EXTRACTED_BYTES`;
 - `BUNDLE_MAX_MEMBER_COUNT`;
 - `BUNDLE_MAX_PATH_BYTES`;
 - `BUNDLE_MAX_METADATA_BYTES`;
-- `BUNDLE_MAX_COMPRESSION_RATIO`;
-- `BUNDLE_MAX_TRUSTED_KEYS`;
-- `BUNDLE_KEY_MATERIAL_MAX_BYTES`.
+- `BUNDLE_MAX_COMPRESSION_RATIO`.
 
 Поддерживаемые transfer limits управляются через bounded admin policy API/UI; часть bootstrap/default values по-прежнему задаётся deployment configuration. Лимиты являются security/capacity control. Их увеличение должно быть административным решением по ёмкости и риску, а не способом «пропустить» malformed bundle.
 
@@ -359,11 +322,9 @@ Skopeo/Helm дополнительно ограничивают execution timeou
 1. whole-file archive/sidecar limit/checksum, когда sidecar передан;
 2. archive member/path/type/resource safety;
 3. supported schema major и canonical manifest;
-4. Ed25519 signature;
-5. checksum syntax/file set и payload checksums;
-6. typed/schema/semantic manifest constraints;
-7. signed descriptor checksum/size metadata;
-8. только после этого разрешается controlled extraction и последующая import orchestration.
+4. typed/schema/semantic manifest constraints;
+5. per-artifact payload SHA-256 и size;
+6. только после этого разрешается controlled extraction и последующая import orchestration.
 
 Registry mutation не происходит до завершения package verification. Перед execute import orchestration дополнительно повторно проверяет exact bundle identity и target state для защиты от TOCTOU.
 
@@ -395,7 +356,7 @@ Conflict overwrite возможен только если одновременн
 
 - Harbor password/token;
 - `JWT_SECRET`;
-- SOURCE private signing key;
+- legacy private keys/signing material;
 - Authorization bearer token;
 - содержимое private key;
 - credential-bearing URL.
@@ -412,8 +373,7 @@ SQLite backup не является полным backup security state.
 
 - SQLite database;
 - `data/secrets` с managed Harbor credential/CA;
-- SOURCE signing private key;
-- TARGET trusted public keys;
+- legacy signing/trust файлы в `data/keys/` (если остались от 1.x; 2.0 их не использует);
 - receipts/history/report metadata;
 - incoming/outgoing packages согласно организационной retention policy.
 
@@ -437,7 +397,7 @@ Health/readiness endpoints предназначены для эксплуата�
 
 - Harbor password;
 - JWT secret;
-- private signing key;
+- legacy private keys;
 - raw bearer token;
 - other secret configuration.
 
@@ -476,13 +436,13 @@ Offline/release qualification этих возможностей выполняе
 | Managed Harbor credential/CA + TLS policy | реализовано |
 | Skopeo argv/authfile/TLS/path/redaction boundary | реализовано |
 | Helm argv/password-stdin/workspace/TLS/package validation boundary | реализовано |
-| Bundle canonical manifest/signature/checksum verification | реализовано |
+| Bundle canonical manifest/per-artifact SHA-256 verification | реализовано |
 | Safe archive path/type/resource validation | реализовано |
-| Managed SOURCE signing / TARGET trust-key lifecycle | реализовано |
+| Signing / trust-key lifecycle | удалено в 2.0 (#636); legacy data сохраняется как аудит |
 | TARGET conflict policy UX | реализовано: default deny + explicit safe skip или отдельно подтверждённый overwrite |
 | Audit/log correlation + History API/UI | реализовано |
 | CSV/PDF reports + TARGET receipt UX | реализовано |
-| Admin user/policy/key management | реализовано |
+| Admin user/policy management | реализовано (key management удалён в 2.0) |
 | Automatic product retention/cleanup | не реализовано; требуется отдельный tested lifecycle при необходимости |
 | Offline install/release qualification | реализовано: clean-host SOURCE/TARGET install + isolated transfer acceptance в CI `Integration — интеграционные тесты`; внешняя приёмка — отдельно |
 
@@ -504,7 +464,7 @@ Offline/release qualification этих возможностей выполняе
 - не добавлен ли `shell=True` или command string с user-controlled data;
 - не расширилась ли filesystem path boundary без validation;
 - не допускается ли archive extraction до verifier checks;
-- не ослаблены ли signature/checksum/schema tests;
+- не ослаблены ли checksum/schema/archive-safety tests;
 - не появился ли silent TLS disable/fallback;
 - не начал ли backend доверять произвольным client-supplied forwarding headers;
 - не превратился ли frontend role guard в единственный authorization control;
@@ -521,7 +481,6 @@ Offline/release qualification этих возможностей выполняе
 - [Offline Bundle Protocol v1](offline-bundle-v1.md)
 - [Package service](package-service.md)
 - [Import orchestration](import-orchestration.md)
-- [Key management](key-management.md)
 - [Transfer policies](transfer-policies.md)
 - [Skopeo service](skopeo-service.md)
 - [Helm OCI service](helm-oci-service.md)

@@ -2,12 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import os
 from pathlib import Path
 
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.config import PortalContour, Settings
 from app.db.base import Base
@@ -110,29 +107,6 @@ class FailingSkopeoService:
         )
 
 
-def _write_keys(tmp_path: Path) -> tuple[Path, Path]:
-    private_key = Ed25519PrivateKey.generate()
-    private_path = tmp_path / "data" / "keys" / "source-private.pem"
-    trusted_dir = tmp_path / "data" / "keys" / "trusted"
-    private_path.parent.mkdir(parents=True, exist_ok=True)
-    trusted_dir.mkdir(parents=True, exist_ok=True)
-    private_path.write_bytes(
-        private_key.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.PKCS8,
-            encryption_algorithm=serialization.NoEncryption(),
-        )
-    )
-    os.chmod(private_path, 0o600)
-    (trusted_dir / "source.pem").write_bytes(
-        private_key.public_key().public_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PublicFormat.SubjectPublicKeyInfo,
-        )
-    )
-    return private_path, trusted_dir
-
-
 def _selections() -> tuple[ExportArtifactSelection, ...]:
     return (
         ExportArtifactSelection(
@@ -169,7 +143,6 @@ def _selections() -> tuple[ExportArtifactSelection, ...]:
 def test_mixed_export_keeps_root_failure_on_actual_artifact(
     tmp_path: Path, failure_mode: str, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
     data = tmp_path / "data"
     database_url = f"sqlite:///{tmp_path / 'export.db'}"
     engine = create_db_engine(database_url)
@@ -189,8 +162,6 @@ def test_mixed_export_keeps_root_failure_on_actual_artifact(
         bundle_temp_root=data / "tmp" / "bundles",
         bundle_outgoing_root=data / "outgoing",
         bundle_extract_root=data / "incoming" / "verified",
-        bundle_signing_private_key_file=private_key,
-        bundle_trusted_public_keys_dir=trusted_dir,
     )
     session_factory = create_session_factory(engine)
     manager = OperationManager(session_factory, settings)

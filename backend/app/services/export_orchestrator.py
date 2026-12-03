@@ -33,7 +33,6 @@ from app.services.harbor_profile_runtime import harbor_profile_boundary
 from app.services.harbor_profiles import HarborProfile, HarborProfileService
 from app.services.harbor_settings import HarborSettingsError
 from app.services.helm_oci_service import HelmOciService, HelmServiceError
-from app.services.key_management import KeyManagementError, KeyManagementService
 from app.services.nexus_helm_http import NexusHelmAdapter, NexusHelmHttpError
 from app.services.nexus_service import NexusServiceError
 from app.services.operation_manager import (
@@ -73,16 +72,6 @@ class ExportBundleMetadata:
     archive_path: Path
     archive_size: int
     sha256: str
-
-
-@dataclass(frozen=True, slots=True)
-class ExportHandoffMetadata:
-    operation_id: int
-    delivery_id: str
-    handoff_path: Path
-    handoff_size: int
-    sha256: str
-    signing_key_fingerprint: str
 
 
 RegistryClientFactory = Callable[[Session, str | None], "RegistryClient"]
@@ -270,7 +259,6 @@ class ExportOrchestrator:
         harbor_profile_id: str | None = None,
     ) -> ExportStartResult:
         self._require_source_contour()
-        self._require_signing_identity()
         harbor_profile_id = harbor_profile_id.strip() if harbor_profile_id is not None else None
         selection_snapshot = tuple(selections)
         resolved, operation_id, delivery_id, artifact_ids = await asyncio.to_thread(
@@ -372,17 +360,6 @@ class ExportOrchestrator:
                 )
             return resolved, operation_id, delivery_id, artifact_ids
 
-    def _require_signing_identity(self) -> None:
-        try:
-            signing = KeyManagementService(self.settings).signing_status()
-        except KeyManagementError as exc:
-            raise ExportOrchestrationError(exc.code, exc.message) from exc
-        if not signing.configured:
-            raise ExportOrchestrationError(
-                "bundle_signing_key_not_configured",
-                "SOURCE signing identity не настроена",
-            )
-
     def bundle_metadata(self, operation_id: int) -> ExportBundleMetadata:
         operation = self.operation_manager.get_operation(operation_id)
         if operation is None or operation.type is not OperationType.EXPORT:
@@ -456,13 +433,6 @@ class ExportOrchestrator:
             seconds=self.settings.export_bundle_retention_seconds
         )
         return timestamp <= cutoff
-
-    def handoff_metadata(self, operation_id: int) -> ExportHandoffMetadata:
-        raise ExportOrchestrationError(
-            "export_handoff_not_available",
-            "Bundle v2 не содержит подписи или signed handoff; "
-            "целостность подтверждается per-artifact SHA-256 в manifest.json",
-        )
 
     async def _run_export(
         self,
@@ -675,6 +645,7 @@ class ExportOrchestrator:
                 "Размер опубликованного bundle изменился до фиксации metadata",
             )
         # Bundle v2 is unsigned: no handoff, signature or trust fingerprint.
+        # A legacy signed handoff must never be published next to a v2 bundle.
         handoff = self.settings.bundle_outgoing_root.resolve() / (
             f"{delivery_id}.htp-handoff.json"
         )
@@ -693,10 +664,8 @@ class ExportOrchestrator:
             operation.bundle_filename = expected_archive.name
             operation.bundle_sha256 = build.archive_sha256
             operation.bundle_size_bytes = build.archive_size
-            operation.handoff_filename = None
-            operation.handoff_sha256 = None
-            operation.handoff_size_bytes = None
-            operation.bundle_signing_key_fingerprint = None
+            # Legacy signing/handoff metadata columns are preserved as audit
+            # history for older operations; new unsigned v2 exports leave them empty.
             AuditEventRepository(session).create_identity(
                 actor_user_id=operation.actor_user_id,
                 actor_username=operation.actor_username,
@@ -720,10 +689,6 @@ class ExportOrchestrator:
             operation.bundle_filename = None
             operation.bundle_sha256 = None
             operation.bundle_size_bytes = None
-            operation.handoff_filename = None
-            operation.handoff_sha256 = None
-            operation.handoff_size_bytes = None
-            operation.bundle_signing_key_fingerprint = None
             session.commit()
 
     def _cleanup_published_delivery(self, delivery_id: str) -> None:

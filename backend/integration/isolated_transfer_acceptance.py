@@ -52,22 +52,13 @@ from app.services.helm_oci_service import (
 from app.services.import_destination_plan import ImportDestinationPlanOrchestrator
 from app.services.import_helm_service import ImportHelmOciService
 from app.services.import_orchestrator import ImportOrchestrationError
-from app.services.key_management import KeyManagementService
 from app.services.operation_manager import OperationManager
 from app.services.report_service import iter_operation_csv
 from app.services.skopeo_service import ImageReference, SkopeoService, TargetState
-from app.services.source_trust_package import SourceTrustPackageService
 
 REGISTRY_URL = os.environ.get("HTP_ACCEPTANCE_REGISTRY_URL", "").rstrip("/")
 TRANSFER_DIR = Path(os.environ.get("HTP_ACCEPTANCE_TRANSFER_DIR", "/transfer"))
 WORK_ROOT = Path(os.environ.get("HTP_ACCEPTANCE_WORK_ROOT", "/tmp/htp-isolated-acceptance"))
-EXPECTED_SOURCE_FINGERPRINT = os.environ.get(
-    "HTP_ACCEPTANCE_EXPECTED_FINGERPRINT",
-    "",
-).strip()
-BOOTSTRAP_TRUST_NAME = "bootstrap.htp-trust.tar.gz"
-ROTATION_TRUST_NAME = "rotation.htp-trust.tar.gz"
-OUT_OF_BAND_FINGERPRINT_NAME = "source-fingerprint.out-of-band.txt"
 
 IMAGE_REPOSITORY = "team/images/app"
 IMAGE_TAG = "1.0.0"
@@ -295,8 +286,6 @@ def settings_for(root: Path, contour: PortalContour) -> Settings:
         bundle_temp_root=data / "tmp" / "bundles",
         bundle_outgoing_root=data / "outgoing",
         bundle_extract_root=data / "verified",
-        bundle_signing_private_key_file=data / "keys" / "source-signing-private.pem",
-        bundle_trusted_public_keys_dir=data / "keys" / "trusted",
         import_discovery_root=data / "incoming",
         import_staging_root=data / "staged",
         import_receipt_root=data / "receipts" / "imports",
@@ -373,23 +362,15 @@ def package_chart(settings: Settings) -> Path:
     return package
 
 
-def transfer_bundle() -> tuple[Path, Path, Path, Path, Path]:
-    archives = sorted(
-        path
-        for path in TRANSFER_DIR.glob("*.htp.tar.gz")
-        if not path.name.endswith(".htp-trust.tar.gz")
-    )
+def transfer_bundle() -> tuple[Path, Path]:
+    archives = sorted(TRANSFER_DIR.glob("*.htp.tar.gz"))
     if len(archives) != 1:
         fail(f"expected exactly one physical bundle, got {len(archives)}")
     archive = archives[0]
     sidecar = archive.with_name(archive.name + ".sha256")
-    bootstrap = TRANSFER_DIR / BOOTSTRAP_TRUST_NAME
-    rotation = TRANSFER_DIR / ROTATION_TRUST_NAME
     if not sidecar.is_file():
         fail("physical transfer is missing bundle sidecar")
-    if not bootstrap.is_file() or not rotation.is_file():
-        fail("physical transfer is missing bootstrap/rotation trust package")
-    return archive, sidecar, bootstrap, rotation
+    return archive, sidecar
 
 
 def stage_incoming(settings: Settings, archive: Path, sidecar: Path) -> None:
@@ -633,24 +614,6 @@ async def source_phase() -> None:
     WORK_ROOT.mkdir(parents=True)
     TRANSFER_DIR.mkdir(parents=True, exist_ok=True)
     settings = settings_for(WORK_ROOT, PortalContour.SOURCE)
-    source_keys = KeyManagementService(settings)
-    generated_identity = source_keys.generate_signing_private_key()
-    bootstrap_trust = SourceTrustPackageService(settings).build()
-    if bootstrap_trust.fingerprint != generated_identity.fingerprint:
-        fail("SOURCE bootstrap trust package fingerprint does not match generated identity")
-
-    pending_identity = source_keys.prepare_pending_signing_key()
-    rotation_trust = SourceTrustPackageService(settings).build_pending()
-    if rotation_trust.fingerprint != pending_identity.fingerprint:
-        fail("SOURCE rotation trust package fingerprint does not match pending identity")
-    if rotation_trust.endorsing_fingerprint != generated_identity.fingerprint:
-        fail("SOURCE rotation trust package is not endorsed by active identity")
-    activated = source_keys.activate_pending_signing_key(
-        pending_identity.fingerprint
-    )
-    if activated.fingerprint != pending_identity.fingerprint:
-        fail("SOURCE pending identity activation mismatch")
-
     factory, manager = environment(settings)
     await manager.startup()
     try:
@@ -769,13 +732,8 @@ async def source_phase() -> None:
 
         transfer_archive = TRANSFER_DIR / metadata_result.archive_path.name
         transfer_sidecar = TRANSFER_DIR / sidecar.name
-        transfer_bootstrap = TRANSFER_DIR / BOOTSTRAP_TRUST_NAME
-        transfer_rotation = TRANSFER_DIR / ROTATION_TRUST_NAME
-        out_of_band_fingerprint = TRANSFER_DIR / OUT_OF_BAND_FINGERPRINT_NAME
         shutil.copy2(metadata_result.archive_path, transfer_archive)
         shutil.copy2(sidecar, transfer_sidecar)
-        transfer_bootstrap.write_bytes(bootstrap_trust.payload)
-        transfer_rotation.write_bytes(rotation_trust.payload)
 
         # Bundle v2 is unsigned: validate the canonical v2 manifest and make
         # sure no signed-handoff/style crypto material is published.
@@ -787,23 +745,11 @@ async def source_phase() -> None:
             for member in tarfile.open(metadata_result.archive_path, "r:gz").getmembers()
         }:
             fail("SOURCE Bundle v2 must not contain manifest.sig")
-        out_of_band_fingerprint.write_text(
-            f"{generated_identity.fingerprint}\n",
-            encoding="ascii",
-        )
-        for path in (
-            transfer_archive,
-            transfer_sidecar,
-            transfer_bootstrap,
-            transfer_rotation,
-            out_of_band_fingerprint,
-        ):
+        for path in (transfer_archive, transfer_sidecar):
             os.chmod(path, 0o644)
 
         print(
             f"SOURCE acceptance export OK: {started.delivery_id}; "
-            f"bootstrap={generated_identity.fingerprint}; "
-            f"rotation={pending_identity.fingerprint}; "
             f"images={image_digest},{second_digest}; chart={chart_digest}"
         )
     finally:
@@ -866,43 +812,22 @@ async def verify_target_content(
         if pulled.package.name != CHART_NAME or pulled.package.version != CHART_VERSION:
             fail("TARGET Helm package identity mismatch")
         if pulled.package.sha256 != chart_descriptor.payload_sha256:
-            fail("TARGET Helm package content differs from signed bundle payload")
+            fail("TARGET Helm package content differs from Bundle v2 payload")
 
 
 async def target_phase() -> None:
     if WORK_ROOT.exists():
         shutil.rmtree(WORK_ROOT)
     WORK_ROOT.mkdir(parents=True)
-    archive, sidecar, bootstrap_package, rotation_package = transfer_bundle()
-    if not EXPECTED_SOURCE_FINGERPRINT:
-        fail("TARGET acceptance is missing out-of-band SOURCE fingerprint")
+    archive, sidecar = transfer_bundle()
     settings = settings_for(WORK_ROOT, PortalContour.TARGET)
-    trust_service = SourceTrustPackageService(settings)
-    bootstrap = trust_service.import_package(
-        bootstrap_package.read_bytes(),
-        expected_fingerprint=EXPECTED_SOURCE_FINGERPRINT,
-    )
-    if (
-        bootstrap.mutation.action != "added"
-        or bootstrap.verification != "out_of_band"
-        or bootstrap.mutation.fingerprint != EXPECTED_SOURCE_FINGERPRINT
-    ):
-        fail(f"fresh TARGET trust bootstrap verification failed: {bootstrap}")
-
-    rotation = trust_service.import_package(rotation_package.read_bytes())
-    if (
-        rotation.mutation.action != "added"
-        or rotation.verification != "chained"
-        or rotation.endorsing_fingerprint != EXPECTED_SOURCE_FINGERPRINT
-    ):
-        fail(f"TARGET chained SOURCE rotation verification failed: {rotation}")
 
     incoming = settings.import_discovery_root
     incoming.mkdir(parents=True, exist_ok=True)
 
     # A tampered archive must fail Bundle v2 verification before any import
     # operation or registry mutation. Signed handoff no longer exists in 2.0.
-    for physical_file in (archive, sidecar, bootstrap_package, rotation_package):
+    for physical_file in (archive, sidecar):
         shutil.copy2(physical_file, incoming / physical_file.name)
     (incoming / archive.name).unlink()
     (incoming / archive.name).write_bytes(b"tampered-physical-media\n")
@@ -917,15 +842,12 @@ async def target_phase() -> None:
         fail("tampered physical media unexpectedly passed Bundle v2 verification")
     if registry_manifest_digest(f"{IMAGE_TARGET_PROJECT}/images/app", IMAGE_TAG) is not None:
         fail("tamper verification mutated TARGET registry")
-    for physical_file in (archive, sidecar, bootstrap_package, rotation_package):
+    for physical_file in (archive, sidecar):
         (incoming / physical_file.name).unlink(missing_ok=True)
 
-    for physical_file in (archive, sidecar, bootstrap_package, rotation_package):
-        shutil.copy2(physical_file, incoming / physical_file.name)
-    # Keep the optional public trust packages in incoming as immutable reference
-    # files; only the archive+sidecar pair is claimed per operation.
+    # The unsigned Bundle v2 delivery is claimed as the archive+sidecar pair.
     for physical_file in (archive, sidecar):
-        (incoming / physical_file.name).unlink()
+        shutil.copy2(physical_file, incoming / physical_file.name)
 
     factory, manager = environment(settings)
     await manager.startup()
@@ -938,7 +860,7 @@ async def target_phase() -> None:
         )
         if not verified_transfer.is_bundle_v2:
             fail("physical bundle is not an unsigned Bundle v2")
-        if verified_transfer.signing_key_fingerprint:
+        if hasattr(verified_transfer, "signing_key_fingerprint"):
             fail("unsigned Bundle v2 must not expose a signing fingerprint")
         if not all(item.valid for item in verified_transfer.artifact_integrity):
             fail("Bundle v2 per-artifact integrity is not fully valid")

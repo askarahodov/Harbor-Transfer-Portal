@@ -195,7 +195,7 @@ try {
         Write-Host 'HTTP is for local bootstrap only; configure HTTPS before remote authenticated access.'
     }
     Write-Host 'First login on a new database: admin/admin; change the password immediately.'
-    Write-Host 'Next: configure local Harbor profiles and signing/trust keys in Settings.'
+    Write-Host 'Next: configure local Harbor profiles and credentials/CA in Settings.'
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
     exit 1

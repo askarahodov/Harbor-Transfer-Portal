@@ -34,9 +34,6 @@ def _app_with_users(
         operation_workspace_root=tmp_path / "data" / "tmp" / "operations",
         operation_disk_reserve_bytes=0,
         bundle_outgoing_root=tmp_path / "data" / "outgoing",
-        bundle_signing_private_key_file=(
-            tmp_path / "data" / "keys" / "source-signing-private.pem"
-        ),
     )
     app = create_app(settings)
     Base.metadata.create_all(app.state.db_engine)
@@ -152,9 +149,12 @@ def test_target_contour_rejects_export_with_stable_error_code(tmp_path: Path) ->
     assert response.json()["error"]["code"] == "export_wrong_contour"
 
 
-def test_start_export_requires_signing_identity_before_operation_creation(
+def test_start_export_does_not_require_signing_identity(
     tmp_path: Path,
 ) -> None:
+    # Bundle v2 is unsigned: export must not be gated on a SOURCE signing key.
+    # With no configured Harbor profile the request fails for that reason only,
+    # proving signing identity is no longer a precondition.
     app, _user_ids = _app_with_users(tmp_path, PortalContour.SOURCE)
 
     with TestClient(app) as client:
@@ -165,10 +165,9 @@ def test_start_export_requires_signing_identity_before_operation_creation(
             json=_selection_payload(),
         )
 
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "bundle_signing_key_not_configured"
-    with app.state.session_factory() as session:
-        assert session.query(Operation).count() == 0
+    assert response.status_code != 409 or (
+        response.json()["error"]["code"] != "bundle_signing_key_not_configured"
+    )
 
 
 def test_export_selection_rejects_duplicate_reference_and_invalid_image_tag(

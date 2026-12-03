@@ -30,7 +30,7 @@ docker compose logs --tail=100 frontend
 
 - Harbor password/token;
 - bearer JWT;
-- SOURCE private signing key;
+- ключи/key material (если остались legacy-файлы от 1.x);
 - содержимое managed secret;
 - полный `.env`;
 - raw logs до проверки redaction/internal metadata.
@@ -478,44 +478,24 @@ Verifier уже выполняет проверку до controlled extraction/H
 
 Если bundle был только что создан текущим SOURCE и self-verification прошёл, а TARGET его отклоняет, это protocol compatibility defect: приложите versions/SHA/fingerprint и error code, но не secret material.
 
-## 10. Signature invalid/untrusted
+## 10. Legacy Bundle v1 отклонён
 
 ### Симптом
 
 ```text
-bundle_signature_invalid
-bundle_signature_untrusted
+legacy_bundle_unsupported
 ```
 
 ### Вероятная причина
 
-- `manifest.sig` повреждён;
-- TARGET не доверяет public key, которым SOURCE подписал manifest;
-- SOURCE key был ротирован без overlap на TARGET;
-- bundle/manifest подменён.
-
-### Диагностика
-
-На TARGET откройте admin **Settings → Signing и trust keys** и проверьте список trusted SOURCE fingerprints и их active/disabled state. Filesystem source of truth остаётся:
-
-```text
-BUNDLE_TRUSTED_PUBLIC_KEYS_DIR=./data/keys/trusted-source
-```
-
-Сверьте ожидаемый SOURCE public-key fingerprint по доверенному организационному каналу.
+- перенесён подписанный Bundle v1 (`schema_version` `1.x`, присутствует `manifest.sig`/`checksums.sha256`);
+- рядом с archive остался legacy `.htp-handoff.json`.
 
 ### Безопасное решение
 
-- при корректной ротации добавьте правильный SOURCE **public** key через admin Settings и выдержите overlap со старым ключом;
-- disabled key не участвует в verifier trust set;
-- private key на TARGET не переносится;
-- если происхождение bundle не подтверждено — отклоните его.
-
-Не добавляйте неизвестный public key в trust set только потому, что после этого подпись становится «зелёной».
-
-### Когда эскалировать
-
-Неожиданный `bundle_signature_untrusted` для ранее доверенного SOURCE следует рассматривать как возможную ошибку key lifecycle или security incident.
+Подпись и trust-управление удалены в 2.0 (#636). Повторите экспорт из SOURCE 2.0,
+чтобы получить unsigned Bundle v2 (`.htp.tar.gz` + `.htp.tar.gz.sha256`). Не
+переподписывайте bundle и не переносите legacy ключи.
 
 ## 11. Неподдерживаемая или невалидная Bundle Schema
 
@@ -588,36 +568,35 @@ BUNDLE_MAX_EXTRACTED_BYTES
 
 Если свободного места достаточно, но preflight стабильно считает иначе, приложите filesystem/volume topology и значения limits без secrets.
 
-## 13. Incoming delivery неполная: нет `.sha256` или signed handoff
+## 13. Incoming delivery неполная: нет `.sha256`
 
 ### Текущее поведение
 
-TARGET incoming discovery реализован. `POST /api/imports/discover` сканирует `*.htp.tar.gz` непосредственно в `IMPORT_DISCOVERY_ROOT`, но claim выполняется только для полного physical delivery triplet:
+TARGET incoming discovery реализован для unsigned Bundle v2. `POST /api/imports/discover` сканирует `*.htp.tar.gz` непосредственно в `IMPORT_DISCOVERY_ROOT`, но claim выполняется только для пары:
 
 - `<delivery>.htp.tar.gz`;
-- `<delivery>.htp.tar.gz.sha256`;
-- `<delivery>.htp-handoff.json`.
+- `<delivery>.htp.tar.gz.sha256`.
 
-Archive без sidecar или signed handoff **игнорируется** и не создаёт import operation. Перед claim backend дополнительно проверяет handoff signature/trust, Delivery ID, имена, размеры и SHA-256 фактических файлов. Это защищает от обработки ещё копируемой, неполной или подменённой delivery.
+Archive без sidecar **игнорируется** и не создаёт import operation. Sidecar является readiness-маркером: он защищает от обработки ещё копируемой или неполной delivery. Signed handoff и trust-проверка удалены в #636; если рядом с archive обнаружен legacy `.htp-handoff.json`, discovery отклоняет пакет ошибкой `legacy_bundle_unsupported` (импорт подписанного Bundle v1 не поддерживается, требуется повторный экспорт из SOURCE 2.0).
 
-Даже при полном triplet discovery пропускает archive нулевого размера или archive, превышающий текущий effective `bundle_max_archive_bytes` (`BUNDLE_MAX_ARCHIVE_BYTES` без runtime override). В этих случаях import operation также не создаётся.
+Discovery также пропускает archive нулевого размера или archive, превышающий текущий effective `bundle_max_archive_bytes` (`BUNDLE_MAX_ARCHIVE_BYTES` без runtime override). В этих случаях import operation не создаётся.
 
 ### Диагностика
 
 Для transfer-media flow:
 
-1. скопируйте в configured incoming directory все три файла одной delivery;
-2. убедитесь, что имена bundle/sidecar/handoff относятся к одному Delivery ID;
+1. скопируйте в configured incoming directory оба файла одной delivery — archive и `.sha256`;
+2. убедитесь, что имена archive и sidecar относятся к одному Delivery ID;
 3. откройте `/import`;
 4. нажмите **«Обнаружить готовые пакеты»**;
 5. проверьте, что появилась новая import operation.
 
 Если operation не появилась, проверьте одновременно:
 
-- все три объекта являются обычными non-symlink files в корне discovery directory;
+- оба объекта являются обычными non-symlink files в корне discovery directory;
 - archive не пустой;
 - sidecar соответствует archive;
-- signed handoff относится к тому же Delivery ID и подписан доверенным SOURCE key;
+- рядом не лежит legacy `.htp-handoff.json`;
 - размер archive не превышает effective `bundle_max_archive_bytes` в admin transfer policies/Settings.
 
 ### Безопасное решение
@@ -625,8 +604,8 @@ Archive без sidecar или signed handoff **игнорируется** и н�
 Если delivery неполная или не проходит discovery:
 
 - не пытайтесь запускать её как «почти готовый» bundle;
-- не создавайте sidecar/handoff вручную на TARGET и не переподписывайте delivery;
-- повторно перенесите полный triplet из исходного SOURCE output;
+- не создавайте sidecar вручную на TARGET и не переносите legacy handoff;
+- повторно перенесите пару archive + `.sha256` из исходного SOURCE output;
 - для пустого archive повторите физическое копирование готового SOURCE output;
 - при превышении archive limit сначала сверяйте ожидаемый размер bundle и capacity/security policy; не увеличивайте limit только ради обхода проверки;
 - если изменение лимита действительно утверждено, admin меняет `bundle_max_archive_bytes` через штатную policy/Settings и затем повторяет discovery;
@@ -786,7 +765,7 @@ Worker получил неожиданное исключение. В persisted 
 2. Если архивы могут быть восстановлены из доверенного backup — восстановите их по штатной процедуре и нажмите **«Обновить»**: успешная повторная проверка вернёт шаг 4.
 3. Если архив недоступен, нажмите **«Начать новый экспорт»**: это сбрасывает привязку текущего browser wizard, загружает доступные Harbor projects и создаёт *новую* операцию только после вашего повторного выбора/запуска. История старой операции остаётся неизменной; её нельзя отменить задним числом.
 4. Для старого frontend без этой кнопки временный выход из мастера в текущей вкладке: `sessionStorage.removeItem('htp.export.operation-id')` и обновление страницы. Это не удаляет серверную запись.
-5. Для нового export заново проверьте Harbor profile/credential, выберите artifacts и сформируйте **новый** signed delivery triplet. Не переносите неполный или непроверенный архив на TARGET.
+5. Для нового export заново проверьте Harbor profile/credential, выберите artifacts и сформируйте **новую** unsigned delivery (archive + `.sha256`). Не переносите неполный или непроверенный архив на TARGET.
 
 Если файлы точно существуют, но backend повторно возвращает `export_bundle_missing` или несоответствие metadata, сохраните только sanitized logs и `operation_id`; это требует расследования storage/permissions/consistency.
 
@@ -876,7 +855,7 @@ docker compose logs --tail=300 backend
 - Browser endpoint scheme/host и `PORTAL_BROWSER_SCHEME` для transport issue;
 - Harbor version;
 - artifact repository/reference без credentials;
-- bundle delivery id + SHA-256 + signing-key fingerprint, если это protocol issue;
+- bundle delivery id + SHA-256, если это protocol issue;
 - sanitized relevant log fragment;
 - факт наличия private CA и TLS verification state без содержимого secret/private key.
 
@@ -900,7 +879,6 @@ docker compose logs --tail=300 backend
 - [Deployment/runtime Compose](../deploy/README.md)
 - [Import orchestration](import-orchestration.md)
 - [Export orchestration](export-orchestration.md)
-- [Key management](key-management.md)
 - [OperationManager](operation-manager.md)
 - [Skopeo service](skopeo-service.md)
 - [Helm OCI service](helm-oci-service.md)

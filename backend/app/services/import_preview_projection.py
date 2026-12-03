@@ -129,6 +129,7 @@ class ImportPreviewProjectionOrchestrator(ImportOrchestrator):
                 "source_comment": verified.manifest.comment,
                 "checksum_verified": True,
                 # Bundle v2 is unsigned: never claim signature verification.
+                "legacy_signed_bundle": False,
                 "signature_verified": False,
                 "schema_verified": True,
                 "overwrite_allowed": self.settings.import_allow_overwrite,
