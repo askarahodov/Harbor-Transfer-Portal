@@ -1,5 +1,5 @@
 name: AI-ready engineering task
-description: Низкорисовая инженерная задача, допустимая к supervised AI-execution (label ai-ready)
+description: Низкорисковая инженерная задача, допустимая к supervised AI-execution (label ai-ready)
 title: "[ai-ready] "
 labels: ["ai-ready"]
 body:
@@ -29,7 +29,7 @@ body:
     id: owner
     attributes:
       label: Owner / Role
-      description: Кто отвечает за задачу и приёмку (владелец изменения).
+      description: Кто отвечает за задачу и приёмку (владелец изменения). Назначьте ровно одного GitHub assignee.
     validations:
       required: true
   - type: textarea
@@ -46,26 +46,51 @@ body:
       description: Что может сломаться, какие trust boundaries затрагиваются.
     validations:
       required: true
+  - type: dropdown
+    id: risk-level
+    attributes:
+      label: Risk level
+      description: Supervised pilot принимает только задачи с явно подтверждённым Low risk.
+      options:
+        - Low
+        - Medium
+        - High
+        - Critical
+    validations:
+      required: true
+  - type: checkboxes
+    id: affected-areas
+    attributes:
+      label: Affected areas
+      description: Выберите все области, которые агенту разрешено менять. Изменения за пределами выбранных областей будут отклонены.
+      options:
+        - label: Backend application and tests (`backend/app/**`, `backend/tests/**`)
+        - label: Frontend source and tests (`frontend/src/**`, `frontend/tests/**`)
+        - label: Documentation (`docs/**`, `README.md`)
   - type: textarea
     id: acceptance
     attributes:
       label: Acceptance Criteria
       description: Проверяемые пункты, по которым задача считается выполненной.
       placeholder: |
-        - [ ] ...
-        - [ ] ...
+        - [ ] AC-1: ...
+        - [ ] AC-2: ...
     validations:
       required: true
-  - type: textarea
+  - type: checkboxes
     id: tests
     attributes:
       label: Required Tests
-      description: Какие scoped-проверки обязательны (см. docs/testing.md). Укажите, что остаётся на CI.
-      placeholder: |
-        Локально: ...
-        GitHub CI: ...
-    validations:
-      required: true
+      description: Выберите проверки для каждой затронутой области. Валидатор потребует полный scoped-набор.
+      options:
+        - label: "`make lint-backend`"
+        - label: "`make typecheck-backend`"
+        - label: "`make test-backend`"
+        - label: "`cd frontend && npm run lint`"
+        - label: "`cd frontend && npm run typecheck`"
+        - label: "`cd frontend && npm test`"
+        - label: "`cd frontend && npm run build`"
+        - label: "`make docs-check`"
   - type: textarea
     id: docs
     attributes:
@@ -87,6 +112,8 @@ body:
           required: true
         - label: У задачи есть владелец, который примет результат
           required: true
+        - label: Задача не требует breaking API/DB migrations, destructive operations или изменений IAM/ACL/CA/firewall
+          required: true
   - type: textarea
     id: definition-of-done
     attributes:
@@ -99,3 +126,11 @@ body:
         - [ ] нет известных BLOCKER/HIGH
     validations:
       required: true
+  - type: checkboxes
+    id: supervised-ai-approval
+    attributes:
+      label: Supervised AI execution approval
+      description: Отдельный явный opt-in на запуск локального supervised agent; одного label ai-ready недостаточно.
+      options:
+        - label: I explicitly authorize the supervised local AI developer to work on this issue in an isolated worktree.
+          required: true

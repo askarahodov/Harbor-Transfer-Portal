@@ -13,6 +13,7 @@
 | Диагностика ошибок | [Troubleshooting](troubleshooting.md) |
 | Оценка безопасности | [Security](security.md) |
 | Архитектура и сопровождение | [Architecture](architecture.md), [Testing](testing.md) |
+| Supervised AI-разработка | [AI agent pilot](ai-agent-pilot.md) |
 | Внешняя приёмка: evidence и подписи | [Шаблоны evidence](acceptance-evidence-templates.md), [статус v1.1.4](production-acceptance-v1.1.4.md) |
 | Текущий backlog и release decision | [ROADMAP](../ROADMAP.md), [GitHub Issues](https://github.com/askarahodov/Harbor-Transfer-Portal/issues) |
 
