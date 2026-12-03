@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import type { AxiosResponse } from 'axios'
+import { AxiosError, type AxiosResponse } from 'axios'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -462,4 +462,44 @@ describe('Harbor settings view', () => {
     await wrapper.get('#harbor-verify-tls').setValue(false)
     expect(wrapper.text()).toContain('Проверка TLS отключена явно')
   })
+  it('shows a Registry connection message (not a Portal login error) for registry 502', async () => {
+    const wrapper = await mountSettings()
+    vi.spyOn(apiClient, 'post').mockRejectedValue(
+      new AxiosError('registry failure', 'ERR_BAD_RESPONSE', undefined, undefined, {
+        data: { error: { code: 'harbor_auth_failed', message: 'Harbor отклонил учётные данные' } },
+        status: 502,
+        statusText: 'Bad Gateway',
+        headers: {},
+        config: { headers: {} },
+      } as AxiosResponse),
+    )
+    const button = wrapper.findAll('button').find((b) => b.text() === 'Проверить подключение')
+    if (!button) throw new Error('Test connection button missing')
+    await button.trigger('click')
+    await flushPromises()
+
+    const alert = wrapper.get('[role="alert"]')
+    expect(alert.text()).toContain('Registry connection / credentials')
+    expect(alert.text()).toContain('Portal не разлогинен')
+  })
+
+  it('shows a Registry connection message for registry 503 unavailability', async () => {
+    const wrapper = await mountSettings()
+    vi.spyOn(apiClient, 'post').mockRejectedValue(
+      new AxiosError('registry failure', 'ERR_BAD_RESPONSE', undefined, undefined, {
+        data: { error: { code: 'harbor_unavailable', message: 'Harbor не ответил вовремя' } },
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: {},
+        config: { headers: {} },
+      } as AxiosResponse),
+    )
+    const button = wrapper.findAll('button').find((b) => b.text() === 'Проверить подключение')
+    if (!button) throw new Error('Test connection button missing')
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[role="alert"]').text()).toContain('Registry connection / credentials')
+  })
+
 })

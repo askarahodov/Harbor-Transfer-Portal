@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   apiClient,
+  classifyRegistryFailure,
   clearAccessToken,
   readAccessToken,
   setUnauthorizedHandler,
@@ -172,5 +173,88 @@ describe('api client session transport', () => {
     await expect(apiClient.post('/auth/login', {}, { adapter })).rejects.toBeInstanceOf(AxiosError)
 
     expect(unauthorized).not.toHaveBeenCalled()
+  })
+  it('never logs out on registry-scoped failures (502/503/429 structured errors)', async () => {
+    for (const [status, code] of [
+      [502, 'harbor_auth_failed'],
+      [503, 'harbor_unavailable'],
+      [503, 'harbor_rate_limited'],
+    ] as const) {
+      storeAccessToken('valid-session-token')
+      const unauthorized = vi.fn()
+      setUnauthorizedHandler(unauthorized)
+      const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
+        const response = {
+          data: { error: { code, message: 'registry failure' } },
+          status,
+          statusText: 'Gateway Error',
+          headers: {},
+          config,
+        } as AxiosResponse
+        throw new AxiosError('Gateway Error', 'ERR_BAD_RESPONSE', config, undefined, response)
+      })
+
+      await expect(
+        apiClient.post('/settings/harbor/profiles/abc/test', {}, { adapter }),
+      ).rejects.toBeInstanceOf(AxiosError)
+
+      expect(readAccessToken()).toBe('valid-session-token')
+      expect(unauthorized).not.toHaveBeenCalled()
+    }
+  })
+
+  it('never logs out even on a registry-coded 401 and still logs out on a real Portal 401', async () => {
+    storeAccessToken('valid-session-token')
+    const unauthorized = vi.fn()
+    setUnauthorizedHandler(unauthorized)
+
+    const registryAdapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
+      const response = {
+        data: { error: { code: 'harbor_rate_limited', message: 'rate limited' } },
+        status: 401,
+        statusText: 'Unauthorized',
+        headers: {},
+        config,
+      } as AxiosResponse
+      throw new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', config, undefined, response)
+    })
+    await expect(
+      apiClient.get('/settings/harbor/profiles', { adapter: registryAdapter }),
+    ).rejects.toBeInstanceOf(AxiosError)
+    expect(readAccessToken()).toBe('valid-session-token')
+    expect(unauthorized).not.toHaveBeenCalled()
+
+    const portalAdapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
+      const response = {
+        data: { error: { code: 'unauthorized', message: 'Session expired' } },
+        status: 401,
+        statusText: 'Unauthorized',
+        headers: {},
+        config,
+      } as AxiosResponse
+      throw new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', config, undefined, response)
+    })
+    await expect(apiClient.get('/auth/me', { adapter: portalAdapter })).rejects.toBeInstanceOf(
+      AxiosError,
+    )
+    expect(readAccessToken()).toBeNull()
+    expect(unauthorized).toHaveBeenCalledTimes(1)
+  })
+
+  it('classifies only registry-scoped codes and ignores Portal codes', () => {
+    const make = (code: string, status: number) =>
+      new AxiosError('x', 'ERR', undefined, undefined, {
+        data: { error: { code, message: 'x' } },
+        status,
+        statusText: 'x',
+        headers: {},
+        config: { headers: {} } as AxiosResponse['config'],
+      })
+    expect(classifyRegistryFailure(make('harbor_auth_failed', 502))?.scope).toBe('registry')
+    expect(classifyRegistryFailure(make('harbor_unavailable', 503))?.scope).toBe('registry')
+    expect(classifyRegistryFailure(make('harbor_rate_limited', 503))?.scope).toBe('registry')
+    expect(classifyRegistryFailure(make('unauthorized', 401))).toBeNull()
+    expect(classifyRegistryFailure(make('forbidden', 403))).toBeNull()
+    expect(classifyRegistryFailure(new Error('plain'))).toBeNull()
   })
 })

@@ -265,6 +265,12 @@ docker compose logs --tail=200 backend
 
 Затем admin connection test.
 
+В Settings ошибки реестра (`harbor_auth_failed`, `harbor_unavailable`, `harbor_rate_limited`)
+показываются как **«Registry connection / credentials»** — это не истечение вашей сессии Portal,
+и вы не будете разлогинены. После устранения причины нажмите **«Проверить снова»**: повторяется
+только проверка реестра, выбранный профиль и результаты сохраняются, полная перезагрузка страницы
+не требуется.
+
 Если Harbor API в UI доступен, но Skopeo import/export получает `dial tcp ... i/o timeout`,
 проверьте DNS и TCP **из backend container**, а не только с Docker host:
 
