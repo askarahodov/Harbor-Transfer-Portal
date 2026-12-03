@@ -7,6 +7,7 @@ from pathlib import Path
 from tools.native_tooling_manifest import (
     DEFAULT_DOCKERFILE,
     DEFAULT_DOC,
+    REGCTL_SHA256,
     ManifestError,
     check_repository,
     parse_dockerfile,
@@ -36,9 +37,15 @@ Skopeo `v1.20.1` и Helm `v4.3.2`.
 | helm | windows | amd64 | `provenance` | `helm-v4.3.2-windows-amd64.zip` | `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` |
 | skopeo | linux | amd64 | `v1.20.1` | `skopeo-1.20.1-r2.apk` | `dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd` |
 | skopeo | linux | amd64 | `aux` | `containers-common-0.64.2-r0.apk` | `eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee` |
+| regctl | linux | amd64 | `v0.11.7` | `regctl-linux-amd64` | `#{REGCTL_LINUX_SHA}` |
+| regctl | windows | amd64 | `v0.11.7` | `regctl-windows-amd64.exe` | `#{REGCTL_WINDOWS_SHA}` |
 
 ## Что не проверено
 """
+
+_DOC = _DOC.replace("#{REGCTL_LINUX_SHA}", REGCTL_SHA256[("linux", "amd64")]).replace(
+    "#{REGCTL_WINDOWS_SHA}", REGCTL_SHA256[("windows", "amd64")]
+)
 
 
 class NativeToolingManifestTests(unittest.TestCase):
@@ -70,7 +77,13 @@ class NativeToolingManifestTests(unittest.TestCase):
         primary = {a.file for a in assets if a.primary}
         self.assertEqual(
             primary,
-            {"helm-v4.3.2-linux-amd64.tar.gz", "helm-v4.3.2-linux-arm64.tar.gz", "skopeo-1.20.1-r2.apk"},
+            {
+                "helm-v4.3.2-linux-amd64.tar.gz",
+                "helm-v4.3.2-linux-arm64.tar.gz",
+                "skopeo-1.20.1-r2.apk",
+                "regctl-linux-amd64",
+                "regctl-windows-amd64.exe",
+            },
         )
         supplemental = {a.file for a in assets if not a.primary}
         self.assertEqual(
@@ -123,6 +136,32 @@ class NativeToolingManifestTests(unittest.TestCase):
         )
         errors = check_repository(self.dockerfile, self.document)
         self.assertTrue(any("invalid SHA-256" in e for e in errors), errors)
+
+    def test_regctl_sha_drift_is_reported(self) -> None:
+        self._write_document(
+            _DOC.replace(
+                REGCTL_SHA256[("linux", "amd64")],
+                "9999999999999999999999999999999999999999999999999999999999999999",
+            )
+        )
+        errors = check_repository(self.dockerfile, self.document)
+        self.assertTrue(any("regctl linux/amd64 SHA-256 drift" in e for e in errors), errors)
+
+    def test_regctl_version_drift_is_reported(self) -> None:
+        text = _DOC.replace("| regctl | linux | amd64 | `v0.11.7` |", "| regctl | linux | amd64 | `v0.12.0` |")
+        self._write_document(text)
+        errors = check_repository(self.dockerfile, self.document)
+        self.assertTrue(any("regctl linux/amd64 version drift" in e for e in errors), errors)
+
+    def test_missing_regctl_windows_row_is_reported(self) -> None:
+        text = _DOC.replace(
+            "| regctl | windows | amd64 | `v0.11.7` | `regctl-windows-amd64.exe` | "
+            f"`{REGCTL_SHA256[('windows', 'amd64')]}` |\n",
+            "",
+        )
+        self._write_document(text)
+        errors = check_repository(self.dockerfile, self.document)
+        self.assertTrue(any("no regctl windows/amd64 asset row" in e for e in errors), errors)
 
     def test_missing_document_is_reported(self) -> None:
         self.document.unlink()

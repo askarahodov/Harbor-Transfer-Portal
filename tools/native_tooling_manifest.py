@@ -11,7 +11,9 @@ documentation, and fails when:
 
 * the document is missing a platform/asset required by the Dockerfile;
 * a documented version or SHA-256 disagrees with the Dockerfile;
-* a documented SHA-256 is not a well-formed lowercase hex digest.
+* a documented SHA-256 is not a well-formed lowercase hex digest;
+* a documented native ``regctl`` asset disagrees with the pinned
+  ``REGCTL_SHA256_<PLATFORM>`` digests below (ADR-010 / #644).
 
 It never downloads anything and never needs project dependencies.
 """
@@ -32,8 +34,18 @@ ASSET_TABLE_HEADING = "Таблица поставляемых (pinned) арте
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _ARG_RE = re.compile(r'^ARG\s+([A-Z0-9_]+)=(.*)$')
 _TOOL_COLUMNS = ("tool", "os", "arch", "version", "file", "sha256")
-_ASSET_TOOLS = {"helm", "skopeo"}
+_ASSET_TOOLS = {"helm", "skopeo", "regctl"}
 SUPPLEMENTAL_VERSIONS = {"aux", "provenance", "pinned"}
+
+# Native Edition image-transfer tool (ADR-010 revision, issue #644). The
+# Docker/Compose edition keeps Skopeo; the portable archive ships regctl on both
+# target platforms. Values are the SHA-256 of the official regclient v0.11.7
+# release assets (verified 2026-12-03).
+REGCTL_VERSION = "v0.11.7"
+REGCTL_SHA256: dict[tuple[str, str], str] = {
+    ("linux", "amd64"): "3737fbbdd791e04e7a831640b681f3397a376498e80e2ad9b1b2d27296f239bc",
+    ("windows", "amd64"): "70f195ff4923082340738c796880864f66a296e6c5d3296bf743310653ad761f",
+}
 
 
 class ManifestError(ValueError):
@@ -257,6 +269,28 @@ def check_repository(
                 f"Helm {asset.os}/{asset.arch} filename {asset.file!r} does not match "
                 f"Dockerfile version {pins.helm_version!r}"
             )
+
+    regctl_assets = {(a.os, a.arch): a for a in assets if a.tool == "regctl"}
+    for platform, expected_sha in sorted(REGCTL_SHA256.items()):
+        asset = regctl_assets.get(platform)
+        if asset is None:
+            errors.append(f"document has no regctl {platform[0]}/{platform[1]} asset row")
+            continue
+        if asset.version != REGCTL_VERSION.lstrip("v"):
+            errors.append(
+                f"regctl {platform[0]}/{platform[1]} version drift: pinned "
+                f"{REGCTL_VERSION!r}, document {asset.version!r}"
+            )
+        if asset.sha256 != expected_sha:
+            errors.append(
+                f"regctl {platform[0]}/{platform[1]} SHA-256 drift: pinned "
+                f"{expected_sha}, document {asset.sha256}"
+            )
+    for platform, asset in sorted(regctl_assets.items()):
+        if platform not in REGCTL_SHA256:
+            errors.append(
+                f"document has unexpected regctl asset for {platform[0]}/{platform[1]}"
+            )
     return errors
 
 
@@ -273,7 +307,8 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"native-tooling-manifest: OK (skopeo {pins.skopeo_version}, "
         f"helm {pins.helm_version}, "
-        f"{len(pins.helm_sha256)} helm digest(s))"
+        f"{len(pins.helm_sha256)} helm digest(s), "
+        f"regctl {REGCTL_VERSION} on {len(REGCTL_SHA256)} platform(s))"
     )
     return 0
 
