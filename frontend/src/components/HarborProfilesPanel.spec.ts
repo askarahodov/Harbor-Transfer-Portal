@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import type { AxiosResponse } from 'axios'
+import { AxiosError, type AxiosResponse } from 'axios'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { apiClient } from '@/api/client'
@@ -58,6 +58,23 @@ const secondProfile: Profile = {
 afterEach(() => {
   vi.restoreAllMocks()
 })
+
+function registryError(code: string, status: number): AxiosError {
+  return new AxiosError(
+    'registry failure',
+    'ERR_BAD_RESPONSE',
+    undefined,
+    undefined,
+    {
+      data: { error: { code, message: 'registry failure' } },
+      status,
+      statusText: 'Gateway Error',
+      headers: {},
+      config: { headers: {} },
+    } as AxiosResponse,
+  )
+}
+
 
 describe('HarborProfilesPanel', () => {
   it('shows legacy fallback profile and switches by a simple selector', async () => {
@@ -563,5 +580,74 @@ describe('HarborProfilesPanel', () => {
     wrapper.unmount()
   })
 
+
+
+  it('labels registry 502/503 failures as Registry connection, not Portal login', async () => {
+    const get = vi.spyOn(apiClient, 'get')
+      .mockResolvedValue(response({ items: [defaultProfile, secondProfile] }))
+    const post = vi.spyOn(apiClient, 'post')
+      .mockRejectedValueOnce(registryError('harbor_auth_failed', 502))
+      .mockRejectedValueOnce(registryError('harbor_unavailable', 503))
+
+    const wrapper = mount(HarborProfilesPanel)
+    await flushPromises()
+
+    const row = () => wrapper.findAll('.profile-row').find((r) => r.text().includes('Harbor DC-2'))!
+    const testBtn = () => row().findAll('button').find((b) => b.text() === 'Проверить (Harbor API)')!
+    const registryBtn = () => row().findAll('button').find((b) => b.text() === 'Проверить реестр')!
+
+    await testBtn().trigger('click')
+    await flushPromises()
+    expect(post).toHaveBeenLastCalledWith(
+      `/settings/harbor/profiles/${secondProfile.id}/test`, {}, { timeout: 15000 },
+    )
+    const alert = wrapper.get('[role="alert"]')
+    expect(alert.text()).toContain('Registry connection / credentials')
+    expect(alert.text()).not.toMatch(/логин|войдите|сессия недействительна/i)
+    // Selection and profile list survive a registry failure.
+    expect(wrapper.get('#active-harbor-profile').element).toHaveProperty('value', defaultProfile.id)
+    expect(get).toHaveBeenCalledTimes(1)
+
+    await registryBtn().trigger('click')
+    await flushPromises()
+    expect(post).toHaveBeenLastCalledWith(
+      `/settings/harbor/profiles/${secondProfile.id}/test-registry`, {}, { timeout: 60000 },
+    )
+    expect(wrapper.get('[role="alert"]').text()).toContain('Registry connection / credentials')
+  })
+
+  it('reconnects with a probe-only retry that keeps state and needs no reload', async () => {
+    const get = vi.spyOn(apiClient, 'get')
+      .mockResolvedValue(response({ items: [defaultProfile, secondProfile] }))
+    const post = vi.spyOn(apiClient, 'post')
+      .mockRejectedValueOnce(registryError('harbor_unavailable', 503))
+      .mockResolvedValueOnce(response({
+        ok: true, code: 'harbor_connection_ok', message: 'ok', version: '2.13.0',
+      }))
+
+    const wrapper = mount(HarborProfilesPanel)
+    await flushPromises()
+    const btn = (text: string) =>
+      wrapper.findAll('button').find((b) => b.text() === text)
+
+    const dcRow = () => wrapper.findAll('.profile-row').find((r) => r.text().includes('Harbor DC-2'))!
+    await dcRow().findAll('button').find((b) => b.text() === 'Проверить реестр')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('Registry connection / credentials')
+
+    const reconnect = btn('Проверить снова')
+    if (!reconnect) throw new Error('Reconnect button missing')
+    await reconnect.trigger('click')
+    await flushPromises()
+
+    expect(post).toHaveBeenLastCalledWith(
+      `/settings/harbor/profiles/${secondProfile.id}/test-registry`, {}, { timeout: 60000 },
+    )
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Harbor DC-2: ok · 2.13.0.')
+    // Reconnect is probe-only: profiles are not reloaded, selection preserved.
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('#active-harbor-profile').element).toHaveProperty('value', defaultProfile.id)
+  })
 
 })

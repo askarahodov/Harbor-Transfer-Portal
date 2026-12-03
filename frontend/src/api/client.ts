@@ -25,6 +25,44 @@ export function setUnauthorizedHandler(handler: UnauthorizedHandler): void {
   unauthorizedHandler = handler
 }
 
+export type RegistryFailure = {
+  scope: 'registry' | 'portal'
+  code: string
+  message: string
+}
+
+// Backend registry (Harbor/Nexus) failures never traverse the 401 path: they
+// are returned as structured HTTP errors (502/503) with a `harbor_*` /
+// registry code. A real Portal 401 is the only thing that logs the user out.
+const REGISTRY_ERROR_CODE_PREFIXES = ['harbor_', 'registry_', 'nexus_', 'helm_', 'skopeo_']
+
+function registryErrorCode(error: unknown): string | null {
+  if (!axios.isAxiosError(error)) return null
+  const data = error.response?.data
+  const structured =
+    data && typeof data === 'object'
+      ? ((data as Record<string, unknown>).error ?? (data as Record<string, unknown>).detail)
+      : null
+  if (structured && typeof structured === 'object' && !Array.isArray(structured)) {
+    const code = (structured as Record<string, unknown>).code
+    if (typeof code === 'string') return code
+  }
+  return null
+}
+
+/**
+ * Classifies a failed registry request so UI surfaces a "Registry connection /
+ * credentials" message instead of implying the Portal session is invalid.
+ * Returns null for anything that is not a registry-scoped failure.
+ */
+export function classifyRegistryFailure(error: unknown): RegistryFailure | null {
+  const code = registryErrorCode(error)
+  if (!code || !REGISTRY_ERROR_CODE_PREFIXES.some((prefix) => code.startsWith(prefix))) {
+    return null
+  }
+  return { scope: 'registry', code, message: code }
+}
+
 export const apiClient = axios.create({
   baseURL: '/api',
   timeout: 15_000,
@@ -60,7 +98,12 @@ apiClient.interceptors.response.use(
     return response
   },
   (error: unknown) => {
-    if (axios.isAxiosError(error) && error.response?.status === 401) {
+    // A registry-scoped failure can never be a Portal 401; never log out on it.
+    if (
+      axios.isAxiosError(error) &&
+      error.response?.status === 401 &&
+      classifyRegistryFailure(error) === null
+    ) {
       // In-flight requests can outlive a renewal or a subsequent login.
       // Only a 401 for the *current* bearer may invalidate the session.
       // A late 401 from an older token (or tokenless login) must not log

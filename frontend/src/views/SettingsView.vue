@@ -2,7 +2,7 @@
 import axios from 'axios'
 import { computed, onMounted, ref, watch } from 'vue'
 
-import { apiClient } from '@/api/client'
+import { apiClient, classifyRegistryFailure } from '@/api/client'
 import HarborProfilesPanel from '@/components/HarborProfilesPanel.vue'
 import KeyManagementPanel from '@/components/KeyManagementPanel.vue'
 import { useRuntimeStore } from '@/stores/runtime'
@@ -116,10 +116,19 @@ const firstRunReady = computed(() => {
     : effectiveContour.value === 'TARGET' && enabledTrustedKeys.value > 0
 })
 
+function registryFailureMessage(value: unknown, detail: string): string | null {
+  // Registry errors are not Portal auth failures: label them explicitly so the
+  // operator checks Registry connection / credentials, not their login.
+  if (!classifyRegistryFailure(value)) return null
+  return `Registry connection / credentials: ${detail.trim() || 'реестр недоступен'}. Portal не разлогинен.`
+}
+
 function safeError(fallback: string, value: unknown): string {
   if (axios.isAxiosError(value)) {
     const apiMessage = value.response?.data?.error?.message
-    if (typeof apiMessage === 'string') return apiMessage
+    if (typeof apiMessage === 'string') {
+      return registryFailureMessage(value, apiMessage) ?? apiMessage
+    }
   }
   if (value instanceof Error && value.message) return value.message
   return fallback
