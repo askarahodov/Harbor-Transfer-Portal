@@ -303,6 +303,15 @@ def test_mixed_export_creates_one_signed_verified_bundle(tmp_path: Path) -> None
         ArtifactStatus.VERIFIED,
     ]
     assert operation.successful_artifacts == 2
+    # Per-artifact state (#637): every artifact carries stable manifest id,
+    # payload evidence and one recorded attempt.
+    for artifact in operation.artifacts:
+        assert artifact.status is ArtifactStatus.VERIFIED
+        assert artifact.attempts == 1
+        assert artifact.payload_path is not None
+        assert artifact.payload_checksum is not None
+        assert artifact.payload_size is not None
+        assert artifact.payload_ready_at is not None
     assert harbor.calls == {
         ("team", "app", "1.0.0"): 1,
         ("team", "charts/sample", "1.2.3"): 1,
@@ -353,14 +362,16 @@ def test_source_digest_change_after_start_validation_fails_without_second_harbor
     operation_id = asyncio.run(scenario())
     operation = manager.get_operation(operation_id)
     assert operation is not None
+    # Single-artifact selection with no publishable payload still fails the
+    # operation, but with the explicit all-failed reason (no partial bundle).
     assert operation.status is OperationStatus.FAILED
-    assert operation.error_code == "export_source_changed"
+    assert operation.error_code == "export_all_artifacts_failed"
     assert operation.artifacts[0].status is ArtifactStatus.FAILED
     assert harbor.calls[("team", "app", "1.0.0")] == 1
     assert _outgoing_is_empty(settings)
 
 
-def test_one_artifact_failure_aborts_delivery_and_marks_no_ready_bundle(tmp_path: Path) -> None:
+def test_one_artifact_failure_is_contained_as_partial_success(tmp_path: Path) -> None:
     settings, manager, harbor, package_service, _orchestrator = _environment(tmp_path)
     orchestrator = ExportOrchestrator(
         manager.session_factory,
@@ -387,10 +398,18 @@ def test_one_artifact_failure_aborts_delivery_and_marks_no_ready_bundle(tmp_path
     operation_id = asyncio.run(scenario())
     operation = manager.get_operation(operation_id)
     assert operation is not None
+    # #637: one failing artifact no longer aborts the whole operation. The
+    # successful image is published, the operation ends as partial failure and
+    # the bundle contains only successfully published payloads.
     assert operation.status is OperationStatus.FAILED
-    assert operation.error_code == "helm_command_failed"
-    assert all(artifact.status is ArtifactStatus.FAILED for artifact in operation.artifacts)
-    assert _outgoing_is_empty(settings)
+    assert operation.error_code == "export_partial_failure"
+    statuses = {artifact.repository: artifact for artifact in operation.artifacts}
+    assert statuses["team/app"].status is ArtifactStatus.VERIFIED
+    assert statuses["team/charts/sample"].status is ArtifactStatus.FAILED
+    assert statuses["team/charts/sample"].error_code == "helm_command_failed"
+    # A bundle with the surviving payload is published for reuse/retry.
+    assert operation.bundle_filename is not None
+    assert not _outgoing_is_empty(settings)
 
 
 def test_failure_after_publication_removes_archive_and_readiness_sidecar(tmp_path: Path) -> None:
@@ -464,17 +483,12 @@ def test_profile_resolution_failure_during_export_keeps_actionable_error(
     operation = manager.get_operation(asyncio.run(scenario()))
     assert operation is not None
     assert operation.status is OperationStatus.FAILED
-    assert operation.error_code == "harbor_profile_disabled"
-    assert operation.error_message == "Профиль Harbor недоступен для export"
-    assert [artifact.status for artifact in operation.artifacts] == [
-        ArtifactStatus.FAILED,
-        ArtifactStatus.FAILED,
-    ]
-    assert [artifact.error_code for artifact in operation.artifacts] == [
-        "harbor_profile_disabled",
-        "export_aborted",
-    ]
-    assert _outgoing_is_empty(settings)
+    assert operation.error_code == "export_partial_failure"
+    assert operation.artifacts[0].status is ArtifactStatus.FAILED
+    assert operation.artifacts[0].error_code == "harbor_profile_disabled"
+    assert operation.artifacts[0].error_message == "Профиль Harbor недоступен для export"
+    assert operation.artifacts[1].status is ArtifactStatus.VERIFIED
+    assert operation.bundle_filename is not None
 
 
 def test_preflight_profile_failure_aborts_all_artifacts_without_partial_bundle(
@@ -543,8 +557,11 @@ def test_packaging_failure_aborts_previously_materialized_artifacts(
     assert operation is not None
     assert operation.status is OperationStatus.FAILED
     assert operation.error_code == "bundle_post_publish_failure"
-    assert all(artifact.status is ArtifactStatus.FAILED for artifact in operation.artifacts)
-    assert all(artifact.error_code == "export_aborted" for artifact in operation.artifacts)
+    # #637: materialized payloads are preserved in operation-scoped staging for
+    # per-artifact retry; rows stay READY, never falsely marked verified.
+    assert all(
+        artifact.status is ArtifactStatus.READY for artifact in operation.artifacts
+    )
     assert operation.bundle_filename is None
     assert operation.handoff_filename is None
     assert _outgoing_is_empty(settings)
@@ -585,18 +602,18 @@ def test_unexpected_export_error_does_not_expose_secret_and_aborts_artifacts(
     operation = manager.get_operation(asyncio.run(scenario()))
     assert operation is not None
     assert operation.status is OperationStatus.FAILED
-    assert operation.error_code == "export_artifact_internal_error"
-    assert operation.error_message == "Внутренняя ошибка обработки артефакта при экспорте"
+    assert operation.error_code == "export_partial_failure"
     assert "private-token" not in (operation.error_message or "")
-    assert [artifact.error_code for artifact in operation.artifacts] == [
-        "export_artifact_internal_error",
-        "export_aborted",
-    ]
+    assert operation.artifacts[0].status is ArtifactStatus.FAILED
+    assert operation.artifacts[0].error_code == "export_artifact_internal_error"
+    assert operation.artifacts[0].error_message == (
+        "Внутренняя ошибка обработки артефакта при экспорте"
+    )
+    assert operation.artifacts[1].status is ArtifactStatus.VERIFIED
     assert "private-token" not in " ".join(
         artifact.error_message or "" for artifact in operation.artifacts
     )
-    assert all(artifact.status is ArtifactStatus.FAILED for artifact in operation.artifacts)
-    assert _outgoing_is_empty(settings)
+    assert operation.bundle_filename is not None
 
 
 def test_manager_disk_preflight_failure_aborts_pending_export_artifacts(

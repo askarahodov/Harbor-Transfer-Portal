@@ -134,7 +134,30 @@ Worker выполняет стадии:
 12. artifact rows переходят в `VERIFIED`;
 13. только после этого operation получает `COMPLETED`.
 
-Для v1 выбран fail-fast режим. Частичный delivery не считается успешным.
+### Per-artifact state и partial success (ADR-010 §6, #637)
+
+Каждый artifact — независимая единица со своим состоянием
+(`PENDING`/`RUNNING`/`READY`/`FAILED`/`INVALID`/`SKIPPED`/`VERIFIED`) и
+счётчиком `attempts`. Сбой одного artifact **не прерывает** остальные:
+успешные payload сохраняются в operation-scoped staging
+(`operation_workspace_root/operation-<id>/...`), а bundle строится из всех
+успешно опубликованных payload.
+
+- `READY` выставляется только после atomic publication payload (temp →
+  checksum/validation → rename). Незавершённый `.part`-файл никогда не
+  считается готовым; `READY` без payload/checksum запрещён.
+- Если хотя бы один artifact не удалось подготовить, операция завершается
+  `export_partial_failure` (не silent success); опубликованный bundle
+  сохраняется для retry. Если не подготовлен ни один — `export_all_artifacts_failed`.
+- Staging сохраняется после перезапуска backend и очищается только по
+  retention policy. Per-artifact retry (`ExportArtifactRetryService`)
+  повторно обрабатывает только выбранный артефакт и пересобирает только
+  bundle/package metadata; успешные payload переиспользуются, а их checksum
+  повторно проверяется перед reuse.
+
+Миграция `0014_per_artifact_state` добавляет в `artifact_results` поля
+`artifact_id`, `attempts`, `payload_path`, `payload_size`, `payload_checksum`,
+`payload_ready_at` без потери данных.
 
 ## Защита от изменения SOURCE
 

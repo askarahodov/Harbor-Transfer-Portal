@@ -207,9 +207,18 @@ def test_mixed_export_keeps_root_failure_on_actual_artifact(
         "export_prechecked_failure" if failure_mode == "skopeo_operation_task" else
         "helm_index_unavailable" if helm_failure else "skopeo_command_failed"
     )
-    assert operation.error_code == expected_code
+    # #637: a failing artifact no longer aborts the whole operation. The root
+    # failure stays attributed to its own artifact. When the Helm chart succeeds
+    # the operation ends as a partial failure; when it also fails, nothing is
+    # publishable and it ends as an explicit all-failed export.
+    if helm_failure:
+        assert operation.error_code == "export_all_artifacts_failed"
+    else:
+        assert operation.error_code == "export_partial_failure"
     if unexpected:
-        assert operation.error_message == "Внутренняя ошибка обработки артефакта при экспорте"
+        # The operation-level message is the partial/all-failed summary; the
+        # sanitized per-artifact message carries the root failure.
+        assert "Секрет" not in (operation.error_message or "")
         log_records = [
             record for record in caplog.records
             if record.getMessage().startswith(
@@ -231,17 +240,16 @@ def test_mixed_export_keeps_root_failure_on_actual_artifact(
         "clever/admin-api",
         "clever/admin-ui",
     ]
-    assert [artifact.status for artifact in artifacts] == [
-        ArtifactStatus.FAILED,
-        ArtifactStatus.FAILED,
-        ArtifactStatus.FAILED,
-    ]
-    expected_artifact_codes = (
-        [expected_code, "export_aborted", "export_aborted"]
-        if helm_failure else ["export_aborted", expected_code, "export_aborted"]
+    expected_artifact_statuses = (
+        [ArtifactStatus.FAILED, ArtifactStatus.FAILED, ArtifactStatus.FAILED]
+        if helm_failure
+        else [ArtifactStatus.VERIFIED, ArtifactStatus.FAILED, ArtifactStatus.FAILED]
     )
-    assert [artifact.error_code for artifact in artifacts] == expected_artifact_codes
-    assert [artifact.error_code for artifact in artifacts].count(expected_code) == 1
+    assert [artifact.status for artifact in artifacts] == expected_artifact_statuses
+    # Helm failures are attributed to the chart only; the failing skopeo fake
+    # fails every image, so its code appears once per image.
+    expected_count = 1 if helm_failure else 2
+    assert [artifact.error_code for artifact in artifacts].count(expected_code) == expected_count
     if failure_mode == "helm_typed":
         assert "Synthetic Helm HTTP retrieval failure" in (artifacts[0].error_message or "")
     elif failure_mode == "skopeo_typed":
@@ -257,14 +265,18 @@ def test_mixed_export_keeps_root_failure_on_actual_artifact(
         assert "IMAGE-SECRET-NEVER-PUBLIC" not in public
         assert "operation_worker_failed" not in public
     assert helm.calls == [("helm/admin", "admin", "1.0.0-build184")]
-    assert [(call.repository, call.reference) for call in skopeo.calls] == (
-        [] if helm_failure else [("clever/admin-api", "1.8.0-build549")]
-    )
-    assert operation.bundle_filename is None
-    assert operation.bundle_sha256 is None
+    # Every artifact is attempted independently: a failing chart no longer
+    # prevents images from being tried, and a failing image does not stop the
+    # next one (#637). The chart is first, then the two images.
+    assert [(call.repository, call.reference) for call in skopeo.calls] == [
+        ("clever/admin-api", "1.8.0-build549"),
+        ("clever/admin-ui", "1.8.0-build317"),
+    ]
+    # The surviving chart is published (partial); a total failure publishes none.
     assert operation.handoff_filename is None
-    assert not any((data / "outgoing").glob("*"))
-    assert not (data / "tmp" / "operations" / f"operation-{operation.id}").exists()
-    assert not (
-        data / "packages" / "export-operations" / f"operation-{operation.id}"
-    ).exists()
+    if helm_failure:
+        assert operation.bundle_filename is None
+        assert not any((data / "outgoing").glob("*"))
+    else:
+        assert operation.bundle_filename is not None
+        assert any((data / "outgoing").glob("*.htp.tar.gz"))

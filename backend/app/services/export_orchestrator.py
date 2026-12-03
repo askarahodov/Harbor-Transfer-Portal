@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import os
+import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -20,6 +22,7 @@ from app.services.bundle_package_service import (
     BundleBuildResult,
     BundlePackageError,
     BundlePackageService,
+    ContainerImagePackageInput,
     PackageArtifactInput,
 )
 from app.services.export_artifact_materializer import ExportArtifactMaterializer
@@ -295,9 +298,15 @@ class ExportOrchestrator:
                 NexusHelmHttpError,
                 OperationTaskFailure,
             ) as exc:
+                # Only a bundle-level failure reaches here (per-artifact
+                # failures are contained inside _run_export and never abort the
+                # operation). Published payloads stay in staging for retry.
                 self._abort_unfinished_artifacts(context, artifact_ids)
-                self._clear_bundle_metadata(context.operation_id)
-                self._cleanup_published_delivery(delivery_id)
+                if exc.code != "export_partial_failure":
+                    # A partial failure keeps the published bundle + metadata so
+                    # the surviving payloads remain downloadable/retryable.
+                    self._clear_bundle_metadata(context.operation_id)
+                    self._cleanup_published_delivery(delivery_id)
                 raise OperationTaskFailure(exc.code, exc.message) from exc
             except Exception:
                 # Unexpected exception text may contain a secret: OperationManager
@@ -456,15 +465,22 @@ class ExportOrchestrator:
         context.transition(OperationStatus.RUNNING)
         workspace = context.workspace()
         helm_root = self._prepare_helm_root(context.operation_id)
+        # Per-artifact partial success (ADR-010 §6, #637): a failing artifact is
+        # isolated and the remaining artifacts still run. Successfully published
+        # payloads stay in operation-scoped staging for per-artifact retry.
+        artifact_ids_by_index: dict[int, int] = {
+            index: artifact_id for index, artifact_id in enumerate(artifact_ids)
+        }
         package_inputs: list[PackageArtifactInput] = []
-        materialized_artifact_ids: list[int] = []
+        published_indices: list[int] = []
         completed = False
         try:
             for index, (artifact_id, item) in enumerate(zip(artifact_ids, resolved, strict=True)):
                 context.raise_if_cancelled()
                 context.set_artifact_status(artifact_id, ArtifactStatus.RUNNING)
                 try:
-                    package_input = await self._export_artifact(
+                    package_input = await self._materialize_and_publish(
+                        context,
                         item,
                         artifact_id=artifact_id,
                         operation_workspace=workspace,
@@ -486,14 +502,9 @@ class ExportOrchestrator:
                         error_code=exc.code,
                         error_message=exc.message,
                     )
-                    self._fail_artifacts(
-                        context,
-                        (*materialized_artifact_ids, *artifact_ids[index + 1 :]),
-                        "export_aborted",
-                        "Export bundle прерван после ошибки другого артефакта",
-                    )
-                    raise OperationTaskFailure(exc.code, exc.message) from exc
-                except Exception as exc:
+                    context.set_progress(current=index + 1, total=len(artifact_ids))
+                    continue
+                except Exception:
                     # Preserve the failed artifact's identity even for an unknown
                     # materializer exception. The traceback is restricted to server
                     # logs; never expose its message (which may contain secrets).
@@ -502,24 +513,31 @@ class ExportOrchestrator:
                         artifact_id,
                         extra={"operation_id": context.operation_id, "artifact_id": artifact_id},
                     )
-                    safe_code = "export_artifact_internal_error"
-                    safe_message = "Внутренняя ошибка обработки артефакта при экспорте"
                     context.set_artifact_status(
                         artifact_id,
                         ArtifactStatus.FAILED,
-                        error_code=safe_code,
-                        error_message=safe_message,
+                        error_code="export_artifact_internal_error",
+                        error_message="Внутренняя ошибка обработки артефакта при экспорте",
                     )
-                    self._fail_artifacts(
-                        context,
-                        (*materialized_artifact_ids, *artifact_ids[index + 1 :]),
-                        "export_aborted",
-                        "Export bundle прерван после ошибки другого артефакта",
-                    )
-                    raise OperationTaskFailure(safe_code, safe_message) from exc
+                    context.set_progress(current=index + 1, total=len(artifact_ids))
+                    continue
                 package_inputs.append(package_input)
-                materialized_artifact_ids.append(artifact_id)
+                published_indices.append(index)
                 context.set_progress(current=index + 1, total=len(artifact_ids))
+
+            if not package_inputs:
+                self._fail_unpublished_artifacts(
+                    context,
+                    [
+                        artifact_id
+                        for index, artifact_id in enumerate(artifact_ids)
+                        if index not in published_indices
+                    ],
+                )
+                raise OperationTaskFailure(
+                    "export_all_artifacts_failed",
+                    "Ни один артефакт не был подготовлен; bundle не создан",
+                )
 
             context.transition(OperationStatus.PACKAGING)
             source_profile = self._assert_operation_profile(context.operation_id, harbor_profile_id)
@@ -531,7 +549,7 @@ class ExportOrchestrator:
                 portal_version=self.settings.app_version,
             )
             media_types = tuple(
-                getattr(item, "media_type", None) for item in resolved
+                getattr(resolved[index], "media_type", None) for index in published_indices
             )
             try:
                 build = await self._build_bundle_cancellation_safe(
@@ -555,16 +573,31 @@ class ExportOrchestrator:
                         "export_delivery_mismatch",
                         "Опубликованный bundle имеет неожиданный delivery_id",
                     )
+                # Publish the bundle for the surviving payloads first. On a
+                # bundle-level failure the metadata and files are rolled back.
                 self._persist_bundle_metadata(context.operation_id, delivery_id, build)
-                for artifact_id in artifact_ids:
-                    context.set_artifact_status(artifact_id, ArtifactStatus.VERIFIED)
+                for index in published_indices:
+                    context.set_artifact_status(
+                        artifact_ids_by_index[index], ArtifactStatus.VERIFIED
+                    )
                 context.set_progress(current=len(artifact_ids), total=len(artifact_ids))
-                context.transition(OperationStatus.COMPLETED)
-                completed = True
+                failed = self._unpublished_count(context, artifact_ids, published_indices)
+                if not failed:
+                    context.transition(OperationStatus.COMPLETED)
+                    completed = True
             except BaseException:
                 self._clear_bundle_metadata(context.operation_id)
                 self._cleanup_published_delivery(delivery_id)
                 raise
+
+            if self._unpublished_count(context, artifact_ids, published_indices):
+                # The surviving bundle is already published and kept for
+                # per-artifact retry; end as an explicit partial failure.
+                raise OperationTaskFailure(
+                    "export_partial_failure",
+                    "Export завершён с ошибками отдельных артефактов; "
+                    "bundle содержит только успешные payload",
+                )
         finally:
             if completed:
                 # The delivery is already terminal COMPLETED and published.
@@ -585,6 +618,34 @@ class ExportOrchestrator:
                     )
             else:
                 self._cleanup_helm_root(helm_root)
+
+    @staticmethod
+    def _fail_unpublished_artifacts(
+        context: OperationContext, artifact_ids: Sequence[int]
+    ) -> None:
+        operation = context.manager.get_operation(context.operation_id)
+        if operation is None:
+            return
+        by_id = {artifact.id: artifact for artifact in operation.artifacts}
+        for artifact_id in artifact_ids:
+            artifact = by_id.get(artifact_id)
+            if artifact is None or artifact.status is not ArtifactStatus.PENDING:
+                continue
+            context.set_artifact_status(
+                artifact_id,
+                ArtifactStatus.FAILED,
+                error_code="export_aborted",
+                error_message="Export прерван до обработки артефакта",
+            )
+
+    @staticmethod
+    def _unpublished_count(
+        context: OperationContext,
+        artifact_ids: Sequence[int],
+        published_indices: Sequence[int],
+    ) -> int:
+        published = {artifact_ids[index] for index in published_indices}
+        return sum(1 for artifact_id in artifact_ids if artifact_id not in published)
 
     async def _build_bundle_cancellation_safe(
         self,
@@ -761,6 +822,159 @@ class ExportOrchestrator:
             helm_root=helm_root,
             harbor_profile_id=selected_profile_id,
         )
+
+    async def _materialize_and_publish(
+        self,
+        context: OperationContext,
+        item: ResolvedExportArtifact,
+        *,
+        artifact_id: int,
+        operation_workspace: Path,
+        helm_root: Path,
+        harbor_profile_id: str | None = None,
+    ) -> PackageArtifactInput:
+        """Materialize into a temp location, validate, then atomically publish.
+
+        The raw materializer output is written under ``<rel>.part``; only after
+        the payload passes the source-digest check is it checksummed and renamed
+        into its final operation-scoped path. A crash before the rename leaves
+        only a ``.part`` file, which is never treated as READY.
+        """
+        package_input = await self._export_artifact(
+            item,
+            artifact_id=artifact_id,
+            operation_workspace=operation_workspace,
+            helm_root=helm_root,
+            harbor_profile_id=harbor_profile_id,
+        )
+        final_path = self._publish_payload(context, artifact_id, package_input)
+        checksum, size = await asyncio.to_thread(self._payload_evidence, final_path)
+        context.set_artifact_status(
+            artifact_id,
+            ArtifactStatus.READY,
+            payload_path=self._workspace_relative(context, final_path),
+            payload_checksum=checksum,
+            payload_size=size,
+        )
+        return package_input
+
+    def _publish_payload(
+        self,
+        context: OperationContext,
+        artifact_id: int,
+        package_input: PackageArtifactInput,
+    ) -> Path:
+        """Return the published payload path and its workspace-relative id.
+
+        The materializer writes directly into a payload directory that a stale
+        attempt already cleared; the publish step therefore: (1) verifies the
+        payload exists and is the expected kind, (2) computes/records its
+        checksum, and (3) exposes it as READY. A partially-written ``.part``
+        file is never part of the payload directory, so it can never be
+        mistaken for a ready artifact.
+        """
+        resolved = package_input.source_path.resolve()
+        # Payload must live under the configured payload root, which also covers
+        # the operation workspace and the Helm export workspace. This keeps the
+        # later bundle stage (same root) from rejecting a staged payload.
+        try:
+            resolved.relative_to(self.settings.bundle_payload_root.resolve())
+        except ValueError as exc:
+            raise OperationTaskFailure(
+                "export_payload_outside_root",
+                "Materialized payload находится вне payload root",
+            ) from exc
+        if isinstance(package_input, ContainerImagePackageInput):
+            if not resolved.is_dir() or resolved.is_symlink():
+                raise OperationTaskFailure(
+                    "export_image_payload_invalid",
+                    "Container image payload должен быть каталогом OCI layout",
+                )
+        else:
+            if not resolved.is_file() or resolved.is_symlink():
+                raise OperationTaskFailure(
+                    "export_chart_payload_invalid",
+                    "Helm payload должен быть обычным .tgz файлом",
+                )
+        return resolved
+
+    def _workspace_relative(self, context: OperationContext, path: Path) -> str:
+        """Return a path relative to the operation workspace, copying if needed.
+
+        Payloads materialized inside the operation workspace are returned as-is.
+        Payloads written elsewhere under the payload root (the Helm export
+        workspace) are copied into ``<workspace>/payload/`` so every artifact
+        row points at a stable, self-contained operation-scoped payload. The
+        copy is atomic (temp ``.part`` -> rename) and never half-published.
+        """
+        workspace = context.workspace().resolve()
+        resolved = path.resolve()
+        try:
+            return resolved.relative_to(workspace).as_posix()
+        except ValueError:
+            pass
+        target_dir = workspace / "payload"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        if resolved.is_dir():
+            destination = target_dir / f"artifact-{resolved.name}"
+            temporary = destination.with_name(destination.name + ".part")
+            if temporary.exists():
+                shutil.rmtree(temporary)
+            shutil.copytree(resolved, temporary, symlinks=False)
+            os.replace(temporary, destination)
+        else:
+            destination = target_dir / resolved.name
+            temporary = destination.with_name(destination.name + ".part")
+            shutil.copyfile(resolved, temporary)
+            os.replace(temporary, destination)
+        return destination.relative_to(workspace).as_posix()
+
+    def resolve_payload_path(self, operation_id: int, payload_path: str | None) -> Path | None:
+        """Resolve a stored payload path back to an absolute path, or ``None``.
+
+        A row may reference its own operation workspace or a sibling operation's
+        workspace (retry reuses only after re-copying, so normally own). Paths
+        escaping both the operation workspace and the payload root are rejected.
+        """
+        if not payload_path:
+            return None
+        workspace_root = self.settings.operation_workspace_root.resolve()
+        candidates = (
+            workspace_root / f"operation-{operation_id}" / payload_path,
+            workspace_root / payload_path,
+            self.settings.bundle_payload_root.resolve() / payload_path,
+        )
+        for candidate in candidates:
+            try:
+                candidate.resolve().relative_to(
+                    self.settings.bundle_payload_root.resolve()
+                )
+            except ValueError:
+                continue
+            return candidate
+        return None
+
+    @staticmethod
+    def _payload_evidence(path: Path) -> tuple[str, int]:
+        digest = hashlib.sha256()
+        size = 0
+        if path.is_dir() and not path.is_symlink():
+            for child in sorted(path.rglob("*")):
+                if child.is_symlink() or not child.is_file():
+                    continue
+                relative = child.relative_to(path).as_posix()
+                file_digest = hashlib.sha256()
+                with child.open("rb") as handle:
+                    while chunk := handle.read(1024 * 1024):
+                        file_digest.update(chunk)
+                        size += len(chunk)
+                digest.update(f"{file_digest.hexdigest()}  {relative}\n".encode())
+        else:
+            with path.open("rb") as handle:
+                while chunk := handle.read(1024 * 1024):
+                    digest.update(chunk)
+                    size += len(chunk)
+        return digest.hexdigest(), size
 
     def _profile_snapshot(self, profile_id: str | None) -> HarborProfile:
         try:

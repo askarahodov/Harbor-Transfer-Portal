@@ -40,17 +40,58 @@ _ARTIFACT_TRANSITIONS: dict[ArtifactStatus, set[ArtifactStatus]] = {
         ArtifactStatus.FAILED,
     },
     ArtifactStatus.RUNNING: {
+        ArtifactStatus.READY,
         ArtifactStatus.IMPORTED,
         ArtifactStatus.SKIPPED,
         ArtifactStatus.CONFLICT,
         ArtifactStatus.FAILED,
         ArtifactStatus.VERIFIED,
+        ArtifactStatus.INVALID,
+    },
+    ArtifactStatus.READY: {
+        ArtifactStatus.VERIFIED,
+        ArtifactStatus.FAILED,
     },
     ArtifactStatus.IMPORTED: {
         ArtifactStatus.VERIFIED,
         ArtifactStatus.FAILED,
     },
 }
+
+# Terminal per-artifact states after which no further transition is allowed.
+_TERMINAL_ARTIFACT_STATES = {
+    ArtifactStatus.READY,
+    ArtifactStatus.VERIFIED,
+    ArtifactStatus.IMPORTED,
+    ArtifactStatus.SKIPPED,
+    ArtifactStatus.FAILED,
+    ArtifactStatus.INVALID,
+    ArtifactStatus.CONFLICT,
+}
+
+# Artifact states that count as a successful transfer in the operation summary.
+_SUCCESSFUL_ARTIFACT_STATES = (ArtifactStatus.IMPORTED, ArtifactStatus.VERIFIED)
+
+
+def successful_artifact_counts(session: Session, operation_id: int) -> dict[str, int]:
+    """Per-artifact state summary for one operation (ADR-010 §6, #637)."""
+    rows = session.execute(
+        select(ArtifactResult.status, func.count(ArtifactResult.id))
+        .where(ArtifactResult.operation_id == operation_id)
+        .group_by(ArtifactResult.status)
+    )
+    counts = {status: count for status, count in rows}
+    return {
+        "pending": counts.get(ArtifactStatus.PENDING, 0),
+        "running": counts.get(ArtifactStatus.RUNNING, 0),
+        "ready": counts.get(ArtifactStatus.READY, 0),
+        "verified": counts.get(ArtifactStatus.VERIFIED, 0),
+        "imported": counts.get(ArtifactStatus.IMPORTED, 0),
+        "skipped": counts.get(ArtifactStatus.SKIPPED, 0),
+        "conflict": counts.get(ArtifactStatus.CONFLICT, 0),
+        "failed": counts.get(ArtifactStatus.FAILED, 0),
+        "invalid": counts.get(ArtifactStatus.INVALID, 0),
+    }
 
 
 @dataclass(slots=True)
@@ -137,6 +178,9 @@ class OperationContext:
         error_code: str | None = None,
         error_message: str | None = None,
         size_bytes: int | None = None,
+        payload_path: str | None = None,
+        payload_size: int | None = None,
+        payload_checksum: str | None = None,
     ) -> None:
         now = datetime.now(UTC)
         with self.manager.session_factory() as session:
@@ -159,16 +203,72 @@ class OperationContext:
                 )
             if artifact.started_at is None:
                 artifact.started_at = now
-            if status is not ArtifactStatus.RUNNING:
+            if status is ArtifactStatus.RUNNING:
+                # An attempt begins now; keep the counter durable so a crash
+                # mid-attempt is still counted. Errors from a previous attempt
+                # must not leak into the new one.
+                artifact.attempts = (artifact.attempts or 0) + 1
+                artifact.finished_at = None
+                artifact.error_code = None
+                artifact.error_message = None
+            else:
                 artifact.finished_at = now
             artifact.status = status
             if target_digest is not None:
                 artifact.target_digest = target_digest
-            artifact.error_code = error_code
-            artifact.error_message = error_message
+            if status is not ArtifactStatus.RUNNING:
+                artifact.error_code = error_code
+                artifact.error_message = error_message
             if size_bytes is not None:
                 artifact.size_bytes = size_bytes
+            if status is ArtifactStatus.READY:
+                # READY is only recorded after the payload passed atomic publish
+                # (temp -> checksum/validation -> rename); evidence is mandatory.
+                if not payload_path or not payload_checksum:
+                    raise OperationManagerError(
+                        "operation_artifact_payload_missing",
+                        "READY требует опубликованный payload и его checksum",
+                    )
+                artifact.payload_path = payload_path
+                artifact.payload_checksum = payload_checksum
+                artifact.payload_size = payload_size
+                artifact.payload_ready_at = now
             operation.heartbeat_at = now
+            self.manager._recalculate_counts(session, operation)
+            session.commit()
+
+    def reset_artifact_for_retry(self, artifact_id: int) -> None:
+        """Return a terminal artifact to PENDING without touching other artifacts.
+
+        Used by per-artifact retry: only the selected artifact is reset, its
+        attempt counter is preserved (incremented again when it starts), and the
+        last error is cleared. The published payload evidence is kept until the
+        retried attempt either republishes it or explicitly fails.
+        """
+        with self.manager.session_factory() as session:
+            operation = self._owned_operation(session)
+            artifact = session.scalar(
+                select(ArtifactResult).where(
+                    ArtifactResult.id == artifact_id,
+                    ArtifactResult.operation_id == self.operation_id,
+                )
+            )
+            if artifact is None:
+                raise OperationManagerError(
+                    "operation_artifact_not_found",
+                    "Артефакт операции не найден",
+                )
+            if artifact.status is not ArtifactStatus.PENDING:
+                if artifact.status is ArtifactStatus.RUNNING:
+                    raise OperationManagerError(
+                        "operation_artifact_retry_invalid",
+                        "Нельзя повторить артефакт, который выполняется",
+                    )
+                artifact.status = ArtifactStatus.PENDING
+            artifact.error_code = None
+            artifact.error_message = None
+            artifact.finished_at = None
+            operation.heartbeat_at = datetime.now(UTC)
             self.manager._recalculate_counts(session, operation)
             session.commit()
 
@@ -389,7 +489,10 @@ class OperationManager:
             await asyncio.gather(task, return_exceptions=True)
         else:
             self._mark_cancelled(operation_id)
-            self.cleanup_workspace(operation_id)
+            # Preserve published payloads of a partial/failed operation so they
+            # remain available for per-artifact retry.
+            if not self.is_active_payload_preserved(operation_id):
+                self.cleanup_workspace(operation_id)
 
     def get_operation(self, operation_id: int) -> Operation | None:
         with self.session_factory() as session:
@@ -433,7 +536,8 @@ class OperationManager:
                         "operation_cancelled",
                         "Выполнение артефакта прервано отменой операции",
                     )
-                    self.cleanup_workspace(operation.id)
+                    self._preserve_ready_payloads(session, operation)
+                    self.cleanup_workspace_if_no_ready_payloads(session, operation)
                     recovered += 1
                 elif operation.status is not OperationStatus.READY:
                     validate_transition(
@@ -445,8 +549,8 @@ class OperationManager:
                     operation.finished_at = datetime.now(UTC)
                     operation.error_code = "operation_interrupted_restart"
                     operation.error_message = (
-                        "Операция прервана перезапуском backend; автоматическое "
-                        "возобновление в v1 не поддерживается"
+                        "Операция прервана перезапуском backend; опубликованные "
+                        "payload сохранены для per-artifact retry"
                     )
                     self._fail_running_artifacts(
                         session,
@@ -454,7 +558,8 @@ class OperationManager:
                         "operation_interrupted_restart",
                         "Выполнение артефакта прервано перезапуском backend",
                     )
-                    self.cleanup_workspace(operation.id)
+                    self._preserve_ready_payloads(session, operation)
+                    self.cleanup_workspace_if_no_ready_payloads(session, operation)
                     recovered += 1
                 operation.worker_token = None
                 operation.worker_started_at = None
@@ -462,6 +567,62 @@ class OperationManager:
                 self._recalculate_counts(session, operation)
             session.commit()
         return recovered
+
+    @staticmethod
+    def _preserve_ready_payloads(session: Session, operation: Operation) -> None:
+        """Keep successfully published payloads in staging for per-artifact retry.
+
+        READY artefact rows and their ``payload_path``/checksum evidence are left
+        untouched so a retry can reuse them without re-fetching the source. The
+        actual on-disk readiness is re-verified by checksum at retry time; this
+        hook documents that no READY row may be downgraded on interruption.
+        """
+        _ = (session, operation)
+
+    def cleanup_workspace_if_no_ready_payloads(
+        self, session: Session, operation: Operation
+    ) -> None:
+        if self._has_ready_payloads(session, operation.id):
+            self._drop_partial_payloads(operation.id)
+            return
+        self.cleanup_workspace(operation.id)
+
+    @staticmethod
+    def _has_ready_payloads(session: Session, operation_id: int) -> bool:
+        scalar = session.scalar(
+            select(func.count(ArtifactResult.id)).where(
+                ArtifactResult.operation_id == operation_id,
+                ArtifactResult.status.in_(
+                    (ArtifactStatus.READY, ArtifactStatus.VERIFIED, ArtifactStatus.IMPORTED)
+                ),
+            )
+        )
+        return bool(scalar)
+
+    def _drop_partial_payloads(self, operation_id: int) -> None:
+        workspace = self.workspace_root / f"operation-{operation_id}"
+        if not workspace.is_dir() or workspace.is_symlink():
+            return
+        for partial in workspace.rglob("*.part"):
+            try:
+                if partial.is_file() and not partial.is_symlink():
+                    partial.unlink(missing_ok=True)
+            except OSError:
+                logger.warning(
+                    "could not remove partial export payload",
+                    extra={"operation_id": operation_id, "path": str(partial)},
+                )
+
+    def is_active_payload_preserved(self, operation_id: int) -> bool:
+        """True when the operation's workspace must survive a terminal transition.
+
+        A FAILED/partial operation keeps its successfully published payloads in
+        operation-scoped staging so a per-artifact retry can reuse them.
+        """
+        with self.session_factory() as session:
+            if self._has_ready_payloads(session, operation_id):
+                return True
+        return False
 
     def prepare_workspace(self, operation_id: int) -> Path:
         self.workspace_root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -538,7 +699,9 @@ class OperationManager:
             )
         finally:
             self._release_worker(operation_id, worker_token)
-            if cleanup_workspace:
+            if cleanup_workspace and not self.is_active_payload_preserved(
+                operation_id
+            ):
                 self.cleanup_workspace(operation_id)
 
     def _claim_worker(self, operation_id: int, worker_token: str) -> None:
@@ -618,15 +781,21 @@ class OperationManager:
             operation.status = OperationStatus.FAILED
             operation.finished_at = now
             operation.error_code = "operation_interrupted_shutdown"
-            operation.error_message = "Операция прервана остановкой backend"
+            operation.error_message = (
+                "Операция прервана остановкой backend; опубликованные payload "
+                "сохранены для per-artifact retry"
+            )
             self._fail_running_artifacts(
                 session,
                 operation,
                 "operation_interrupted_shutdown",
                 "Выполнение артефакта прервано остановкой backend",
             )
+            self._preserve_ready_payloads(session, operation)
             self._recalculate_counts(session, operation)
             session.commit()
+        # Keep published payloads; only drop never-renamed temp files.
+        self.cleanup_workspace_if_no_ready_payloads(session, operation)
         return True
 
     def _mark_cancelled(self, operation_id: int) -> None:
@@ -646,8 +815,10 @@ class OperationManager:
                 "operation_cancelled",
                 "Выполнение артефакта прервано отменой операции",
             )
+            self._preserve_ready_payloads(session, operation)
             self._recalculate_counts(session, operation)
             session.commit()
+            self.cleanup_workspace_if_no_ready_payloads(session, operation)
 
     def _mark_failed(self, operation_id: int, code: str, message: str) -> None:
         now = datetime.now(UTC)
@@ -662,6 +833,8 @@ class OperationManager:
             operation.error_message = message
             self._fail_running_artifacts(session, operation, code, message)
             if operation.type is OperationType.EXPORT:
+                # PENDING artefacts were never materialized. Fail them but keep
+                # any READY/VERIFIED payload in staging for per-artifact retry.
                 pending = session.scalars(
                     select(ArtifactResult).where(
                         ArtifactResult.operation_id == operation.id,
@@ -673,8 +846,10 @@ class OperationManager:
                     artifact.error_code = "export_aborted"
                     artifact.error_message = "Export прерван до обработки артефакта"
                     artifact.finished_at = now
+            self._preserve_ready_payloads(session, operation)
             self._recalculate_counts(session, operation)
             session.commit()
+            self.cleanup_workspace_if_no_ready_payloads(session, operation)
 
     @staticmethod
     def _fail_running_artifacts(
@@ -706,10 +881,12 @@ class OperationManager:
             .group_by(ArtifactResult.status)
         )
         counts = {status: count for status, count in rows}
-        operation.successful_artifacts = counts.get(ArtifactStatus.IMPORTED, 0) + counts.get(
-            ArtifactStatus.VERIFIED, 0
+        operation.successful_artifacts = sum(
+            counts.get(status, 0) for status in _SUCCESSFUL_ARTIFACT_STATES
         )
-        operation.failed_artifacts = counts.get(ArtifactStatus.FAILED, 0)
+        operation.failed_artifacts = counts.get(ArtifactStatus.FAILED, 0) + counts.get(
+            ArtifactStatus.INVALID, 0
+        )
         operation.skipped_artifacts = counts.get(ArtifactStatus.SKIPPED, 0)
         operation.conflict_artifacts = counts.get(ArtifactStatus.CONFLICT, 0)
 
