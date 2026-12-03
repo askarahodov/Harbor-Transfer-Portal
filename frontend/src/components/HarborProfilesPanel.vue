@@ -2,7 +2,7 @@
 import axios from 'axios'
 import { computed, nextTick, onMounted, ref } from 'vue'
 
-import { apiClient } from '@/api/client'
+import { apiClient, classifyRegistryFailure } from '@/api/client'
 
 type HarborProfile = {
   id: string
@@ -45,6 +45,7 @@ const message = ref('')
 const error = ref('')
 const feedbackLocation = ref<'list' | 'editor'>('list')
 const editorForm = ref<HTMLFormElement | null>(null)
+const retryProbe = ref<(() => Promise<void>) | null>(null)
 
 const name = ref('')
 const url = ref('')
@@ -64,7 +65,8 @@ function safeError(fallback: string, value: unknown): string {
   if (axios.isAxiosError(value)) {
     const data = value.response?.data
     const apiMessage = data?.error?.message
-    if (typeof apiMessage === 'string') return apiMessage
+    const registryFailure = classifyRegistryFailure(value)
+    if (typeof apiMessage === 'string' && !registryFailure) return apiMessage
     if (typeof data?.detail === 'string') return data.detail
     if (Array.isArray(data?.detail)) {
       const messages = data.detail
@@ -72,11 +74,24 @@ function safeError(fallback: string, value: unknown): string {
         .filter((message: unknown): message is string => typeof message === 'string')
       if (messages.length) return `Проверьте поля формы: ${messages.join('; ')}`
     }
+    if (registryFailure) {
+      // Harbor/Nexus failure, not a Portal login error. Keep the operator on
+      // this view with a reconnect action instead of a Portal auth message.
+      return `Registry connection / credentials: ${registryFailure.message}.`
+    }
     if (value.response?.status === 403) {
       return 'У вас нет прав администратора для изменения профилей.'
     }
   }
   return value instanceof Error && value.message ? value.message : fallback
+}
+
+function probeErrorMessage(profile: HarborProfile, fallback: string, reason: unknown): string {
+  const registryFailure = classifyRegistryFailure(reason)
+  if (registryFailure) {
+    return `${profile.name}: Registry connection / credentials — ${registryFailure.message}.`
+  }
+  return safeError(fallback, reason)
 }
 
 async function load(): Promise<void> {
@@ -281,6 +296,7 @@ async function testProfile(profile: HarborProfile): Promise<void> {
     return
   }
   feedbackLocation.value = 'list'
+  retryProbe.value = () => testProfile(profile)
   testingId.value = profile.id
   error.value = ''
   message.value = ''
@@ -296,7 +312,7 @@ async function testProfile(profile: HarborProfile): Promise<void> {
       error.value = `${profile.name}: ${response.data.message}`
     }
   } catch (reason) {
-    error.value = safeError(`Не удалось проверить ${profile.name}.`, reason)
+    error.value = probeErrorMessage(profile, `Не удалось проверить ${profile.name}.`, reason)
   } finally {
     testingId.value = null
   }
@@ -304,6 +320,7 @@ async function testProfile(profile: HarborProfile): Promise<void> {
 
 async function testRegistry(profile: HarborProfile): Promise<void> {
   feedbackLocation.value = 'list'
+  retryProbe.value = () => testRegistry(profile)
   testingRegistryId.value = profile.id
   error.value = ''
   message.value = ''
@@ -319,10 +336,17 @@ async function testRegistry(profile: HarborProfile): Promise<void> {
       error.value = `${profile.name}: ${response.data.message}`
     }
   } catch (reason) {
-    error.value = safeError(`Не удалось проверить ${profile.name}.`, reason)
+    error.value = probeErrorMessage(profile, `Не удалось проверить ${profile.name}.`, reason)
   } finally {
     testingRegistryId.value = null
   }
+}
+
+async function reconnectProbe(): Promise<void> {
+  // Reconnect repeats only the last registry probe. It never reloads the
+  // profile list, clears selection or forces a page/hard refresh.
+  if (!retryProbe.value) return
+  await retryProbe.value()
 }
 
 async function toggleProfileEnabled(profile: HarborProfile): Promise<void> {
@@ -429,6 +453,17 @@ onMounted(() => void load())
 
       <p v-if="feedbackLocation === 'list' && message" class="success" role="status">{{ message }}</p>
       <p v-if="feedbackLocation === 'list' && error" class="error" role="alert">{{ error }}</p>
+      <div v-if="feedbackLocation === 'list' && error && retryProbe" class="reconnect-row">
+        <button
+          type="button"
+          class="secondary"
+          :disabled="testingId !== null || testingRegistryId !== null"
+          @click="reconnectProbe"
+        >
+          {{ testingId !== null || testingRegistryId !== null ? 'Проверка…' : 'Проверить снова' }}
+        </button>
+        <span class="status">Повторяет только проверку реестра; выбор профиля и данные сохраняются.</span>
+      </div>
 
       <div class="profile-list">
         <article v-for="profile in profiles" :key="profile.id" class="profile-row">
@@ -702,6 +737,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .success, .error { margin: 0; padding: var(--space-3); border-radius: var(--radius-md); }
 .success { border: 1px solid var(--color-success-text); color: var(--color-success-text); }
 .error { border: 1px solid var(--color-danger-text); color: var(--color-danger-text); }
+.reconnect-row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
 @media (max-width: 720px) {
   .profiles-heading, .profile-row { align-items: stretch; flex-direction: column; }
   .selector-row, .form-grid { grid-template-columns: minmax(0, 1fr); }
