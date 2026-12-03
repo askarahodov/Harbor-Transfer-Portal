@@ -287,10 +287,12 @@ def settings_for(root: Path, contour: PortalContour) -> Settings:
         bundle_outgoing_root=data / "outgoing",
         bundle_extract_root=data / "verified",
         import_discovery_root=data / "incoming",
-        # Discovery re-stages the same physical media for replay/alternate
-        # mapping; staging under the discovery root lets a previously claimed
-        # copy (now owned by the TARGET runtime) be replaced atomically.
-        import_staging_root=data / "incoming",
+        # Discovery claims the archive+sidecar pair by moving it into staging.
+        # Keeping the staging directory inside the discovery root keeps the
+        # move atomic on the same filesystem (the shipped default lives on the
+        # same persistent volume) and lets the acceptance driver replace a
+        # previously claimed copy for replay/alternate mapping.
+        import_staging_root=data / "incoming" / "staged",
         import_receipt_root=data / "receipts" / "imports",
         import_max_upload_bytes=128 * 1024 * 1024,
         bundle_max_archive_bytes=128 * 1024 * 1024,
@@ -384,7 +386,13 @@ def stage_incoming(settings: Settings, archive: Path, sidecar: Path) -> None:
     incoming = settings.import_discovery_root
     incoming.mkdir(parents=True, exist_ok=True)
     for physical_file in (archive, sidecar):
-        shutil.copy2(physical_file, incoming / physical_file.name)
+        staged = incoming / physical_file.name
+        if staged.exists() or staged.is_symlink():
+            # A copy already claimed into staging is owned by the TARGET runtime
+            # (read-only). The same physical media is re-staged here for replay
+            # and alternate-mapping scenarios, so replace it explicitly.
+            staged.unlink()
+        shutil.copy2(physical_file, staged)
 
 
 async def discover_one(
