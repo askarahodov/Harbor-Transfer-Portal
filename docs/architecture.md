@@ -106,7 +106,8 @@ API покрывает authentication/users/RBAC, health/readiness, local Harbor
 |---|---|
 | `harbor_client.py` | Harbor REST API локального contour |
 | `harbor_settings.py` | effective Harbor config, managed credential/CA |
-| `skopeo_service.py` | container transport через structured argv |
+| `skopeo_service.py` | container transport через structured argv (Docker/Compose Edition) |
+| `regctl_service.py` | regctl-транспорт `docker://`↔`ocidir://` для Native Edition (`REGISTRY_TOOL=regctl`), паритет с образными операциями Skopeo |
 | `helm_oci_service.py` | Helm OCI pull/push и controlled workspace |
 | `bundle_package_service.py` | build/verify/publish/extract Offline Bundle v1 |
 | `operation_manager.py` | persistent background execution/cancel/restart |
