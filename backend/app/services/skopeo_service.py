@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.services.harbor_settings import EffectiveHarborSettings, HarborSettingsService
+from app.services.retry_policy import RetryBudget, RetryPolicy, is_retryable_message
 
 _DIGEST_PATTERN = r"sha256:[a-f0-9]{64}"
 _REPOSITORY_PATTERN = r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*"
@@ -106,13 +107,31 @@ class CommandResult:
     stderr: str
 
 
+_TRANSIENT_SKOPEO_CODES = frozenset(
+    {"skopeo_timeout", "skopeo_registry_connect_timeout", "skopeo_registry_connection_failed"}
+)
+
+
 @dataclass(slots=True)
 class SkopeoServiceError(Exception):
     code: str
     message: str
+    retryable: bool = False
+    retry_after: float | None = None
 
     def __str__(self) -> str:
         return self.message
+
+
+def skopeo_retry_verdict(exc: BaseException) -> tuple[str, str] | None:
+    """Retry only transient Skopeo network failures; digest/TLS/auth stay fatal."""
+    if not isinstance(exc, SkopeoServiceError):
+        return None
+    if exc.code in _TRANSIENT_SKOPEO_CODES or exc.retryable:
+        return exc.code, exc.message
+    if is_retryable_message(exc.message):
+        return exc.code, exc.message
+    return None
 
 
 class CommandRunner(Protocol):
@@ -286,8 +305,11 @@ class SkopeoService:
         harbor_profile_id: str | None = None,
         runner: CommandRunner | None = None,
         progress: Callable[[SkopeoProgressEvent], None] | None = None,
+        retry_policy: RetryPolicy | None = None,
     ) -> None:
         self.settings = settings
+        self.retry_policy = retry_policy or RetryPolicy()
+        self._retry_semaphore = asyncio.Semaphore(self.retry_policy.max_concurrent)
         self.harbor_settings = HarborSettingsService(session, settings)
         self.harbor_profile_id = harbor_profile_id
         self.runner = runner or AsyncioCommandRunner(settings.skopeo_temp_root)
@@ -322,7 +344,7 @@ class SkopeoService:
                 self._docker_transport(image, harbor),
                 self._oci_transport(payload_path),
             )
-            await self._run_checked(argv, security)
+            await self._run_network(argv, security)
             self._validate_oci_layout(payload_path)
             payload = await self._inspect_oci(payload_path)
             if payload.digest != source.digest:
@@ -365,7 +387,7 @@ class SkopeoService:
                 self._oci_transport(payload_path),
                 self._docker_transport(target, harbor),
             )
-            await self._run_checked(argv, security)
+            await self._run_network(argv, security)
             self._emit(SkopeoPhase.VERIFYING_TARGET, target)
             observed = await self._inspect_registry(target, harbor, security)
             if observed.digest != expected_digest:
@@ -391,7 +413,7 @@ class SkopeoService:
         self._emit(SkopeoPhase.INSPECTING_TARGET, image)
         harbor = self._resolve_harbor()
         with self._security_context(harbor) as security:
-            result = await self._run(
+            result = await self._run_network(
                 (
                     self.settings.skopeo_binary,
                     "inspect",
@@ -422,7 +444,7 @@ class SkopeoService:
         harbor: EffectiveHarborSettings,
         security: _SecurityContext,
     ) -> ImageInspection:
-        result = await self._run_checked(
+        result = await self._run_network(
             (
                 self.settings.skopeo_binary,
                 "inspect",
@@ -470,6 +492,35 @@ class SkopeoService:
             timeout_seconds=self.settings.skopeo_timeout_seconds,
             output_limit_bytes=self.settings.skopeo_output_limit_bytes,
             redact_values=security.redact_values,
+        )
+
+    async def _run_network(
+        self,
+        argv: tuple[str, ...],
+        security: _SecurityContext,
+    ) -> CommandResult:
+        """Run a Skopeo command that talks to the registry with bounded retries.
+
+        Local OCI inspect stays on ``_run_checked``: only registry-facing
+        commands are retried. Cancellation propagates immediately and the
+        command runner kills the child process group on cancel.
+        """
+        budget = RetryBudget(self.retry_policy, semaphore=self._retry_semaphore)
+
+        async def attempt() -> CommandResult:
+            result = await self._run(argv, security)
+            if result.returncode != 0 and "inspect" in argv and self._is_not_found(
+                result.stderr
+            ):
+                return result
+            if result.returncode != 0:
+                self._raise_command_error(result, security)
+            return result
+
+        return await budget.run(
+            attempt,
+            classify=skopeo_retry_verdict,
+            name="skopeo:copy" if "copy" in argv else "skopeo:inspect",
         )
 
     def _registry_flags(

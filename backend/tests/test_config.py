@@ -74,3 +74,26 @@ def test_transfer_storage_retention_rejects_unbounded_low_values(
 ) -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, **{field: value})
+
+
+def test_registry_retry_defaults_are_bounded() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.registry_retry_max_attempts == 3
+    assert settings.registry_retry_base_delay_seconds == 0.5
+    assert settings.registry_retry_max_delay_seconds == 8.0
+    assert settings.registry_retry_budget_seconds == 20.0
+    assert settings.registry_retry_max_concurrent == 2
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("registry_retry_max_attempts", 0),
+        ("registry_retry_base_delay_seconds", -1),
+        ("registry_retry_max_concurrent", 0),
+    ],
+)
+def test_registry_retry_rejects_unbounded_values(field: str, value: float) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field: value})

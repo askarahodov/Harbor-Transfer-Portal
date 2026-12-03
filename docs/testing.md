@@ -307,6 +307,7 @@ Targeted security suite защищает:
 - export/import orchestration и publication guards;
 - key-management lifecycle;
 - Skopeo/Helm argv, metadata/digest behavior;
+- bounded Registry retry policy (`tests/test_retry_policy.py`): exponential backoff с jitter и cap, `Retry-After`, retryable vs fatal классификация (timeout/reset/refused/DNS/429/5xx против 401/403/404/digest/TLS/conflict), cancel во время backoff и дочернего процесса, сохранение исходной ошибки после исчерпания попыток;
 - structured logging redaction.
 
 Нельзя менять expected result только для того, чтобы этот suite снова стал зелёным, если test обнаружил реальный defect.

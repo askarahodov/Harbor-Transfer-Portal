@@ -37,6 +37,12 @@ from app.services.helm_oci_service import (
 )
 from app.services.nexus_discovery import NexusDiscoveryService
 from app.services.nexus_transport import nexus_transport_error
+from app.services.retry_policy import (
+    RetryBudget,
+    RetryPolicy,
+    is_retryable_status,
+    parse_retry_after,
+)
 
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _CHART = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}\Z")
@@ -44,6 +50,15 @@ _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,127}\Z")
 _SHA256 = re.compile(r"[a-f0-9]{64}\Z")
 _MAX_INDEX = 4 * 1024 * 1024
 _MAX_CHART = 100 * 1024 * 1024
+
+
+def _transient_transport_error(exc: BaseException) -> bool:
+    """True for connect/read timeouts, resets and temporary DNS failures only."""
+    if _helm_tls_error(exc):
+        return False
+    if isinstance(exc, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)):
+        return True
+    return False
 
 
 def _helm_tls_error(exc: BaseException) -> bool:
@@ -114,11 +129,34 @@ class HelmHttpResult:
     message: str | None = None
 
 
+_TRANSIENT_HELM_CODES = frozenset(
+    {"helm_index_unavailable", "helm_repository_unavailable", "helm_chart_unavailable"}
+)
+
+
 class NexusHelmHttpError(Exception):
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        retryable: bool = False,
+        retry_after: float | None = None,
+    ) -> None:
         self.code = code
         self.message = message
+        self.retryable = retryable
+        self.retry_after = retry_after
         super().__init__(message)
+
+
+def helm_retry_verdict(exc: BaseException) -> tuple[str, str] | None:
+    """Retry only transient Helm transport failures (never writes)."""
+    if not isinstance(exc, NexusHelmHttpError):
+        return None
+    if exc.retryable and exc.code in _TRANSIENT_HELM_CODES:
+        return exc.code, exc.message
+    return None
 
 
 class NexusHelmHttpService:
@@ -155,6 +193,23 @@ class NexusHelmHttpService:
             self.password = discovery.password
             self.verify = discovery.verify
             self.timeout = discovery.timeout
+        self.retry_policy = RetryPolicy(
+            max_attempts=getattr(settings, "registry_retry_max_attempts", 3),
+            base_delay=getattr(settings, "registry_retry_base_delay_seconds", 0.5),
+            max_delay=getattr(settings, "registry_retry_max_delay_seconds", 8.0),
+            budget=getattr(settings, "registry_retry_budget_seconds", 20.0),
+            max_concurrent=getattr(settings, "registry_retry_max_concurrent", 2),
+        )
+        self._retry_semaphore = asyncio.Semaphore(self.retry_policy.max_concurrent)
+
+    def _retry_budget(self) -> RetryBudget:
+        # Services built through __new__ (tests, adapters) may not run __init__.
+        policy = getattr(self, "retry_policy", None) or RetryPolicy()
+        semaphore = getattr(self, "_retry_semaphore", None)
+        if semaphore is None:
+            semaphore = asyncio.Semaphore(policy.max_concurrent)
+            self._retry_semaphore = semaphore
+        return RetryBudget(policy, semaphore=semaphore)
 
     def _base(self) -> str:
         try:
@@ -210,16 +265,30 @@ class NexusHelmHttpService:
             self._base() + "/service/rest/v1/repositories/"
             + quote(self._repository(repository))
         )
-        try:
-            response = await client.get(url)
-        except httpx.HTTPError as exc:
-            raise NexusHelmHttpError(
-                "helm_repository_unavailable", "Нет доступа к Helm repository"
-            ) from exc
-        if response.status_code != 200:
-            raise NexusHelmHttpError(
-                "helm_repository_unavailable", "Нет доступа к Helm repository"
-            )
+
+        async def fetch() -> httpx.Response:
+            try:
+                response = await client.get(url)
+            except httpx.HTTPError as exc:
+                raise NexusHelmHttpError(
+                    "helm_repository_unavailable",
+                    "Нет доступа к Helm repository",
+                    retryable=_transient_transport_error(exc),
+                ) from exc
+            if response.status_code != 200:
+                # Only 429/5xx are transient. Redirects and every other bound
+                # status prove identity is wrong or access is denied: fail once.
+                raise NexusHelmHttpError(
+                    "helm_repository_unavailable",
+                    "Нет доступа к Helm repository",
+                    retryable=is_retryable_status(response.status_code),
+                    retry_after=parse_retry_after(response.headers.get("Retry-After")),
+                )
+            return response
+
+        response = await self._retry_budget().run(
+            fetch, classify=helm_retry_verdict, name="helm:repository"
+        )
         try:
             details = response.json()
         except ValueError as exc:
@@ -241,6 +310,17 @@ class NexusHelmHttpService:
         self, client: httpx.AsyncClient, repository: str, *, strict: bool = False
     ) -> HelmHttpResult:
         url = self._base() + "/repository/" + quote(self._repository(repository)) + "/index.yaml"
+
+        async def fetch() -> HelmHttpResult:
+            return await self._read_index(client, url, repository, strict=strict)
+
+        return await self._retry_budget().run(
+            fetch, classify=helm_retry_verdict, name="helm:index"
+        )
+
+    async def _read_index(
+        self, client: httpx.AsyncClient, url: str, repository: str, *, strict: bool = False
+    ) -> HelmHttpResult:
         try:
             async with client.stream("GET", url) as response:
                 if response.status_code in (401, 403):
@@ -258,8 +338,13 @@ class NexusHelmHttpService:
                         message="HTTP 404: Helm index.yaml отсутствует",
                     )
                 if response.status_code != 200:
-                    return HelmHttpResult(False, code="helm_index_unavailable",
-                                          message="Не удалось прочитать Helm index.yaml")
+                    retry_after = parse_retry_after(response.headers.get("Retry-After"))
+                    raise NexusHelmHttpError(
+                        "helm_index_unavailable",
+                        "Не удалось прочитать Helm index.yaml",
+                        retryable=is_retryable_status(response.status_code),
+                        retry_after=retry_after,
+                    )
                 content = bytearray()
                 async for chunk in response.aiter_bytes():
                     content.extend(chunk)
@@ -267,11 +352,12 @@ class NexusHelmHttpService:
                         return HelmHttpResult(False, code="helm_index_too_large",
                                               message="Helm index.yaml превышает лимит")
         except httpx.HTTPError as exc:
-            return HelmHttpResult(
-                False, code="helm_index_unavailable",
-                message=("Не удалось проверить TLS-сертификат Helm repository"
-                         if _helm_tls_error(exc) else "Helm repository недоступен"),
-            )
+            raise NexusHelmHttpError(
+                "helm_index_unavailable",
+                ("Не удалось проверить TLS-сертификат Helm repository"
+                 if _helm_tls_error(exc) else "Helm repository недоступен"),
+                retryable=_transient_transport_error(exc),
+            ) from exc
         try:
             data = _load_unambiguous_yaml(bytes(content))
         except (yaml.YAMLError, UnicodeError):
@@ -433,7 +519,10 @@ class NexusHelmHttpService:
             ):
                 return HelmHttpResult(False, code="helm_repository_invalid",
                                       message="Формат или имя Helm repository не совпадает")
-            return await self._load_index(client, repository, strict=True)
+            try:
+                return await self._load_index(client, repository, strict=True)
+            except NexusHelmHttpError as exc:
+                return HelmHttpResult(False, code=exc.code, message=exc.message)
 
     async def list_charts(self, repository: str) -> HelmHttpResult:
         self._base()
@@ -462,23 +551,39 @@ class NexusHelmHttpService:
             if entry is None:
                 raise NexusHelmHttpError("helm_chart_not_found", "Helm chart/version не найден")
             url = self._base() + "/repository/" + quote(repository) + "/" + quote(entry.path)
-            try:
-                async with client.stream("GET", url) as response:
-                    if response.status_code != 200:
-                        raise NexusHelmHttpError(
-                            "helm_chart_unavailable", "Helm package недоступен"
-                        )
-                    chunks = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        chunks.extend(chunk)
-                        if len(chunks) > _MAX_CHART:
+
+            async def fetch() -> bytearray:
+                try:
+                    async with client.stream("GET", url) as response:
+                        if response.status_code != 200:
                             raise NexusHelmHttpError(
-                                "helm_chart_too_large", "Helm package превышает лимит"
+                                "helm_chart_unavailable",
+                                "Helm package недоступен",
+                                retryable=is_retryable_status(response.status_code),
+                                retry_after=parse_retry_after(
+                                    response.headers.get("Retry-After")
+                                ),
                             )
-            except httpx.HTTPError as exc:
-                raise NexusHelmHttpError(
-                    "helm_chart_unavailable", "Helm package недоступен"
-                ) from exc
+                        buffer = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            buffer.extend(chunk)
+                            if len(buffer) > _MAX_CHART:
+                                raise NexusHelmHttpError(
+                                    "helm_chart_too_large", "Helm package превышает лимит"
+                                )
+                        return buffer
+                except NexusHelmHttpError:
+                    raise
+                except httpx.HTTPError as exc:
+                    raise NexusHelmHttpError(
+                        "helm_chart_unavailable",
+                        "Helm package недоступен",
+                        retryable=_transient_transport_error(exc),
+                    ) from exc
+
+            chunks = await self._retry_budget().run(
+                fetch, classify=helm_retry_verdict, name="helm:pull"
+            )
         if hashlib.sha256(chunks).hexdigest() != entry.digest:
             raise NexusHelmHttpError("helm_digest_mismatch", "Checksum Helm package не совпадает")
         self._validate_package(bytes(chunks), name, version)

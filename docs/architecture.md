@@ -263,6 +263,17 @@ Offline lifecycle backup сохраняет `.env` и persistent `/app/data`, п
 
 Полная модель угроз и known limitations: [security.md](security.md).
 
+### 10.1 Bounded Registry retry policy
+
+Harbor HTTP client, Skopeo image copy (`skopeo copy`/`inspect`) и Nexus Helm pull/push используют одну политику `backend/app/services/retry_policy.py`:
+
+- повторяются только transient сбои: connect/read timeout, connection reset/refused, temporary DNS, HTTP 429 и HTTP 5xx; для HTTP учитывается `Retry-After`;
+- не повторяются 401/403/404, malformed manifest/JSON, invalid credentials, digest mismatch, TLS certificate validation error и target conflict (существующие error codes сохраняются);
+- задержка растёт экспоненциально с full jitter и ограничена `max_delay`; число попыток (`registry_retry_max_attempts`, default 3), общий backoff budget (`registry_retry_budget_seconds`, default 20) и число одновременных retry-последовательностей (`registry_retry_max_concurrent`, default 2) ограничены настройками;
+- отмена операции (`asyncio.CancelledError`/cancel flag) прерывает backoff и дочерний процесс Skopeo;
+- каждая попытка логируется с attempt/max, error code, задержкой и `next_retry_at`; диагностика проходит существующую redaction;
+- после исчерпания попыток исходная ошибка сохраняется, а artifact остаётся доступным для ручного Retry.
+
 ## 11. Offline release v1.0.0
 
 Release identity имеет один canonical product version. Backend/frontend images получают одинаковые OCI `version`/`revision` labels; backend `/api/health`, UI, SOURCE bundle metadata, archive name, `release-version.txt` и `release-manifest.json` должны быть согласованы.
