@@ -152,6 +152,172 @@ describe('auth store', () => {
     expect(clientMocks.clearAccessToken).toHaveBeenCalled()
   })
 
+  it('keeps the stored token when bootstrap /auth/me fails with a network error', async () => {
+    clientMocks.readAccessToken.mockReturnValue('stored-token')
+    clientMocks.get.mockRejectedValue(new AxiosError('Network Error', 'ERR_NETWORK'))
+
+    const auth = useAuthStore()
+    await auth.bootstrapSession()
+
+    expect(auth.initialized).toBe(true)
+    expect(auth.isAuthenticated).toBe(false)
+    expect(auth.sessionCheckFailed).toBe(true)
+    expect(clientMocks.clearAccessToken).not.toHaveBeenCalled()
+  })
+
+  it('keeps the stored token when bootstrap /auth/me returns 5xx', async () => {
+    clientMocks.readAccessToken.mockReturnValue('stored-token')
+    clientMocks.get.mockRejectedValue(
+      new AxiosError('Server Error', 'ERR_BAD_RESPONSE', undefined, undefined, {
+        status: 503,
+      } as AxiosResponse),
+    )
+
+    const auth = useAuthStore()
+    await auth.bootstrapSession()
+
+    expect(auth.isAuthenticated).toBe(false)
+    expect(auth.sessionCheckFailed).toBe(true)
+    expect(clientMocks.clearAccessToken).not.toHaveBeenCalled()
+  })
+
+  it('clears the token when bootstrap /auth/me returns a confirmed 401', async () => {
+    clientMocks.readAccessToken.mockReturnValue('stored-token')
+    clientMocks.get.mockRejectedValue(
+      new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', undefined, undefined, {
+        status: 401,
+      } as AxiosResponse),
+    )
+
+    const auth = useAuthStore()
+    await auth.bootstrapSession()
+
+    expect(auth.isAuthenticated).toBe(false)
+    expect(auth.sessionCheckFailed).toBe(false)
+    expect(clientMocks.clearAccessToken).toHaveBeenCalled()
+  })
+
+  it('does not log out on 403 during bootstrap', async () => {
+    clientMocks.readAccessToken.mockReturnValue('stored-token')
+    clientMocks.get.mockRejectedValue(
+      new AxiosError('Forbidden', 'ERR_BAD_REQUEST', undefined, undefined, {
+        status: 403,
+      } as AxiosResponse),
+    )
+
+    const auth = useAuthStore()
+    await auth.bootstrapSession()
+
+    expect(auth.isAuthenticated).toBe(false)
+    expect(auth.sessionCheckFailed).toBe(true)
+    expect(clientMocks.clearAccessToken).not.toHaveBeenCalled()
+  })
+
+  it('keeps a fresh login token when the following /auth/me is temporarily unavailable', async () => {
+    clientMocks.post.mockResolvedValue({
+      data: { access_token: 'fresh-token', token_type: 'bearer' },
+    })
+    clientMocks.get.mockRejectedValue(new AxiosError('Network Error', 'ERR_NETWORK'))
+
+    const auth = useAuthStore()
+    const success = await auth.login('operator', 'correct-password')
+
+    expect(success).toBe(false)
+    expect(auth.isAuthenticated).toBe(false)
+    expect(auth.sessionCheckFailed).toBe(true)
+    expect(auth.loginErrorCode).toBe('session_check_unavailable')
+    expect(clientMocks.storeAccessToken).toHaveBeenCalledWith('fresh-token')
+    // The pre-login reset is expected; no clear may happen after storing the
+    // fresh token, otherwise the retry would be impossible.
+    const storeOrder = clientMocks.storeAccessToken.mock.invocationCallOrder[0]
+    const clearsAfterStore = clientMocks.clearAccessToken.mock.invocationCallOrder.filter(
+      (order) => order > storeOrder,
+    )
+    expect(clearsAfterStore).toHaveLength(0)
+  })
+
+  it('restores the session on a successful retry and keeps the original route intent', async () => {
+    clientMocks.readAccessToken.mockReturnValue('stored-token')
+    clientMocks.get
+      .mockRejectedValueOnce(new AxiosError('Network Error', 'ERR_NETWORK'))
+      .mockResolvedValueOnce({ data: currentUser })
+
+    const auth = useAuthStore()
+    await auth.bootstrapSession()
+    expect(auth.sessionCheckFailed).toBe(true)
+
+    expect(await auth.retrySession()).toBe(true)
+    expect(auth.user).toEqual(currentUser)
+    expect(auth.isAuthenticated).toBe(true)
+    expect(auth.sessionCheckFailed).toBe(false)
+    expect(clientMocks.clearAccessToken).not.toHaveBeenCalled()
+  })
+
+  it('keeps the token after a failed retry so the operator can try again', async () => {
+    clientMocks.readAccessToken.mockReturnValue('stored-token')
+    clientMocks.get.mockRejectedValue(new AxiosError('Network Error', 'ERR_NETWORK'))
+
+    const auth = useAuthStore()
+    await auth.bootstrapSession()
+
+    expect(await auth.retrySession()).toBe(false)
+    expect(auth.isAuthenticated).toBe(false)
+    expect(auth.sessionCheckFailed).toBe(true)
+    expect(clientMocks.clearAccessToken).not.toHaveBeenCalled()
+  })
+
+  it('clears the token when a retry receives a confirmed 401', async () => {
+    clientMocks.readAccessToken.mockReturnValue('stored-token')
+    clientMocks.get
+      .mockRejectedValueOnce(new AxiosError('Network Error', 'ERR_NETWORK'))
+      .mockRejectedValueOnce(
+        new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', undefined, undefined, {
+          status: 401,
+        } as AxiosResponse),
+      )
+
+    const auth = useAuthStore()
+    await auth.bootstrapSession()
+
+    expect(await auth.retrySession()).toBe(false)
+    expect(auth.isAuthenticated).toBe(false)
+    expect(auth.sessionCheckFailed).toBe(false)
+    expect(clientMocks.clearAccessToken).toHaveBeenCalled()
+  })
+
+  it('does not retry without a stored token', async () => {
+    const auth = useAuthStore()
+
+    expect(await auth.retrySession()).toBe(false)
+    expect(clientMocks.get).not.toHaveBeenCalled()
+    expect(clientMocks.clearAccessToken).not.toHaveBeenCalled()
+  })
+
+  it('clears the recovery flag on logout so the banner does not persist', async () => {
+    clientMocks.readAccessToken.mockReturnValue('stored-token')
+    clientMocks.get.mockRejectedValue(new AxiosError('Network Error', 'ERR_NETWORK'))
+    const auth = useAuthStore()
+    await auth.bootstrapSession()
+    expect(auth.sessionCheckFailed).toBe(true)
+
+    await auth.logout()
+
+    expect(auth.sessionCheckFailed).toBe(false)
+    expect(auth.isAuthenticated).toBe(false)
+  })
+
+  it('never exposes a user when only the token is present', async () => {
+    clientMocks.readAccessToken.mockReturnValue('stored-token')
+    clientMocks.get.mockRejectedValue(new AxiosError('Network Error', 'ERR_NETWORK'))
+
+    const auth = useAuthStore()
+    await auth.bootstrapSession()
+
+    expect(auth.isAuthenticated).toBe(false)
+    expect(auth.canStartTransfers).toBe(false)
+    expect(auth.canManageSettings).toBe(false)
+  })
+
   it('clears active state when the API client reports an authenticated 401', () => {
     const auth = useAuthStore()
     auth.user = currentUser

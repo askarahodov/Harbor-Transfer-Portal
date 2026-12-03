@@ -60,6 +60,113 @@ describe('login view', () => {
     expect(wrapper.get('[role="alert"]').text()).toBe('Неверное имя пользователя или пароль.')
   })
 
+  it('shows the saved-session recovery state with a retry action', async () => {
+    const { wrapper, auth } = await mountLogin()
+    auth.sessionCheckFailed = true
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.get('.session-recovery').text()).toContain(
+      'Не удалось проверить сохранённую сессию',
+    )
+    expect(wrapper.get('.session-recovery__button').text()).toContain('Проверить сессию снова')
+    wrapper.unmount()
+  })
+
+  it('restores the session and redirects to the originally requested route', async () => {
+    const pinia = createPinia()
+    const router = createAppRouter(createMemoryHistory())
+    // Mount before the initial navigation so the async component is ready when
+    // the view is replaced after a successful re-check.
+    const wrapper = mount(
+      { template: '<router-view />' },
+      { global: { plugins: [pinia, router] } },
+    )
+    await router.push('/login?redirect=%2Fexport')
+    await router.isReady()
+    await flushPromises()
+    useRuntimeStore(pinia).setContour('SOURCE')
+    const auth = useAuthStore(pinia)
+    auth.initialized = true
+    auth.sessionCheckFailed = true
+    const retry = vi.spyOn(auth, 'retrySession').mockImplementation(async () => {
+      auth.user = {
+        id: 7,
+        username: 'operator',
+        role: 'operator',
+        is_active: true,
+      }
+      auth.sessionCheckFailed = false
+      return true
+    })
+    await flushPromises()
+
+    // Invoke the exposed handler directly: the button is a thin wrapper and
+    // a DOM click here would race the async view replacement in jsdom.
+    const view = wrapper.findComponent({ name: 'LoginView' }).vm as unknown as {
+      retrySavedSession: () => Promise<void>
+    }
+    await view.retrySavedSession()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await flushPromises()
+
+    expect(retry).toHaveBeenCalledOnce()
+    expect(router.currentRoute.value.fullPath).toBe('/export')
+    wrapper.unmount()
+  })
+
+  it('keeps the operator on the login screen when the retry still fails', async () => {
+    const { wrapper, auth } = await mountLogin()
+    auth.initialized = true
+    auth.sessionCheckFailed = true
+    await wrapper.vm.$nextTick()
+    vi.spyOn(auth, 'retrySession').mockImplementation(async () => {
+      auth.sessionCheckFailed = true
+      return false
+    })
+
+    await wrapper.get('.session-recovery__button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[role="alert"]').text()).toContain('Сохранённая сессия не удалена')
+    expect(wrapper.find('form').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('explains a login whose session check is temporarily unavailable', async () => {
+    const { wrapper, auth } = await mountLogin()
+    vi.spyOn(auth, 'login').mockImplementation(async () => {
+      auth.loginErrorCode = 'session_check_unavailable'
+      auth.sessionCheckFailed = true
+      return false
+    })
+
+    await wrapper.get('#username').setValue('operator')
+    await wrapper.get('#password').setValue('correct-password')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.get('[role="alert"]').text()).toContain('Сохранённая сессия не удалена')
+    wrapper.unmount()
+  })
+
+  it('falls back to the normal login form when the saved session expired', async () => {
+    const { wrapper, auth } = await mountLogin()
+    auth.initialized = true
+    auth.sessionCheckFailed = true
+    await wrapper.vm.$nextTick()
+    vi.spyOn(auth, 'retrySession').mockImplementation(async () => {
+      auth.sessionCheckFailed = false
+      return false
+    })
+
+    await wrapper.get('.session-recovery__button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[role="alert"]').text()).toContain('Сохранённая сессия истекла')
+    expect(wrapper.find('form').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('allows keyboard-accessible password visibility toggle', async () => {
     const { wrapper } = await mountLogin()
     const password = wrapper.get('#password')

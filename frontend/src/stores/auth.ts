@@ -55,12 +55,24 @@ function parseCurrentUser(value: unknown): CurrentUser {
   }
 }
 
+function isTemporaryAuthFailure(error: unknown): boolean {
+  // Only a confirmed 401 for the current bearer ends the session (ADR-004 §4).
+  // A missing response is a network/timeout failure and 403 is a per-action
+  // denial, so neither may destroy a still-valid browser session.
+  if (!axios.isAxiosError(error)) return true
+  return error.response?.status !== 401
+}
+
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<CurrentUser | null>(null)
   const initialized = ref(false)
   const loading = ref(false)
   const loggingOut = ref(false)
   const loginErrorCode = ref<string | null>(null)
+  // Set when a stored bearer could not be validated because the backend was
+  // temporarily unavailable. The token is preserved so the operator can retry
+  // without retyping the password; routes stay closed until validation passes.
+  const sessionCheckFailed = ref(false)
 
   const isAuthenticated = computed(() => user.value !== null)
   const canStartTransfers = computed(
@@ -71,6 +83,7 @@ export const useAuthStore = defineStore('auth', () => {
   function resetSession(): void {
     clearAccessToken()
     user.value = null
+    sessionCheckFailed.value = false
     initialized.value = true
   }
 
@@ -86,10 +99,44 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const response = await apiClient.get<unknown>('/auth/me')
       user.value = parseCurrentUser(response.data)
-    } catch {
-      resetSession()
+      sessionCheckFailed.value = false
+    } catch (error: unknown) {
+      if (isTemporaryAuthFailure(error) && readAccessToken()) {
+        // Keep the token: the backend was unreachable, not rejecting it.
+        user.value = null
+        sessionCheckFailed.value = true
+      } else {
+        resetSession()
+      }
     } finally {
       initialized.value = true
+    }
+  }
+
+  async function retrySession(): Promise<boolean> {
+    if (!readAccessToken()) {
+      sessionCheckFailed.value = false
+      return false
+    }
+    loading.value = true
+    try {
+      const response = await apiClient.get<unknown>('/auth/me')
+      user.value = parseCurrentUser(response.data)
+      sessionCheckFailed.value = false
+      initialized.value = true
+      return true
+    } catch (error: unknown) {
+      if (isTemporaryAuthFailure(error)) {
+        // Preserve the token and stay unauthenticated for another attempt.
+        user.value = null
+        sessionCheckFailed.value = true
+      } else {
+        resetSession()
+        sessionCheckFailed.value = false
+      }
+      return false
+    } finally {
+      loading.value = false
     }
   }
 
@@ -102,12 +149,28 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const response = await apiClient.post<LoginResponse>('/auth/login', { username, password })
       storeAccessToken(response.data.access_token)
-      const currentUserResponse = await apiClient.get<unknown>('/auth/me')
-      user.value = parseCurrentUser(currentUserResponse.data)
-      initialized.value = true
-      return true
+      try {
+        const currentUserResponse = await apiClient.get<unknown>('/auth/me')
+        user.value = parseCurrentUser(currentUserResponse.data)
+        sessionCheckFailed.value = false
+        initialized.value = true
+        return true
+      } catch (error: unknown) {
+        if (isTemporaryAuthFailure(error)) {
+          // Login succeeded but validation is temporarily unavailable: keep the
+          // fresh token so the operator can retry the check without re-entering
+          // the password. Protected routes stay closed.
+          user.value = null
+          sessionCheckFailed.value = true
+          initialized.value = true
+          loginErrorCode.value = 'session_check_unavailable'
+          return false
+        }
+        throw error
+      }
     } catch (error: unknown) {
       resetSession()
+      sessionCheckFailed.value = false
       loginErrorCode.value =
         axios.isAxiosError(error) && error.response?.status === 401
           ? 'invalid_credentials'
@@ -154,10 +217,12 @@ export const useAuthStore = defineStore('auth', () => {
     loading,
     loggingOut,
     loginErrorCode,
+    sessionCheckFailed,
     isAuthenticated,
     canStartTransfers,
     canManageSettings,
     bootstrapSession,
+    retrySession,
     login,
     changePassword,
     logout,
