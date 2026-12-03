@@ -308,6 +308,49 @@ describe('ImportDestinationMapping', () => {
     expect(wrapper.text()).toContain('ничего в нём не изменялось')
   })
 
+  it('marks each artifact with its own integrity state from the bundle manifest', async () => {
+    mockProjects()
+    const auth = useAuthStore()
+    auth.user = { id: 1, username: 'operator', role: 'operator', is_active: true }
+    auth.initialized = true
+    const wizard = useImportWizardStore()
+    wizard.operation = operation()
+    wizard.preview = {
+      ...preview(),
+      bundle_format: 'v2-unsigned',
+      manifest_verified: true,
+      artifact_integrity: [
+        {
+          index: 0,
+          artifact_id: SOURCE_DIGEST,
+          payload_path: 'artifacts/0/payload',
+          valid: true,
+          checksum_verified: true,
+          size_bytes: 4096,
+          error_code: null,
+          error_message: null,
+        },
+        {
+          index: 1,
+          artifact_id: SOURCE_DIGEST,
+          payload_path: 'artifacts/1/payload',
+          valid: false,
+          checksum_verified: false,
+          size_bytes: 4096,
+          error_code: 'bundle_payload_checksum_mismatch',
+          error_message: 'payload sha256 mismatch',
+        },
+      ],
+    }
+
+    const wrapper = mount(ImportDestinationMapping)
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="integrity-0"]').text()).toContain('Целостность подтверждена')
+    expect(wrapper.get('[data-testid="integrity-1"]').text()).toContain('Целостность нарушена')
+    expect(wrapper.get('[data-testid="integrity-hint-1"]').text()).toContain('manifest.json')
+  })
+
   it('keeps destination controls read-only for viewer', async () => {
     mockProjects()
     const auth = useAuthStore()
