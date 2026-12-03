@@ -72,6 +72,12 @@ class Settings(BaseSettings):
     nexus_connect_timeout_seconds: float = Field(default=5.0, gt=0, le=60)
     nexus_read_timeout_seconds: float = Field(default=20.0, gt=0, le=300)
 
+    registry_retry_max_attempts: int = Field(default=3, ge=1, le=10)
+    registry_retry_base_delay_seconds: float = Field(default=0.5, ge=0, le=60)
+    registry_retry_max_delay_seconds: float = Field(default=8.0, ge=0, le=120)
+    registry_retry_budget_seconds: float = Field(default=20.0, ge=0, le=300)
+    registry_retry_max_concurrent: int = Field(default=2, ge=1, le=32)
+
     skopeo_binary: str = "skopeo"
     skopeo_timeout_seconds: float = Field(default=300.0, gt=0, le=3600)
     skopeo_output_limit_bytes: int = Field(default=65_536, ge=4096, le=1_048_576)

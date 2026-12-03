@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import ssl
+import threading
+from collections.abc import Coroutine
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -11,6 +14,12 @@ import httpx
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.config import Settings
+from app.services.retry_policy import (
+    RetryBudget,
+    RetryPolicy,
+    is_retryable_status,
+    parse_retry_after,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,9 +90,46 @@ class HarborClientError(Exception):
     code: str
     message: str
     status_code: int | None = None
+    retry_after: float | None = None
 
     def __str__(self) -> str:
         return self.message
+
+
+_TRANSIENT_HARBOR_CODES = frozenset(
+    {"timeout", "connection_failed", "rate_limited", "harbor_unavailable"}
+)
+
+
+def _run_retry_sync[T](coroutine: Coroutine[Any, Any, T]) -> T:
+    # HarborClient is a synchronous client, but callers may already be inside
+    # an event loop (orchestrators). Run the retry loop on a helper thread with
+    # its own loop so we never block or nest loops in the caller's loop.
+    result: list[T] = []
+    failure: list[BaseException] = []
+
+    def target() -> None:
+        try:
+            result.append(asyncio.run(coroutine))
+        except BaseException as exc:  # noqa: BLE001 - re-raised in caller thread
+            failure.append(exc)
+
+    worker = threading.Thread(target=target, name="harbor-retry", daemon=True)
+    worker.start()
+    worker.join()
+    if failure:
+        raise failure[0]
+    return result[0]
+
+
+def _harbor_retry_verdict(exc: BaseException) -> tuple[str, str] | None:
+    if not isinstance(exc, HarborClientError):
+        return None
+    if exc.code not in _TRANSIENT_HARBOR_CODES:
+        return None
+    if exc.status_code is not None and not is_retryable_status(exc.status_code):
+        return None
+    return exc.code, exc.message
 
 
 def _is_tls_error(exc: BaseException) -> bool:
@@ -129,12 +175,14 @@ class HarborClient:
         read_timeout: float = 20.0,
         page_size: int = 100,
         transport: httpx.BaseTransport | None = None,
+        retry_policy: RetryPolicy | None = None,
     ) -> None:
         if page_size < 1 or page_size > 100:
             raise ValueError("page_size must be between 1 and 100")
         self.base_url = base_url.rstrip("/")
         self.verify = verify
         self.page_size = page_size
+        self.retry_policy = retry_policy or RetryPolicy()
         auth = httpx.BasicAuth(username, password or "") if username else None
         self._client = httpx.Client(
             base_url=self.base_url,
@@ -170,6 +218,13 @@ class HarborClient:
             connect_timeout=settings.harbor_connect_timeout_seconds,
             read_timeout=settings.harbor_read_timeout_seconds,
             transport=transport,
+            retry_policy=RetryPolicy(
+                max_attempts=settings.registry_retry_max_attempts,
+                base_delay=settings.registry_retry_base_delay_seconds,
+                max_delay=settings.registry_retry_max_delay_seconds,
+                budget=settings.registry_retry_budget_seconds,
+                max_concurrent=settings.registry_retry_max_concurrent,
+            ),
         )
 
     def close(self) -> None:
@@ -345,6 +400,26 @@ class HarborClient:
             page += 1
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        budget = RetryBudget(self.retry_policy)
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(
+                budget.run(
+                    lambda: asyncio.to_thread(self._request_once, method, path, **kwargs),
+                    classify=_harbor_retry_verdict,
+                    name=f"harbor:{method}",
+                )
+            )
+        return _run_retry_sync(
+            budget.run(
+                lambda: asyncio.to_thread(self._request_once, method, path, **kwargs),
+                classify=_harbor_retry_verdict,
+                name=f"harbor:{method}",
+            )
+        )
+
+    def _request_once(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         try:
             response = self._client.request(method, path, **kwargs)
         except httpx.TimeoutException as exc:
@@ -376,7 +451,12 @@ class HarborClient:
         }
         if response.status_code in mapping:
             code, message = mapping[response.status_code]
-            raise HarborClientError(code, message, response.status_code)
+            raise HarborClientError(
+                code,
+                message,
+                response.status_code,
+                parse_retry_after(response.headers.get("Retry-After")),
+            )
         if response.status_code >= 500:
             raise HarborClientError(
                 "harbor_unavailable",
