@@ -585,24 +585,32 @@ def tamper_payload(source: Path, destination: Path) -> None:
         tarfile.open(source, "r:gz") as archive_in,
         tarfile.open(destination, "w:gz") as archive_out,
     ):
+        members = archive_in.getmembers()
+        manifest_member = next(
+            (item for item in members if item.name == "manifest.json"), None
+        )
+        if manifest_member is None:
+            fail("bundle does not contain manifest.json")
+        manifest_handle = archive_in.extractfile(manifest_member)
+        if manifest_handle is None:
+            fail("could not read manifest.json")
+        manifest_payload = json.loads(manifest_handle.read())
+        tampered_path = next(
+            (
+                item["payload_path"]
+                for item in manifest_payload.get("artifacts", [])
+                if item["type"] == "helm-chart"
+            ),
+            "",
+        )
         changed = False
-        for member in archive_in.getmembers():
+        for member in members:
             info = copy.copy(member)
             if member.isfile():
                 handle = archive_in.extractfile(member)
                 if handle is None:
                     fail(f"could not read archive member: {member.name}")
                 payload = handle.read()
-                if member.name == "manifest.json":
-                    manifest_payload = json.loads(payload)
-                    tampered_path = next(
-                        (
-                            item["payload_path"]
-                            for item in manifest_payload["artifacts"]
-                            if item["type"] == "helm-chart"
-                        ),
-                        "",
-                    )
                 if member.name == tampered_path:
                     payload = b"tampered-chart-payload\n"
                     changed = True
