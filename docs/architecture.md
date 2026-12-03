@@ -149,15 +149,13 @@ Security-critical members:
 
 ```text
 manifest.json
-manifest.sig
-checksums.sha256
 images/...
 charts/...
 ```
 
-SOURCE package boundary строит canonical manifest, подписывает его Ed25519 private key, вычисляет payload checksums, создаёт deterministic archive, self-verifies его и публикует readiness `.sha256` последним.
+SOURCE package boundary строит canonical manifest с per-artifact SHA-256, создаёт deterministic archive, self-verifies его unsigned v2 verifier path и публикует readiness `.sha256` последним.
 
-TARGET рассматривает archive как недоверенный input и до mutation выполняет archive/path safety, schema/version, signature/trust и checksum verification.
+TARGET рассматривает archive как недоверенный input и до mutation выполняет archive/path safety, schema/version и per-artifact SHA-256 verification. Bundle v2 unsigned (ADR-010).
 
 Несовместимое изменение требует protocol/schema/ADR решения. Нормативные правила: [offline-bundle-v1.md](offline-bundle-v1.md).
 
@@ -240,7 +238,7 @@ Baseline persistence — SQLite + SQLAlchemy + Alembic. Backend persistent volum
 └── tmp/
 ```
 
-SOURCE private signing key, Harbor credential, JWT/config state и backups являются sensitive. Release archive их не содержит. TARGET хранит только trusted SOURCE public keys, а не SOURCE private key.
+Harbor credential, JWT/config state и backups являются sensitive. Release archive их не содержит. Legacy key material из 1.x может оставаться в `data/keys/` как аудит и в 2.0 не используется.
 
 Offline lifecycle backup сохраняет `.env` и persistent `/app/data`, поэтому backup считается secret-bearing artifact и должен храниться защищённо.
 
@@ -253,9 +251,9 @@ Offline lifecycle backup сохраняет `.env` и persistent `/app/data`, п
 - local-Harbor-only credentials;
 - TLS verification по умолчанию, explicit custom CA;
 - no shell-concatenation для Skopeo/Helm пользовательских значений;
-- bounded key/archive input;
+- bounded archive/manifest input;
 - safe archive extraction/path validation;
-- Ed25519 signature trust отдельно от SHA-256 integrity;
+- SHA-256 integrity (unsigned Bundle v2) и явное отсутствие заявленной authenticity;
 - fail-closed target classification;
 - immutable audit/receipt evidence;
 - secrets redaction и отсутствие sensitive values в normal API/UI;
@@ -324,7 +322,7 @@ Clean-host offline install qualification и isolated SOURCE → physical bundle 
 
 Clean-host qualification удаляет release images перед installation phase и доказывает, что один immutable archive устанавливается как SOURCE и TARGET без pull/build, сохраняет state после rerun/restart и сообщает правильную release version.
 
-Isolated acceptance поднимает отдельные SOURCE/TARGET registries, переносит только bundle/sidecar/public trust material, удаляет SOURCE dependency до TARGET phase и автоматически доказывает image digest, Helm semantics, receipt/history/report, replay skip, conflict default-deny и tamper rejection до mutation.
+Isolated acceptance поднимает отдельные SOURCE/TARGET registries, переносит только bundle/sidecar, удаляет SOURCE dependency до TARGET phase и автоматически доказывает image digest, Helm semantics, receipt/history/report, replay skip, conflict default-deny и tamper rejection до mutation.
 
 Подробности: [testing.md](testing.md).
 

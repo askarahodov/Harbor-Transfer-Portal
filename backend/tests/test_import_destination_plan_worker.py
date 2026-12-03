@@ -46,7 +46,6 @@ def test_project_verified_bundle_uses_persisted_target_repositories(monkeypatch)
         manifest=manifest,
         archive_sha256="e" * 64,
         archive_size=1024,
-        signing_key_fingerprint="f" * 64,
     )
     artifacts = [
         ImportDestinationArtifactPlanResponse(

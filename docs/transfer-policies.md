@@ -106,7 +106,7 @@ Backend валидирует комбинацию целиком:
 import_max_upload_bytes <= bundle_max_archive_bytes <= bundle_max_extracted_bytes
 ```
 
-`import_max_upload_bytes` ограничивает только browser upload. Штатный air-gap fallback через физически скопированный **delivery triplet** — archive + `.sha256` + signed `.htp-handoff.json` — в incoming directory может быть больше browser limit, но не может превышать `bundle_max_archive_bytes`. Discovery требует полный triplet и проверяет handoff до claim; после этого тот же archive всё равно проходит обычную Bundle v1 schema/signature/checksum и archive/extracted/member verification.
+`import_max_upload_bytes` ограничивает только browser upload. Штатный air-gap fallback — физически скопированная unsigned delivery — `<delivery>.htp.tar.gz` + `<delivery>.htp.tar.gz.sha256` — в incoming directory может быть больше browser limit, но не может превышать `bundle_max_archive_bytes`. Discovery требует оба файла; после claim тот же archive проходит Bundle v2 canonical manifest, per-artifact SHA-256 и archive/extracted/member verification.
 
 Это позволяет держать browser upload консервативным и переносить крупные bundle через USB/HDD без искусственного повышения browser limit.
 
@@ -162,7 +162,7 @@ Destination mapping policy хранится в том же persistent store по
 - `JWT_SECRET`;
 - Harbor URL/registry host через mapping policy;
 - Harbor credential;
-- SOURCE private signing key;
+- signing/trust ключи (удалены в 2.0);
 - filesystem paths;
 - executable paths;
 - TLS CA contents;

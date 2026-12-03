@@ -96,13 +96,27 @@ class Operation(TimestampMixin, Base):
     bundle_filename: Mapped[str | None] = mapped_column(String(192), nullable=True)
     bundle_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     bundle_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # LEGACY (audit only): signed physical handoff metadata from Bundle v1.
+    # Kept read-only so historic operations remain readable; Bundle v2 never
+    # writes these columns (ADR-010, #636).
     handoff_filename: Mapped[str | None] = mapped_column(String(192), nullable=True)
     handoff_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     handoff_size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     import_storage_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     import_intake_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     source_delivery_id: Mapped[str | None] = mapped_column(String(96), nullable=True, index=True)
-    bundle_signing_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # LEGACY (audit only): Ed25519 signer fingerprint recorded by signed
+    # Bundle v1. Renamed from bundle_signing_key_fingerprint in migration 0013;
+    # the live 2.0 workflow is unsigned and never writes it.
+    legacy_bundle_signing_key_fingerprint: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    legacy_signing_metadata: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
+    legacy_handoff_metadata: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
+    )
     import_preview_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     import_policy_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     import_receipt_json: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -4,7 +4,6 @@ import { computed, onMounted, ref, watch } from 'vue'
 
 import { apiClient, classifyRegistryFailure } from '@/api/client'
 import HarborProfilesPanel from '@/components/HarborProfilesPanel.vue'
-import KeyManagementPanel from '@/components/KeyManagementPanel.vue'
 import { useRuntimeStore } from '@/stores/runtime'
 
 type HarborSettings = {
@@ -40,12 +39,6 @@ type ConnectionTest = {
   code: string
   message: string
   version: string | null
-}
-
-type KeyReadiness = {
-  contour: 'SOURCE' | 'TARGET'
-  signing_key: { configured: boolean; fingerprint: string | null } | null
-  trusted_keys: Array<{ fingerprint: string; enabled: boolean }>
 }
 
 const MIB = 1024 ** 2
@@ -97,24 +90,14 @@ const message = ref('')
 const error = ref('')
 const readinessLoading = ref(false)
 const readinessHarbor = ref<boolean | null>(null)
-const readinessKeys = ref<KeyReadiness | null>(null)
 let readinessGeneration = 0
 
 const effectiveContour = computed(
   () => runtime.contour ?? settings.value?.contour ?? null,
 )
-const enabledTrustedKeys = computed(
-  () => readinessKeys.value?.trusted_keys.filter((item) => item.enabled).length ?? 0,
+const firstRunReady = computed(
+  () => Boolean(settings.value) && readinessHarbor.value === true,
 )
-const identityReady = computed(
-  () => readinessKeys.value?.signing_key?.configured === true,
-)
-const firstRunReady = computed(() => {
-  if (!settings.value || readinessHarbor.value !== true || !readinessKeys.value) return false
-  return effectiveContour.value === 'SOURCE'
-    ? identityReady.value
-    : effectiveContour.value === 'TARGET' && enabledTrustedKeys.value > 0
-})
 
 function registryFailureMessage(value: unknown, detail: string): string | null {
   // Registry errors are not Portal auth failures: label them explicitly so the
@@ -354,15 +337,9 @@ async function loadReadiness(): Promise<void> {
   const generation = ++readinessGeneration
   readinessLoading.value = true
   try {
-    const [harborResult, keysResult] = await Promise.allSettled([
-      apiClient.get<{ connected: boolean }>('/harbor/connection'),
-      apiClient.get<KeyReadiness>('/settings/keys'),
-    ])
+    const harborResult = await apiClient.get<{ connected: boolean }>('/harbor/connection')
     if (generation !== readinessGeneration) return
-    readinessHarbor.value =
-      harborResult.status === 'fulfilled' ? harborResult.value.data.connected : false
-    readinessKeys.value =
-      keysResult.status === 'fulfilled' ? keysResult.value.data : null
+    readinessHarbor.value = harborResult.data.connected
   } finally {
     if (generation === readinessGeneration) readinessLoading.value = false
   }
@@ -391,7 +368,6 @@ watch(
   () => runtime.contour,
   (next, previous) => {
     if (next && next !== previous) {
-      readinessKeys.value = null
       readinessHarbor.value = null
       void loadSettings()
       void loadReadiness()
@@ -433,22 +409,9 @@ onMounted(() => {
           <li :class="{ ready: readinessHarbor === true }">
             Harbor: {{ readinessHarbor === true ? 'доступен' : readinessHarbor === false ? 'не готов' : 'проверяется' }}
           </li>
-          <template v-if="effectiveContour === 'SOURCE'">
-            <li :class="{ ready: identityReady }">
-              Signing identity: {{ identityReady ? 'готова' : 'не настроена' }}
-            </li>
-            <li :class="{ ready: identityReady }">
-              Trust package: {{ identityReady ? 'можно скачать' : 'создайте identity' }}
-            </li>
-          </template>
-          <template v-else>
-            <li :class="{ ready: enabledTrustedKeys > 0 }">
-              SOURCE trust: {{ enabledTrustedKeys > 0 ? enabledTrustedKeys + ' active key(s)' : 'не настроен' }}
-            </li>
-            <li :class="{ ready: firstRunReady }">
-              Import readiness: {{ firstRunReady ? 'готов' : 'требуется Harbor + SOURCE trust' }}
-            </li>
-          </template>
+          <li :class="{ ready: firstRunReady }">
+            Readiness: {{ firstRunReady ? 'готов' : 'требуется доступный Harbor profile' }}
+          </li>
         </ul>
       </section>
 
@@ -503,7 +466,6 @@ onMounted(() => {
         </button>
       </section>
 
-      <KeyManagementPanel :contour="effectiveContour ?? settings.contour" @changed="loadReadiness" />
 
       <form class="card card--wide transfer-form" @submit.prevent="saveTransferSettings">
         <div>

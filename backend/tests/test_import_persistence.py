@@ -20,8 +20,6 @@ from app.services.import_persistence import ImportOperationPersistence
 from app.services.operation_manager import OperationManager, OperationTaskFailure
 
 BUNDLE_SHA = "a" * 64
-SIGNER_A = "sha256:" + "b" * 64
-SIGNER_B = "sha256:" + "c" * 64
 DIGEST = "sha256:" + "d" * 64
 
 
@@ -62,7 +60,6 @@ def preview(operation_id: int) -> ImportPreviewResponse:
         source_delivery_id="DELIVERY-20260922-ABCDEF",
         bundle_sha256=BUNDLE_SHA,
         bundle_size_bytes=4096,
-        signing_key_fingerprint=SIGNER_A,
         verified_at=datetime(2026, 9, 22, 8, 0, tzinfo=UTC),
         checksum_verified=True,
         signature_verified=True,
@@ -89,18 +86,6 @@ def test_load_execution_state_rejects_incomplete_persisted_state(tmp_path: Path)
         persistence.load_execution_state(operation_id)
 
     assert captured.value.code == "import_execution_state_invalid"
-
-
-def test_verified_signer_cannot_drift_within_operation(tmp_path: Path) -> None:
-    persistence, manager = environment(tmp_path)
-    operation_id = create_import(manager)
-
-    persistence.persist_verified_signer(operation_id, SIGNER_A)
-
-    with pytest.raises(OperationTaskFailure) as captured:
-        persistence.persist_verified_signer(operation_id, SIGNER_B)
-
-    assert captured.value.code == "import_signing_key_changed"
 
 
 def test_preview_is_persisted_once_and_execution_state_round_trips(tmp_path: Path) -> None:

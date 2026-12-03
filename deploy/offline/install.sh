@@ -126,4 +126,4 @@ if [ "$browser_scheme" = https ]; then
 else
   printf 'Browser transport: HTTP bootstrap/diagnostic mode only; configure HTTPS before authenticated remote use.\n'
 fi
-printf 'Next: configure local Harbor credentials/CA and signing/trust keys in the admin UI.\n'
+printf 'Next: configure local Harbor profiles and credentials/CA in the admin UI.\n'

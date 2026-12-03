@@ -27,8 +27,8 @@ Operator/Admin может переключать mode через runtime mode sw
 
 После backend-confirmed switch frontend использует authoritative runtime state и сразу меняет доступную навигацию/actions:
 
-- `SOURCE` — export workspace и SOURCE signing controls;
-- `TARGET` — import workspace и TARGET trusted-key controls.
+- `SOURCE` — export workspace;
+- `TARGET` — import workspace.
 
 Stale frontend responses из предыдущего mode не должны возвращать скрытые actions.
 
@@ -74,7 +74,7 @@ Runtime mode является частью SQLite persistent state. Коррек
 
 После restore `PORTAL_CONTOUR` не должен переопределять восстановленное значение. Например, backup с `TARGET` revision `2`, восстановленный при environment `PORTAL_CONTOUR=SOURCE`, обязан стартовать как `TARGET` revision `2`.
 
-Key material имеет отдельный sensitive backup contract, описанный в [universal-mode-key-isolation.md](universal-mode-key-isolation.md). Runtime restore не объединяет SOURCE signing identity и TARGET trust semantics.
+Signing/trust ключи удалены в 2.0 (#636) и не участвуют в runtime switch: legacy файлы в `data/keys/` остаются как аудит и не влияют на контур.
 
 ## Offline install
 

@@ -47,7 +47,6 @@ def _verified_result() -> BundleVerificationResult:
         manifest=manifest,
         archive_sha256="c" * 64,
         archive_size=456,
-        signing_key_fingerprint="d" * 64,
     )
 
 
@@ -75,7 +74,6 @@ def test_persist_preview_enriches_verified_manifest_and_policy(monkeypatch) -> N
         source_delivery_id=verified.manifest.delivery_id,
         bundle_sha256=verified.archive_sha256,
         bundle_size_bytes=verified.archive_size,
-        signing_key_fingerprint=verified.signing_key_fingerprint,
         verified_at=datetime.now(UTC),
         artifacts=[],
     )
@@ -188,7 +186,6 @@ def test_old_persisted_preview_shape_remains_readable() -> None:
             "source_delivery_id": "DELIVERY-20260914-LEGACY1",
             "bundle_sha256": "a" * 64,
             "bundle_size_bytes": 100,
-            "signing_key_fingerprint": "b" * 64,
             "verified_at": "2026-09-14T05:30:00Z",
             "artifacts": [],
         }
@@ -221,7 +218,6 @@ def test_verified_nexus_source_provenance_is_shown_not_mislabeled_harbor(
         }),
         archive_sha256=verified.archive_sha256,
         archive_size=verified.archive_size,
-        signing_key_fingerprint=verified.signing_key_fingerprint,
     )
     orchestrator = object.__new__(ImportPreviewProjectionOrchestrator)
     orchestrator.settings = SimpleNamespace(import_allow_overwrite=False)
@@ -243,7 +239,6 @@ def test_verified_nexus_source_provenance_is_shown_not_mislabeled_harbor(
         source_delivery_id=verified.manifest.delivery_id,
         bundle_sha256=verified.archive_sha256,
         bundle_size_bytes=verified.archive_size,
-        signing_key_fingerprint=verified.signing_key_fingerprint,
         verified_at=datetime.now(UTC),
         artifacts=[],
     )

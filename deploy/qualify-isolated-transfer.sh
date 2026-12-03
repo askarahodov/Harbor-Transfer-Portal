@@ -122,10 +122,10 @@ if docker ps -a --format '{{.Names}}' | grep -F "$SOURCE_PROJECT" >/dev/null; th
   fail 'SOURCE project still has containers after physical-transfer boundary'
 fi
 
-# Bundle v2 (unsigned) publishes archive + sidecar, plus the two trust packages
-# and the out-of-band fingerprint fixture; no signed handoff is produced.
+# Bundle v2 (unsigned) publishes archive + readiness sidecar only. There is no
+# signing key, trust package or out-of-band fingerprint in the 2.0 delivery.
 file_count=$(find "$SOURCE_OUT" -maxdepth 1 -type f | wc -l | tr -d ' ')
-[ "$file_count" = 5 ] || fail "SOURCE exported unexpected file count: $file_count"
+[ "$file_count" = 2 ] || fail "SOURCE exported unexpected file count: $file_count"
 archive=$(find "$SOURCE_OUT" -maxdepth 1 -type f -name '*.htp.tar.gz' -print)
 [ -n "$archive" ] || fail 'SOURCE did not produce transfer bundle'
 archive_base=$(basename "$archive")
@@ -133,17 +133,9 @@ archive_base=$(basename "$archive")
 delivery_id=${archive_base%.htp.tar.gz}
 [ ! -e "$SOURCE_OUT/$delivery_id.htp-handoff.json" ] \
   || fail 'unsigned Bundle v2 must not produce a signed handoff'
-bootstrap_trust="$SOURCE_OUT/bootstrap.htp-trust.tar.gz"
-rotation_trust="$SOURCE_OUT/rotation.htp-trust.tar.gz"
-fingerprint_file="$SOURCE_OUT/source-fingerprint.out-of-band.txt"
-[ -f "$bootstrap_trust" ] || fail 'SOURCE did not produce bootstrap trust package'
-[ -f "$rotation_trust" ] || fail 'SOURCE did not produce rotation trust package'
-[ -f "$fingerprint_file" ] || fail 'SOURCE did not produce out-of-band fingerprint fixture'
-expected_fingerprint=$(tr -d '\r\n' < "$fingerprint_file")
-case "$expected_fingerprint" in
-  sha256:????????????????????????????????????????????????????????????????) ;;
-  *) fail 'SOURCE produced invalid out-of-band fingerprint' ;;
-esac
+[ ! -e "$SOURCE_OUT/bootstrap.htp-trust.tar.gz" ] || fail 'unsigned Bundle v2 must not produce trust packages'
+[ ! -e "$SOURCE_OUT/rotation.htp-trust.tar.gz" ] || fail 'unsigned Bundle v2 must not produce trust packages'
+[ ! -e "$SOURCE_OUT/source-fingerprint.out-of-band.txt" ] || fail 'unsigned Bundle v2 must not produce a signing fingerprint'
 
 # Publication files keep their production ownership/mode. The physical transport
 # is a no-network copier that can read UID 10001-owned 0440 files without changing
@@ -159,22 +151,17 @@ docker run --rm \
   -c 'set -eu
       cp "/source/$HTP_BUNDLE_NAME" "/physical/$HTP_BUNDLE_NAME"
       cp "/source/$HTP_BUNDLE_NAME.sha256" "/physical/$HTP_BUNDLE_NAME.sha256"
-      cp /source/bootstrap.htp-trust.tar.gz /physical/bootstrap.htp-trust.tar.gz
-      cp /source/rotation.htp-trust.tar.gz /physical/rotation.htp-trust.tar.gz
-      chmod 0444         "/physical/$HTP_BUNDLE_NAME"         "/physical/$HTP_BUNDLE_NAME.sha256"         /physical/bootstrap.htp-trust.tar.gz         /physical/rotation.htp-trust.tar.gz'
+      chmod 0444         "/physical/$HTP_BUNDLE_NAME"         "/physical/$HTP_BUNDLE_NAME.sha256"'
 
 physical_count=$(find "$PHYSICAL" -maxdepth 1 -type f | wc -l | tr -d ' ')
-[ "$physical_count" = 4 ] \
-  || fail 'physical transfer contains files outside bundle/sidecar/two trust packages'
-[ ! -e "$PHYSICAL/source-fingerprint.out-of-band.txt" ] \
-  || fail 'out-of-band SOURCE fingerprint leaked onto physical media'
+[ "$physical_count" = 2 ] \
+  || fail 'physical transfer contains files outside the unsigned bundle/sidecar pair'
 
 printf 'TARGET phase: SOURCE is gone; importing only physically copied material...\n'
 set +e
 HTP_ACCEPTANCE_IMAGE="$ACCEPTANCE_IMAGE" \
   HTP_REGISTRY_IMAGE="$REGISTRY_IMAGE" \
   HTP_TRANSFER_DIR="$PHYSICAL" \
-  HTP_ACCEPTANCE_EXPECTED_FINGERPRINT="$expected_fingerprint" \
   docker compose -p "$TARGET_PROJECT" -f "$COMPOSE" --profile target \
   up --abort-on-container-exit --exit-code-from target-runner target-runner
 target_run_status=$?

@@ -11,8 +11,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.config import PortalContour, Settings
 from app.db.base import Base
@@ -124,30 +122,7 @@ class FakeHelmService:
         )
 
 
-def _write_keys(tmp_path: Path) -> tuple[Path, Path]:
-    private_key = Ed25519PrivateKey.generate()
-    private_path = tmp_path / "keys" / "source-private.pem"
-    trusted_dir = tmp_path / "keys" / "trusted"
-    private_path.parent.mkdir(parents=True, exist_ok=True)
-    trusted_dir.mkdir(parents=True, exist_ok=True)
-    private_path.write_bytes(
-        private_key.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.PKCS8,
-            encryption_algorithm=serialization.NoEncryption(),
-        )
-    )
-    os.chmod(private_path, 0o600)
-    (trusted_dir / "source.pem").write_bytes(
-        private_key.public_key().public_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PublicFormat.SubjectPublicKeyInfo,
-        )
-    )
-    return private_path, trusted_dir
-
-
-def _build_bundle(tmp_path: Path, private_key: Path, trusted_dir: Path):  # type: ignore[no-untyped-def]
+def _build_bundle(tmp_path: Path):  # type: ignore[no-untyped-def]
     data = tmp_path / "source" / "data"
     image = data / "export" / "image"
     (image / "blobs" / "sha256").mkdir(parents=True, exist_ok=True)
@@ -168,8 +143,6 @@ def _build_bundle(tmp_path: Path, private_key: Path, trusted_dir: Path):  # type
         bundle_temp_root=data / "tmp" / "bundles",
         bundle_outgoing_root=data / "outgoing",
         bundle_extract_root=data / "verified",
-        bundle_signing_private_key_file=private_key,
-        bundle_trusted_public_keys_dir=trusted_dir,
         bundle_max_archive_bytes=20 * 1024 * 1024,
         bundle_max_extracted_bytes=20 * 1024 * 1024,
         bundle_max_member_count=1000,
@@ -206,7 +179,6 @@ def _build_bundle(tmp_path: Path, private_key: Path, trusted_dir: Path):  # type
 
 def _target_environment(
     tmp_path: Path,
-    trusted_dir: Path,
     *,
     image_state: TargetState = TargetState.ABSENT,
     helm_state: HelmTargetState = HelmTargetState.ABSENT,
@@ -230,7 +202,6 @@ def _target_environment(
         bundle_temp_root=data / "tmp" / "bundles",
         bundle_outgoing_root=data / "outgoing",
         bundle_extract_root=data / "incoming" / "verified",
-        bundle_trusted_public_keys_dir=trusted_dir,
         import_discovery_root=data / "incoming",
         import_staging_root=data / "incoming" / "staged",
         import_receipt_root=data / "receipts" / "imports",
@@ -283,11 +254,9 @@ async def _upload_and_preview(
 
 
 def test_signed_mixed_bundle_imports_and_writes_receipt(tmp_path: Path) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
+    bundle = _build_bundle(tmp_path)
     settings, manager, skopeo, helm, orchestrator = _target_environment(
         tmp_path,
-        trusted_dir,
     )
 
     async def scenario() -> int:
@@ -339,9 +308,8 @@ def test_signed_mixed_bundle_imports_and_writes_receipt(tmp_path: Path) -> None:
 def test_cancel_waits_for_extraction_thread(
     tmp_path: Path, shutdown: bool, fail_verification: bool
 ) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
-    settings, manager, skopeo, helm, orchestrator = _target_environment(tmp_path, trusted_dir)
+    bundle = _build_bundle(tmp_path)
+    settings, manager, skopeo, helm, orchestrator = _target_environment(tmp_path)
     settings.operation_shutdown_timeout_seconds = 0.01
     started = threading.Event()
     release = threading.Event()
@@ -401,9 +369,8 @@ def test_cancel_waits_for_extraction_thread(
 
 
 def test_loop_task_cancellation_does_not_abandon_extraction(tmp_path: Path) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
-    settings, manager, skopeo, helm, orchestrator = _target_environment(tmp_path, trusted_dir)
+    bundle = _build_bundle(tmp_path)
+    settings, manager, skopeo, helm, orchestrator = _target_environment(tmp_path)
     started = threading.Event()
     release = threading.Event()
 
@@ -457,11 +424,9 @@ def test_loop_task_cancellation_does_not_abandon_extraction(tmp_path: Path) -> N
 def test_success_cleanup_keeps_bundle_while_shared_ready_retry_exists(
     tmp_path: Path,
 ) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
+    bundle = _build_bundle(tmp_path)
     settings, manager, _skopeo, _helm, orchestrator = _target_environment(
         tmp_path,
-        trusted_dir,
     )
 
     async def scenario() -> tuple[int, int, str]:
@@ -515,11 +480,9 @@ def test_success_cleanup_keeps_bundle_while_shared_ready_retry_exists(
 
 
 def test_same_artifacts_are_skipped_idempotently(tmp_path: Path) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
+    bundle = _build_bundle(tmp_path)
     _settings, manager, skopeo, helm, orchestrator = _target_environment(
         tmp_path,
-        trusted_dir,
         image_state=TargetState.SAME_DIGEST,
         helm_state=HelmTargetState.SAME_DIGEST,
     )
@@ -549,11 +512,9 @@ def test_same_artifacts_are_skipped_idempotently(tmp_path: Path) -> None:
 
 
 def test_skip_conflicts_imports_only_missing_artifacts_and_completes(tmp_path: Path) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
+    bundle = _build_bundle(tmp_path)
     _settings, manager, skopeo, helm, orchestrator = _target_environment(
         tmp_path,
-        trusted_dir,
         image_state=TargetState.CONFLICTING_DIGEST,
         helm_state=HelmTargetState.ABSENT,
     )
@@ -601,11 +562,9 @@ def test_skip_conflicts_imports_only_missing_artifacts_and_completes(tmp_path: P
 
 
 def test_conflict_policy_rejects_skip_and_overwrite_together(tmp_path: Path) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
+    bundle = _build_bundle(tmp_path)
     _settings, manager, _skopeo, _helm, orchestrator = _target_environment(
         tmp_path,
-        trusted_dir,
         image_state=TargetState.CONFLICTING_DIGEST,
         allow_overwrite=True,
     )
@@ -630,11 +589,9 @@ def test_conflict_policy_rejects_skip_and_overwrite_together(tmp_path: Path) -> 
 
 
 def test_conflict_is_blocked_and_overwrite_requires_server_policy(tmp_path: Path) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
+    bundle = _build_bundle(tmp_path)
     _settings, manager, _skopeo, _helm, orchestrator = _target_environment(
         tmp_path,
-        trusted_dir,
         image_state=TargetState.CONFLICTING_DIGEST,
     )
 
@@ -664,11 +621,9 @@ def test_conflict_is_blocked_and_overwrite_requires_server_policy(tmp_path: Path
 
 
 def test_explicit_overwrite_reaches_image_and_helm_adapters(tmp_path: Path) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
+    bundle = _build_bundle(tmp_path)
     _settings, manager, skopeo, helm, orchestrator = _target_environment(
         tmp_path,
-        trusted_dir,
         image_state=TargetState.CONFLICTING_DIGEST,
         helm_state=HelmTargetState.CONFLICTING_DIGEST,
         allow_overwrite=True,
@@ -699,10 +654,8 @@ def test_explicit_overwrite_reaches_image_and_helm_adapters(tmp_path: Path) -> N
 
 
 def test_invalid_bundle_is_rejected_before_target_inspection(tmp_path: Path) -> None:
-    _private_key, trusted_dir = _write_keys(tmp_path)
     settings, manager, skopeo, helm, orchestrator = _target_environment(
         tmp_path,
-        trusted_dir,
     )
 
     async def scenario() -> int:
@@ -720,10 +673,8 @@ def test_invalid_bundle_is_rejected_before_target_inspection(tmp_path: Path) -> 
 
 
 def test_streaming_upload_limit_cleans_partial_file(tmp_path: Path) -> None:
-    _private_key, trusted_dir = _write_keys(tmp_path)
     settings, _manager, _skopeo, _helm, orchestrator = _target_environment(
         tmp_path,
-        trusted_dir,
         max_upload_bytes=5,
     )
 
@@ -746,9 +697,8 @@ def test_streaming_upload_limit_cleans_partial_file(tmp_path: Path) -> None:
 def test_upload_rechecks_disk_reserve_between_chunks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _private_key, trusted_dir = _write_keys(tmp_path)
     settings, _manager, _skopeo, _helm, orchestrator = _target_environment(
-        tmp_path, trusted_dir
+        tmp_path
     )
     settings.operation_disk_reserve_bytes = 10
     free = iter((20, 20, 11))
@@ -775,9 +725,8 @@ def test_upload_rechecks_disk_reserve_between_chunks(
 def test_parallel_uploads_do_not_consume_same_observed_disk_space(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _private_key, trusted_dir = _write_keys(tmp_path)
     settings, _manager, _skopeo, _helm, orchestrator = _target_environment(
-        tmp_path, trusted_dir
+        tmp_path
     )
     settings.operation_disk_reserve_bytes = 5
 
@@ -845,9 +794,8 @@ def test_parallel_uploads_do_not_consume_same_observed_disk_space(
 
 
 def test_cancelled_upload_removes_partial_staging(tmp_path: Path) -> None:
-    _private_key, trusted_dir = _write_keys(tmp_path)
     settings, _manager, _skopeo, _helm, orchestrator = _target_environment(
-        tmp_path, trusted_dir
+        tmp_path
     )
 
     async def scenario() -> None:
@@ -879,9 +827,8 @@ def test_cancelled_upload_removes_partial_staging(tmp_path: Path) -> None:
 def test_upload_maps_disk_write_error_and_cleans_staging(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_number: int
 ) -> None:
-    _private_key, trusted_dir = _write_keys(tmp_path)
     settings, _manager, _skopeo, _helm, orchestrator = _target_environment(
-        tmp_path, trusted_dir
+        tmp_path
     )
 
     def fail_fsync(_fd: int) -> None:
@@ -904,11 +851,9 @@ def test_upload_maps_disk_write_error_and_cleans_staging(
 
 
 def test_bundle_change_after_preview_fails_before_import(tmp_path: Path) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
+    bundle = _build_bundle(tmp_path)
     settings, manager, skopeo, helm, orchestrator = _target_environment(
         tmp_path,
-        trusted_dir,
     )
 
     async def scenario() -> int:
@@ -941,11 +886,9 @@ def test_bundle_change_after_preview_fails_before_import(tmp_path: Path) -> None
 
 
 def test_post_import_digest_mismatch_fails_operation_and_receipt(tmp_path: Path) -> None:
-    private_key, trusted_dir = _write_keys(tmp_path)
-    bundle = _build_bundle(tmp_path, private_key, trusted_dir)
+    bundle = _build_bundle(tmp_path)
     _settings, manager, _skopeo, _helm, orchestrator = _target_environment(
         tmp_path,
-        trusted_dir,
         fail_image_import=True,
     )
 
@@ -979,10 +922,8 @@ def test_post_import_digest_mismatch_fails_operation_and_receipt(tmp_path: Path)
 
 
 def test_source_contour_rejects_import_intake(tmp_path: Path) -> None:
-    _private_key, trusted_dir = _write_keys(tmp_path)
     _settings, _manager, _skopeo, _helm, orchestrator = _target_environment(
         tmp_path,
-        trusted_dir,
         contour=PortalContour.SOURCE,
     )
 

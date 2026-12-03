@@ -46,7 +46,7 @@ describe('import destination API contract', () => {
   })
 
 
-  it('binds browser physical handoff metadata to the raw bundle upload', async () => {
+  it('binds browser delivery sidecar to the raw bundle upload without any handoff', async () => {
     const post = vi.spyOn(apiClient, 'post').mockResolvedValue({
       data: { operation_id: 7, status: 'UPLOADED', intake_mode: 'upload' },
     })
@@ -57,22 +57,24 @@ describe('import destination API contract', () => {
     const sidecar = new File(['sidecar'], `${delivery}.htp.tar.gz.sha256`, {
       type: 'text/plain',
     })
-    const handoff = new File(['handoff'], `${delivery}.htp-handoff.json`, {
-      type: 'application/json',
-    })
-
-    await uploadImportBundle(bundle, undefined, { sidecar, handoff }, 'profile-target')
+    await uploadImportBundle(bundle, undefined, { bundle, sidecar }, 'profile-target')
 
     expect(post).toHaveBeenCalledOnce()
     expect(post.mock.calls[0]?.[0]).toBe('/imports/upload')
     expect(post.mock.calls[0]?.[1]).toBe(bundle)
     expect(post.mock.calls[0]?.[2]).toEqual(
       expect.objectContaining({
+        headers: expect.not.objectContaining({
+          'X-HTP-Handoff-Base64': expect.anything(),
+        }),
+      }),
+    )
+    expect(post.mock.calls[0]?.[2]).toEqual(
+      expect.objectContaining({
         headers: expect.objectContaining({
           'Content-Type': 'application/gzip',
           'X-HTP-Bundle-Filename': bundle.name,
           'X-HTP-Sidecar-Base64': btoa('sidecar'),
-          'X-HTP-Handoff-Base64': btoa('handoff'),
         }),
         params: { profile_id: 'profile-target' },
         timeout: 0,

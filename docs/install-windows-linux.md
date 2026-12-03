@@ -36,7 +36,7 @@ Launcher сначала проверяет Git, Docker Engine в Linux mode и C
 
 При настройках по умолчанию откройте **http://127.0.0.1:8080/** и **http://127.0.0.1:8080/docs/**. Если база пустая, временно войдите `admin/admin` и **немедленно установите новый пароль длиной не менее 12 символов**: без смены пароля защищённые операции недоступны. Не открывайте bootstrap HTTP во внешнюю сеть; для браузера с удалённого компьютера настройте одобренный HTTPS reverse proxy.
 
-Через **Настройки** задайте только локальные для этого контура Harbor/Nexus profiles, CA, credentials и signing/trust keys. `HARBOR_URL` в `.env.example` — placeholder, не действующий registry.
+Через **Настройки** задайте только локальные для этого контура Harbor/Nexus profiles, CA и credentials. Signing/trust ключи в 2.0 не требуются. `HARBOR_URL` в `.env.example` — placeholder, не действующий registry.
 
 ## 3. Дальнейшие команды
 
@@ -85,7 +85,7 @@ PORTAL_CONTOUR=SOURCE
 | Health не становится healthy за 180 с | Проверить `docker compose ps`, последние backend/frontend logs, место для volume, migrations, ожидание registry; устранить проблему и повторить `start` |
 | `containerd failed to stat parent` | Повреждённый Docker layer/cache на **конкретном host**, не подтверждённый дефект Portal. Сначала изучить Docker Desktop disk / daemon logs. Избегать массового `system prune --volumes`, `down -v` или удаления работающих images/volumes; адресно чинить только изолированный RC после резервной копии |
 
-**Не публикуйте логи с credentials**, весь `.env`, JWT или signing keys. Не отключайте TLS или ACL ради восстановления сборки. См. [Troubleshooting](troubleshooting.md) и [Development](development.md).
+**Не публикуйте логи с credentials**, весь `.env` или JWT. Не отключайте TLS или ACL ради восстановления сборки. См. [Troubleshooting](troubleshooting.md) и [Development](development.md).
 
 ## 6. Быстрый диагностический маршрут при сбое установки
 

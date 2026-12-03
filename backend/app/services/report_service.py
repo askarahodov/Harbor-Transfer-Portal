@@ -441,14 +441,8 @@ def _source_metadata_rows(operation: Operation) -> list[tuple[str, object]]:
             preview = {}
 
     source_delivery = operation.source_delivery_id or preview.get("source_delivery_id") or "—"
-    fingerprint = (
-        operation.bundle_signing_key_fingerprint
-        or preview.get("signing_key_fingerprint")
-        or "—"
-    )
     rows: list[tuple[str, object]] = [
         ("SOURCE delivery", source_delivery),
-        ("Signing key fingerprint", fingerprint),
     ]
     for label, key in (
         ("SOURCE Harbor", "source_harbor"),
@@ -461,11 +455,17 @@ def _source_metadata_rows(operation: Operation) -> list[tuple[str, object]]:
             rows.append((label, preview[key]))
     for label, key in (
         ("Checksum verification", "checksum_verified"),
-        ("Signature verification", "signature_verified"),
         ("Schema verification", "schema_verified"),
     ):
         if key in preview:
             rows.append((label, "verified" if preview[key] is True else "not verified"))
+    # Legacy (1.x) previews still carry a signer fingerprint. Surface it only
+    # when present so the historical record stays complete and clearly legacy.
+    legacy_fingerprint = operation.legacy_bundle_signing_key_fingerprint or preview.get(
+        "signing_key_fingerprint"
+    )
+    if legacy_fingerprint:
+        rows.append(("Legacy signing key fingerprint", legacy_fingerprint))
     return rows
 
 

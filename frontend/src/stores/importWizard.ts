@@ -13,7 +13,7 @@ import {
   prepareImportRetry,
   uploadImportBundle,
   type ApiErrorInfo,
-  type BrowserPhysicalHandoffFiles,
+  type BrowserDeliveryFiles,
   type ImportDestinationPlan,
   type ImportDestinationPlanRequest,
   type ImportIntake,
@@ -490,17 +490,15 @@ export const useImportWizardStore = defineStore('import-wizard', () => {
     }
   }
 
-  async function uploadPhysicalHandoff(files: BrowserPhysicalHandoffFiles): Promise<boolean> {
-    const { bundle, sidecar, handoff } = files
-    const deliveryId = bundle.name.replace(/\.htp\.tar\.gz$/, '')
+  async function uploadDeliveryFiles(files: BrowserDeliveryFiles): Promise<boolean> {
+    const { bundle, sidecar } = files
     if (
       !bundle.name.endsWith('.htp.tar.gz') ||
-      sidecar.name !== `${bundle.name}.sha256` ||
-      handoff.name !== `${deliveryId}.htp-handoff.json`
+      sidecar.name !== `${bundle.name}.sha256`
     ) {
       error.value = {
-        code: 'handoff_browser_files_mismatch',
-        message: 'Выберите bundle, matching .sha256 и .htp-handoff.json одного Delivery ID.',
+        code: 'delivery_browser_files_mismatch',
+        message: 'Выберите bundle и matching .htp.tar.gz.sha256 одной delivery.',
       }
       return false
     }
@@ -526,7 +524,7 @@ export const useImportWizardStore = defineStore('import-wizard', () => {
         (loaded, total) => {
           uploadProgress.value = { loaded, total: total ?? bundle.size }
         },
-        { sidecar, handoff },
+        { bundle, sidecar },
         profileId,
       )
       await selectOperation(intake.operation_id)
@@ -751,7 +749,7 @@ export const useImportWizardStore = defineStore('import-wizard', () => {
     loadHarborProfiles,
     selectHarborProfile,
     upload,
-    uploadPhysicalHandoff,
+    uploadDeliveryFiles,
     discover,
     selectOperation,
     validateDestinationPlan,

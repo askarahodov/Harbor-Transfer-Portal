@@ -171,12 +171,12 @@ Harbor TARGET
 - SOURCE и TARGET не требуют прямого portal-to-portal или Harbor-to-Harbor соединения.
 - Полученный bundle считается недоверенным до успешной проверки на TARGET.
 - Bundle v2 (2.0) использует per-artifact SHA-256 для контроля целостности относительно `manifest.json`; это **не** подтверждает подлинность источника.
-- Signed handoff/Ed25519 относятся к legacy Bundle v1 и в формате 2.0 не используются (выводятся в #636).
+- Signed handoff/Ed25519 и управление trust-ключами удалены в 2.0 (#636); подписанный Bundle v1 отклоняется ошибкой `legacy_bundle_unsupported`, история сохраняется как legacy/audit metadata.
 - Конфликт не приводит к неявной перезаписи target artifact.
-- Credentials, JWT secrets и signing private keys не включаются в bundle/handoff и не должны храниться в Git.
+- Credentials, JWT secrets и любые ключи не включаются в bundle и не должны храниться в Git.
 - Уже созданная transfer operation привязана к immutable Harbor profile snapshot и не «переезжает» на другой registry при изменении Settings.
 
-Подробнее: [модель безопасности](docs/security.md), [Harbor profiles](docs/harbor-profiles.md), [Physical handoff](docs/physical-handoff.md), [Bundle v2](docs/offline-bundle-v2.md) и [Offline Bundle v1 (legacy)](docs/offline-bundle-v1.md).
+Подробнее: [модель безопасности](docs/security.md), [Harbor profiles](docs/harbor-profiles.md), [Bundle v2](docs/offline-bundle-v2.md) и [Offline Bundle v1 (legacy)](docs/offline-bundle-v1.md).
 
 ## Документация
 
@@ -186,7 +186,7 @@ Harbor TARGET
 | Пользовательский transfer flow | [User guide](docs/user-guide.md) |
 | Установка и эксплуатация | [Offline guide](deploy/offline/README.md), [Admin guide](docs/admin-guide.md) |
 | Harbor profiles | [Harbor profiles](docs/harbor-profiles.md), [Settings](docs/settings.md) |
-| Runtime SOURCE/TARGET и ключи | [Runtime mode](docs/runtime-mode.md), [Key management](docs/key-management.md) |
+| Runtime SOURCE/TARGET | [Runtime mode](docs/runtime-mode.md) |
 | Архитектура и разработка | [Windows/Linux development](docs/development.md), [карта документации](docs/README.md), [Architecture](docs/architecture.md), [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Тестирование и CI | [Testing](docs/testing.md) |
 | Релиз | [Release notes v1.1.4 (опубликован)](docs/release-notes-v1.1.4.md), [Release notes v1.1.3](docs/release-notes-v1.1.3.md), [Release notes v1.1.2](docs/release-notes-v1.1.2.md), [Release notes v1.1.1](docs/release-notes-v1.1.1.md), [Release notes v1.1.0](docs/release-notes-v1.1.0.md), [Release notes v1.0.0](docs/release-notes-v1.0.0.md), [шаблоны приёмки](docs/acceptance-evidence-templates.md), [CHANGELOG.md](CHANGELOG.md) |

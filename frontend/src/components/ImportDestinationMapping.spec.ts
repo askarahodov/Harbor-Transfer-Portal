@@ -54,7 +54,6 @@ function preview(): ImportPreview {
     source_delivery_id: 'DELIVERY-20260915-MIXED01',
     bundle_sha256: 'c'.repeat(64),
     bundle_size_bytes: 8192,
-    signing_key_fingerprint: 'd'.repeat(64),
     verified_at: '2026-09-15T08:01:00Z',
     bundle_filename: 'mixed.htp.tar.gz',
     intake_mode: 'upload',

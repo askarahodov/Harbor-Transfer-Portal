@@ -56,7 +56,6 @@ from app.services.import_bundle_storage import (
     resolve_persisted_bundle_paths,
 )
 from app.services.import_persistence import ImportOperationPersistence
-from app.services.key_management import KeyManagementError, KeyManagementService
 from app.services.nexus_helm_http import NexusHelmAdapter
 from app.services.nexus_service import NexusServiceError
 from app.services.operation_manager import (
@@ -160,7 +159,6 @@ class ImportOrchestrator:
         actor_username: str,
         bundle_filename: str | None = None,
         sidecar_payload: bytes | None = None,
-        handoff_payload: bytes | None = None,
         harbor_profile_id: str | None = None,
     ) -> ImportIntakeResult:
         self._require_target()
@@ -184,13 +182,6 @@ class ImportOrchestrator:
                     "Недостаточно свободного места для import intake",
                 ) from exc
             raise
-        browser_handoff = sidecar_payload is not None or handoff_payload is not None
-        if browser_handoff and (sidecar_payload is None or handoff_payload is None):
-            shutil.rmtree(storage_dir, ignore_errors=True)
-            raise ImportOrchestrationError(
-                "handoff_browser_files_incomplete",
-                "Browser intake требует bundle, .sha256 и signed handoff вместе",
-            )
         filename = bundle_filename or "bundle.htp.tar.gz"
         if Path(filename).name != filename or not filename.endswith(".htp.tar.gz"):
             shutil.rmtree(storage_dir, ignore_errors=True)
@@ -227,18 +218,12 @@ class ImportOrchestrator:
                 raise ImportOrchestrationError("import_upload_empty", "Upload не содержит bundle")
             os.replace(temporary, archive)
 
-            if browser_handoff:
-                # Bundle v2 is unsigned: only the readiness .sha256 sidecar is a
-                # legitimate companion. A legacy signed handoff is rejected with
-                # the typed legacy error rather than trusted.
+            if sidecar_payload is not None:
+                # Bundle v2 is unsigned: the readiness .sha256 sidecar is the
+                # only browser companion. Signed Bundle v1 handoffs no longer
+                # exist in the 2.0 delivery.
                 sidecar = storage_dir / f"{filename}.sha256"
-                if handoff_payload:
-                    raise ImportOrchestrationError(
-                        LEGACY_BUNDLE_UNSUPPORTED_CODE,
-                        "Signed physical handoff из Bundle v1 не поддерживается "
-                        "Portal 2.0; повторите экспорт из SOURCE с Bundle v2",
-                    )
-                self._write_browser_metadata(sidecar, sidecar_payload or b"")
+                self._write_browser_metadata(sidecar, sidecar_payload)
 
             self._fsync_directory(storage_dir)
             operation_id = self._create_intake_operation(
@@ -393,10 +378,6 @@ class ImportOrchestrator:
                 )
             self._assert_operation_profile(operation)
             preview = ImportPreviewResponse.model_validate_json(operation.import_preview_json)
-            if preview.signing_key_fingerprint:
-                # Only legacy signed previews carry a signer; Bundle v2 is
-                # unsigned and never re-checks trust on import start.
-                self._require_preview_signer_trusted(preview)
 
             unresolved = [
                 item
@@ -447,24 +428,6 @@ class ImportOrchestrator:
             )
         except OperationManagerError as exc:
             raise ImportOrchestrationError(exc.code, exc.message) from exc
-
-    def _require_preview_signer_trusted(
-        self,
-        preview: ImportPreviewResponse,
-    ) -> None:
-        try:
-            trusted = {
-                item.fingerprint
-                for item in KeyManagementService(self.settings).list_trusted_keys()
-                if item.enabled
-            }
-        except KeyManagementError as exc:
-            raise ImportOrchestrationError(exc.code, exc.message) from exc
-        if preview.signing_key_fingerprint not in trusted:
-            raise ImportOrchestrationError(
-                "import_signing_key_untrusted",
-                "SOURCE signing identity из verified preview больше не trusted/enabled",
-            )
 
     def _submit_preview(self, operation_id: int) -> None:
         try:
@@ -543,7 +506,6 @@ class ImportOrchestrator:
             source_delivery_id=verified.manifest.delivery_id,
             bundle_sha256=verified.archive_sha256,
             bundle_size_bytes=verified.archive_size,
-            signing_key_fingerprint="",
             bundle_format=verified.schema_version,
             artifact_integrity=[
                 ImportArtifactIntegrityResponse(
@@ -1004,7 +966,7 @@ class ImportOrchestrator:
         if not payload or len(payload) > self.settings.bundle_max_metadata_bytes:
             raise ImportOrchestrationError(
                 "handoff_size_invalid",
-                "Browser handoff metadata пусты или превышают допустимый limit",
+                "Browser .sha256 sidecar пуст или превышает допустимый limit",
             )
         try:
             with path.open("xb") as handle:
@@ -1015,7 +977,7 @@ class ImportOrchestrator:
         except OSError as exc:
             raise ImportOrchestrationError(
                 "handoff_file_invalid",
-                "Не удалось сохранить browser handoff metadata",
+                "Не удалось сохранить browser .sha256 sidecar",
             ) from exc
 
     async def _wait_for_abandoned_verification(

@@ -51,4 +51,4 @@ Portal не заявляет устранение этого ограничен�
 
 ## Audit/receipt
 
-Audit и receipt сохраняют `plan_id`, `plan_hash`, bundle SHA-256, source identity и фактические final TARGET references. Credentials, auth material и private signing keys в destination plan/audit/receipt не записываются.
+Audit и receipt сохраняют `plan_id`, `plan_hash`, bundle SHA-256, source identity и фактические final TARGET references. Credentials и auth material в destination plan/audit/receipt не записываются.

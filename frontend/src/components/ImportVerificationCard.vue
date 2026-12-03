@@ -60,15 +60,8 @@ const emit = defineEmits<{
         <CheckCircle2 v-if="preview?.schema_verified" :size="20" aria-hidden="true" />
         <RefreshCw v-else-if="operation.status === 'VERIFYING'" :size="20" aria-hidden="true" />
         <XCircle v-else-if="operation.status === 'REJECTED'" :size="20" aria-hidden="true" />
-        <span>Bundle v1 schema/canonical manifest</span>
+        <span>Bundle v2 canonical manifest</span>
         <strong>{{ preview?.schema_verified ? 'совместима' : operation.status === 'VERIFYING' ? 'проверяется' : 'не подтверждена' }}</strong>
-      </div>
-      <div class="verification-row">
-        <CheckCircle2 v-if="preview?.signature_verified" :size="20" aria-hidden="true" />
-        <RefreshCw v-else-if="operation.status === 'VERIFYING'" :size="20" aria-hidden="true" />
-        <XCircle v-else-if="operation.status === 'REJECTED'" :size="20" aria-hidden="true" />
-        <span>Ed25519 signature trust</span>
-        <strong>{{ preview?.signature_verified ? 'подпись доверена' : operation.status === 'VERIFYING' ? 'проверяется' : 'не подтверждена' }}</strong>
       </div>
     </div>
 

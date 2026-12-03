@@ -33,7 +33,7 @@ def _operation(
             handoff_filename=f"{delivery_id}.htp-handoff.json",
             handoff_sha256="b" * 64,
             handoff_size_bytes=12,
-            bundle_signing_key_fingerprint="sha256:" + "c" * 64,
+            legacy_bundle_signing_key_fingerprint="sha256:" + "c" * 64,
         )
         session.add(operation)
         session.commit()
@@ -91,9 +91,9 @@ def test_startup_cleanup_removes_only_non_completed_export_publications(tmp_path
         assert failed.bundle_filename is None
         assert failed.bundle_sha256 is None
         assert failed.bundle_size_bytes is None
-        assert failed.handoff_filename is None
-        assert failed.handoff_sha256 is None
-        assert failed.handoff_size_bytes is None
-        assert failed.bundle_signing_key_fingerprint is None
+        # Legacy signing/handoff columns are audit history and stay intact.
+        assert failed.handoff_filename == f"{failed_delivery}.htp-handoff.json"
+        assert failed.handoff_sha256 == "b" * 64
+        assert failed.legacy_bundle_signing_key_fingerprint == "sha256:" + "c" * 64
         assert completed.bundle_filename == f"{completed_delivery}.htp.tar.gz"
         assert completed.handoff_filename == f"{completed_delivery}.htp-handoff.json"

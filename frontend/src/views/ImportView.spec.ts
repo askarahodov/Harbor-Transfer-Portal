@@ -54,7 +54,6 @@ function conflictPreview(): ImportPreview {
     source_delivery_id: 'DELIVERY-20260914-IMPORT01',
     bundle_sha256: 'c'.repeat(64),
     bundle_size_bytes: 8192,
-    signing_key_fingerprint: 'd'.repeat(64),
     verified_at: '2026-09-14T05:02:00Z',
     bundle_filename: 'delivery.htp.tar.gz',
     intake_mode: 'incoming',
@@ -293,12 +292,12 @@ describe('TARGET import wizard view', () => {
     const browserInput = wrapper.get('input[type="file"][multiple]')
     expect(browserInput.attributes('accept')).toContain('.htp.tar.gz')
     expect(browserInput.attributes('accept')).toContain('.sha256')
-    expect(browserInput.attributes('accept')).toContain('.htp-handoff.json')
+    expect(browserInput.attributes('accept')).not.toContain('handoff')
     const dropZone = wrapper.get('.drop-zone')
     expect(dropZone.attributes('tabindex')).toBe('0')
     expect(dropZone.attributes('role')).toBe('button')
     expect(dropZone.attributes('aria-describedby')).toBe('bundle-drop-help')
-    expect(wrapper.get('#bundle-drop-help').text()).toContain('.sha256 + .htp-handoff.json')
+    expect(wrapper.get('#bundle-drop-help').text()).toContain('.htp.tar.gz.sha256')
 
     await dropZone.trigger('keydown', { key: 'Enter' })
     await dropZone.trigger('keydown', { key: ' ' })
@@ -311,7 +310,7 @@ describe('TARGET import wizard view', () => {
   })
 
 
-  it('uploads bundle, sidecar and signed handoff together through browser intake', async () => {
+  it('uploads bundle and sidecar through browser intake without any handoff', async () => {
     const runtime = useRuntimeStore(pinia)
     runtime.setContour('TARGET')
     const upload = vi.spyOn(importsApi, 'uploadImportBundle').mockRejectedValue(
@@ -333,9 +332,38 @@ describe('TARGET import wizard view', () => {
     const sidecar = new File(['checksum'], `${delivery}.htp.tar.gz.sha256`, {
       type: 'text/plain',
     })
-    const handoff = new File(['{}'], `${delivery}.htp-handoff.json`, {
-      type: 'application/json',
+    const input = wrapper.get('input[type="file"][multiple]')
+    Object.defineProperty(input.element, 'files', {
+      configurable: true,
+      value: [bundle, sidecar],
     })
+    await input.trigger('change')
+    await flushPromises()
+
+    expect(upload).toHaveBeenCalledOnce()
+    expect(upload.mock.calls[0]?.[0]).toBe(bundle)
+    expect(upload.mock.calls[0]?.[2]).toEqual({ bundle, sidecar })
+    expect(wrapper.text()).toContain(bundle.name)
+    expect(wrapper.text()).toContain(sidecar.name)
+  })
+
+  it('rejects a selection that still includes a legacy handoff file', async () => {
+    const runtime = useRuntimeStore(pinia)
+    runtime.setContour('TARGET')
+    const upload = vi.spyOn(importsApi, 'uploadImportBundle')
+
+    const wrapper = mount(ImportView, {
+      global: {
+        plugins: [pinia],
+        stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      },
+    })
+    await flushPromises()
+
+    const delivery = 'DELIVERY-20260921-LEGACY1'
+    const bundle = new File(['bundle'], `${delivery}.htp.tar.gz`, { type: 'application/gzip' })
+    const sidecar = new File(['checksum'], `${delivery}.htp.tar.gz.sha256`, { type: 'text/plain' })
+    const handoff = new File(['{}'], `${delivery}.htp-handoff.json`, { type: 'application/json' })
     const input = wrapper.get('input[type="file"][multiple]')
     Object.defineProperty(input.element, 'files', {
       configurable: true,
@@ -344,26 +372,13 @@ describe('TARGET import wizard view', () => {
     await input.trigger('change')
     await flushPromises()
 
-    expect(upload).toHaveBeenCalledOnce()
-    expect(upload.mock.calls[0]?.[0]).toBe(bundle)
-    expect(upload.mock.calls[0]?.[2]).toEqual({ sidecar, handoff })
-    expect(wrapper.text()).toContain(bundle.name)
-    expect(wrapper.text()).toContain(sidecar.name)
-    expect(wrapper.text()).toContain(handoff.name)
+    expect(upload).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('ровно два файла')
   })
 
-  it('requires VERIFIED signed handoff before media discovery', async () => {
+  it('allows media discovery without any handoff verification', async () => {
     const runtime = useRuntimeStore(pinia)
     runtime.setContour('TARGET')
-    vi.spyOn(importsApi, 'verifyPhysicalHandoff').mockResolvedValue({
-      delivery_id: 'DELIVERY-20260921-HANDOFF1',
-      signing_key_fingerprint: `sha256:${'a'.repeat(64)}`,
-      bundle_sha256: 'b'.repeat(64),
-      bundle_size_bytes: 8192,
-      created_at: '2026-09-21T11:00:00Z',
-      created_by: 'source-operator',
-      verified: true,
-    })
     const discover = vi.spyOn(importsApi, 'discoverImportBundles').mockResolvedValue({
       operations: [],
     })
@@ -380,27 +395,9 @@ describe('TARGET import wizard view', () => {
       item.text().includes('Обнаружить готовые пакеты'),
     )
     expect(discoverButton).toBeDefined()
-    expect(discoverButton?.attributes('disabled')).toBeDefined()
-
-    const inputs = wrapper.findAll('input[type="file"]')
-    const handoff = inputs.find(
-      (item) =>
-        item.attributes('multiple') === undefined &&
-        item.attributes('accept')?.includes('.htp-handoff.json'),
-    )
-    expect(handoff).toBeDefined()
-    Object.defineProperty(handoff!.element, 'files', {
-      configurable: true,
-      value: [new File(['{}'], 'DELIVERY-20260921-HANDOFF1.htp-handoff.json', { type: 'application/json' })],
-    })
-    await handoff!.trigger('change')
-    await flushPromises()
-
-    expect(importsApi.verifyPhysicalHandoff).toHaveBeenCalledOnce()
-    expect(wrapper.text()).toContain('VERIFIED')
-    expect(wrapper.text()).toContain('source-operator')
-    expect(wrapper.text()).toContain('DELIVERY-20260921-HANDOFF1')
     expect(discoverButton?.attributes('disabled')).toBeUndefined()
+    // Only the browser delivery input remains; no handoff picker.
+    expect(wrapper.findAll('input[type="file"]')).toHaveLength(1)
 
     await discoverButton!.trigger('click')
     await flushPromises()

@@ -22,10 +22,10 @@
    не гарантируют полного списка Docker proxy/group.
 4. «Удалить» удаляет выбранный **конкретный тег**; повторное удаление не должно
    создавать дубликат, а другие теги с тем же digest должны сохраняться.
-5. Продолжите обычный SOURCE workflow: верификация → подписанный bundle →
-   архив, `.sha256` и `.htp-handoff.json` → физический перенос.
-   TARGET принимает bundle только после проверки доверенного ключа,
-   preview и destination plan. Изолированный RC не равен региональной приёмке.
+5. Продолжите обычный SOURCE workflow: верификация → unsigned Bundle v2 →
+   архив и `.htp.tar.gz.sha256` → физический перенос.
+   TARGET принимает bundle только после проверки структуры, canonical manifest,
+   per-artifact SHA-256, preview и destination plan. Изолированный RC не равен региональной приёмке.
 
 Подробности: [Nexus setup](nexus-setup.md),
 [сравнение возможностей](registry-comparison.md),
@@ -89,12 +89,12 @@ Frontend дополнительно скрывает неподходящие д
 Portal в SOURCE role
   → выбрать точные image/chart versions
   → проверить preview
-  → создать подписанный .htp.tar.gz
-  → скачать archive + .sha256 + signed .htp-handoff.json
-  → физически перенести все три файла
+  → создать unsigned Bundle v2 .htp.tar.gz
+  → скачать archive + .htp.tar.gz.sha256
+  → физически перенести оба файла
 Portal в принимающем контуре, TARGET role
-  → принять archive
-  → проверить schema/signature/checksums
+  → принять archive (+ sidecar)
+  → проверить структуру/canonical manifest/per-artifact SHA-256
   → увидеть NEW/SAME/CONFLICT/UNKNOWN/ERROR
   → подтвердить допустимое действие
   → импортировать
@@ -181,18 +181,16 @@ CREATED → VALIDATING → RUNNING → PACKAGING → VERIFYING → COMPLETED
 
 После `COMPLETED` для физического переноса используются:
 
-- **bundle** — archive вида `*.htp.tar.gz`;
-- **whole-file checksum** — `*.htp.tar.gz.sha256`;
-- **signed handoff** — `*.htp-handoff.json`.
+- **bundle** — archive вида `*.htp.tar.gz` (unsigned Bundle v2);
+- **whole-file checksum** — `*.htp.tar.gz.sha256` (readiness sidecar).
 
 Перед физическим переносом убедитесь, что:
 
-- скачаны **все три** файла одной delivery;
-- их Delivery ID совпадает;
-- archive не был переименован отдельно от sidecar/handoff;
+- скачаны **оба** файла одной delivery;
+- archive не был переименован отдельно от sidecar;
 - файлы не редактировались вручную.
 
-Signed handoff связывает фактический archive и sidecar с SOURCE identity и проверяется TARGET до Bundle v1 preview.
+`*.sha256` подтверждает, что archive скопирован без изменений; per-artifact SHA-256 внутри `manifest.json` подтверждает целостность payload относительно manifest.
 
 ## 10. Физический перенос
 
@@ -201,18 +199,17 @@ Signed handoff связывает фактический archive и sidecar с S
 ```text
 <delivery>.htp.tar.gz
 <delivery>.htp.tar.gz.sha256
-<delivery>.htp-handoff.json
 ```
 
 Правила:
 
 - не изменяйте содержимое archive;
-- не пересчитывайте и не «исправляйте» sidecar/handoff вручную;
+- не пересчитывайте и не «исправляйте» sidecar вручную;
 - не добавляйте в bundle пароли, токены или private keys;
 - не распаковывайте недоверенный archive вручную на TARGET;
 - доставьте носитель в TARGET по утверждённой процедуре контроля физического переноса.
 
-`.sha256` проверяет целостность целого archive, но **не является доказательством происхождения**. Authenticity подписанного manifest подтверждается Ed25519 signature на TARGET.
+`.sha256` проверяет целостность целого archive, а per-artifact SHA-256 — целостность payload относительно manifest, но **нина одном из этих значений не является доказательством происхождения**: Bundle v2 не подписан.
 
 ---
 
@@ -244,13 +241,12 @@ browser preference или legacy fallback в Settings.
 
 ### Вариант A — физическая поставка через браузер
 
-Это основной операторский путь. Перенесите в TARGET-контур **три файла одной delivery**:
+Это основной операторский путь. Перенесите в TARGET-контур **unsigned delivery**:
 
 - `<delivery>.htp.tar.gz`;
-- `<delivery>.htp.tar.gz.sha256`;
-- `<delivery>.htp-handoff.json`.
+- `<delivery>.htp.tar.gz.sha256`.
 
-В `/import` выберите или перетащите все три файла одновременно. Portal проверит, что имена относятся к одному Delivery ID, затем передаст большой archive как raw stream и привяжет к нему signed handoff и checksum sidecar.
+В `/import` выберите или перетащите оба файла одновременно. Portal передаст большой archive как raw stream и привяжет к нему readiness sidecar.
 
 Оператору не нужны `docker cp`, доступ к filesystem контейнера, CLI или ручная распаковка.
 
@@ -258,15 +254,14 @@ browser preference или legacy fallback в Settings.
 
 Для большого bundle используется configured incoming directory или смонтированный transfer media.
 
-1. Скопируйте туда **готовый комплект одной delivery**:
+1. Скопируйте туда **готовую delivery**:
    - `.htp.tar.gz`;
-   - соответствующий `.sha256`;
-   - signed `.htp-handoff.json`.
+   - соответствующий `.htp.tar.gz.sha256`.
 2. Откройте `/import`.
 3. Нажмите **«Обнаружить готовые пакеты»**.
 4. Выберите появившуюся import operation.
 
-Portal claim-ит только допустимые готовые delivery triplets. Если sidecar или signed handoff отсутствует либо копирование ещё не завершено, такой package не должен считаться ready delivery.
+Portal claim-ит только допустимые готовые delivery. Если sidecar отсутствует либо копирование ещё не завершено, такой package не должен считаться ready delivery. Legacy `.htp-handoff.json` рядом с archive отклоняется ошибкой `legacy_bundle_unsupported`.
 
 ## 13. Что именно проверяет TARGET до импорта
 
@@ -275,15 +270,12 @@ TARGET сначала проверяет bundle и только потом ра�
 В UI отдельно отображаются результаты:
 
 - **SHA-256 integrity** — целостность принятого содержимого;
-- **Bundle v1 schema/canonical manifest** — совместимость структуры/manifest;
-- **Ed25519 signature trust** — manifest подписан ключом SOURCE, которому TARGET доверяет.
+- **Bundle v2 canonical manifest** — совместимость структуры/manifest;
+- **per-artifact SHA-256** — целостность каждого payload относительно manifest.
 
-Это независимые проверки. В частности:
-
-- checksum отвечает на вопрос «данные изменились?»;
-- signature отвечает на вопрос «подписан ли manifest доверенным SOURCE?».
-
-Зелёный checksum **не заменяет** trusted signature.
+Bundle v2 **unsigned**: подписи и trust-проверки нет. SHA-256 отвечает на вопрос
+«данные изменились?», но **не подтверждает** происхождение источника. Импорт
+подписанного Bundle v1 отклоняется ошибкой `legacy_bundle_unsupported`.
 
 Если verification завершилась `REJECTED`, Harbor mutation не должна начинаться.
 
@@ -467,7 +459,7 @@ CSV удобен для дальнейшего машинного анализа
 
 - Harbor password/token;
 - bearer token/JWT;
-- SOURCE private signing key;
+- legacy private keys/signing material (если остались от 1.x);
 - полный `.env`;
 - непроверенные raw logs с чувствительными данными.
 
@@ -487,11 +479,11 @@ Portal не может использовать local Harbor account либо е
 
 ### `bundle_sidecar_checksum_mismatch`
 
-Archive и `.sha256` не совпадают. Не редактируйте sidecar. Повторно перенесите полный delivery triplet из исходного SOURCE output.
+Archive и `.sha256` не совпадают. Не редактируйте sidecar. Повторно перенесите пару archive + `.sha256` из исходного SOURCE output.
 
-### `bundle_signature_invalid` / `bundle_signature_untrusted`
+### `legacy_bundle_unsupported`
 
-Происхождение manifest не подтверждено доверенным TARGET key set. Bundle надо отклонить до выяснения причины. Не добавляйте неизвестный public key только ради успешной проверки.
+Bundle подписан форматом 1.x либо рядом с archive лежит legacy `.htp-handoff.json`. Доверие к подписи в 2.0 удалено: выполните повторный экспорт из SOURCE 2.0, чтобы получить unsigned Bundle v2.
 
 ### `bundle_schema_unsupported` / `bundle_schema_invalid`
 
@@ -507,7 +499,7 @@ Import должен оставаться заблокированным. Сна�
 
 ### Недостаточно места / слишком большой browser upload
 
-Если пакет превышает configured browser upload policy или носитель смонтирован непосредственно на TARGET server, используйте incoming/transfer-media flow с archive + `.sha256` + signed `.htp-handoff.json` и действие **«Обнаружить готовые пакеты»**.
+Если пакет превышает configured browser upload policy или носитель смонтирован непосредственно на TARGET server, используйте incoming/transfer-media flow с archive + `.htp.tar.gz.sha256` и действие **«Обнаружить готовые пакеты»**.
 
 ### Operation прервалась после restart
 
@@ -527,7 +519,7 @@ Portal не обещает прозрачное продолжение сере�
 
 - не создавайте сетевой путь SOURCE ↔ TARGET ради Portal;
 - не используйте Harbor replication между изолированными контурами;
-- не переносите SOURCE private signing key в другой физический TARGET-контур;
+- не переносите legacy key material в другой физический контур;
 - не переносите TARGET Harbor credentials в SOURCE-контур;
 - не используйте runtime switch как способ выбрать credentials удалённого Harbor;
 - не распаковывайте непроверенный bundle вручную;
@@ -542,11 +534,10 @@ Portal не обещает прозрачное продолжение сере�
 В рамках штатного transfer workflow переносится delivery output:
 
 - `.htp.tar.gz`;
-- соответствующий `.sha256`;
-- signed `.htp-handoff.json`;
-- при отдельной организационной процедуре — публичный trust material или receipt, если это требуется эксплуатации.
+- соответствующий `.htp.tar.gz.sha256`;
+- при отдельной организационной процедуре — receipt, если это требуется эксплуатации.
 
-В bundle не должны попадать Harbor credentials, JWT secret или private signing key.
+В bundle не должны попадать Harbor credentials, JWT secret или ключи.
 
 ---
 
@@ -559,10 +550,10 @@ Portal не обещает прозрачное продолжение сере�
 - login и role-aware UI;
 - authoritative runtime SOURCE/TARGET mode и live switcher для operator/admin;
 - SOURCE Harbor browse и 4-step export wizard;
-- подписанный Offline Bundle v1;
-- archive + `.sha256` + signed handoff download;
-- TARGET browser intake полного физического triplet (bundle + `.sha256` + signed handoff) и incoming discovery;
-- schema/signature/checksum verification до Harbor mutation;
+- unsigned Offline Bundle v2 (tar.gz + canonical manifest.json, per-artifact SHA-256);
+- archive + `.sha256` download;
+- TARGET browser intake (bundle + `.sha256`) и incoming discovery;
+- canonical manifest/per-artifact SHA-256/checksum verification до Harbor mutation;
 - NEW/SAME/CONFLICT/UNKNOWN/ERROR preview;
 - safe default no-overwrite;
 - import progress и independent target verification;

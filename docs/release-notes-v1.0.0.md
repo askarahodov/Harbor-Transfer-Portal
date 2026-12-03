@@ -100,7 +100,7 @@ delivery.
 - [offline-lifecycle.md](offline-lifecycle.md);
 - [offline installation guide](../deploy/offline/README.md);
 - [runtime-mode.md](runtime-mode.md);
-- [key-management.md](key-management.md).
+- [universal-mode-key-isolation.md](universal-mode-key-isolation.md) (исторический контекст).
 
 ## Документация release
 
@@ -109,7 +109,6 @@ delivery.
 - [user-guide.md](user-guide.md) — browser SOURCE → physical handoff → TARGET;
 - [admin-guide.md](admin-guide.md) — эксплуатация и administration;
 - [harbor-profiles.md](harbor-profiles.md) — multi-Harbor management и immutable binding;
-- [physical-handoff.md](physical-handoff.md) — signed physical handoff;
 - [offline-bundle-v1.md](offline-bundle-v1.md) — normative Bundle Protocol v1;
 - [security.md](security.md) — trust/security model;
 - [testing.md](testing.md) — release qualification gates.

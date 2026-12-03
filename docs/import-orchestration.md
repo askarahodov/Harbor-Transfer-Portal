@@ -48,16 +48,10 @@ Browser UI отправляет `File` как raw request body и показыв
 > `legacy_bundle_unsupported` (см. [offline-bundle-v2.md](offline-bundle-v2.md)).
 > Оба объекта должны быть обычными non-symlink files; archive без readiness
 > sidecar игнорируется, поэтому копируемый/неполный payload не попадает в Bundle
-> verification. Следующий абзац описывает legacy Bundle v1 и сохранён для
-> контекста до #636.
-
-Для legacy Bundle v1 delivery считалась готовой к claim только как полный **triplet**:
-
-- `<delivery>.htp.tar.gz`;
-- `<delivery>.htp.tar.gz.sha256`;
-- `<delivery>.htp-handoff.json`.
-
-Backend проверял signed handoff через `MediaHandoffService`, затем атомарно переносил triplet в server-generated staging directory и создавал `IMPORT/DISCOVERED` operation.
+> verification. Backend атомарно переносит pair в server-generated staging
+> directory и создаёт `IMPORT/DISCOVERED` operation. Signed handoff, `MediaHandoffService`
+> и trust-коды удалены в #636: импорт подписанного Bundle v1 отклоняется ошибкой
+> `legacy_bundle_unsupported`.
 
 ## Verification до Harbor mutation
 
@@ -85,11 +79,9 @@ Frontend не имеет собственного crypto verifier и не выв
 - `source_harbor`, `source_portal_version`;
 - `source_created_at`, `source_created_by`, `source_comment` из manifest;
 - `bundle_format` (`"2.0"` для Bundle v2), `manifest_verified`;
-- `signing_key_fingerprint` — пустой для unsigned Bundle v2;
 - `verified_at`;
 - `checksum_verified=true` (целостность относительно manifest, не authenticity);
 - `schema_verified=true`;
-- `signature_verified=false` — в Bundle v2 подписи нет;
 - `artifact_integrity` — по каждому артефакту `valid`/`checksum_verified`/`size_bytes`/`error_code`;
 - `overwrite_allowed`, отражающий текущую server-side `IMPORT_ALLOW_OVERWRITE` policy.
 
@@ -115,7 +107,7 @@ Frontend не имеет собственного crypto verifier и не выв
 
 Для Helm `source_digest` — SOURCE OCI registry provenance, а не переносимый byte identity: повторный `helm push` того же подписанного `.tgz` в независимый registry может получить другой OCI manifest digest. Переносимая identity Helm payload внутри Offline Bundle v1 — подписанный `payload_sha256` самого `.tgz`. После успешного TARGET push портал сохраняет фактически наблюдаемый TARGET OCI digest вместе с SOURCE digest. На replay `SAME` допустим только когда текущий TARGET digest совпадает с ранее сохранённой `VERIFIED` SOURCE→TARGET парой; внешняя замена TARGET digest снова классифицируется как `CONFLICT`.
 
-Preview сохраняется в DB вместе с exact bundle SHA256, source delivery id, размером, SOURCE metadata и policy projection. Для Bundle v2 `bundle_signing_key_fingerprint` остаётся пустым. Artifact rows создаются в manifest order и затем используются generic operation status API.
+Preview сохраняется в DB вместе с exact bundle SHA256, source delivery id, размером, SOURCE metadata и policy projection. Bundle v2 не пишет legacy signing-поля; для старых preview 1.x исторический fingerprint остаётся read-only аудитом. Artifact rows создаются в manifest order и затем используются generic operation status API.
 
 `UNKNOWN` и `ERROR` блокируют execute. Это fail-closed поведение: отсутствие достоверного ответа не трактуется как `NEW`.
 
@@ -208,8 +200,8 @@ Bundle archive/extraction/member/compression limits дополнительно �
 ## API
 
 - `POST /api/imports/upload` — streaming intake;
-- `POST /api/imports/discover` — verify + claim готовых delivery triplets: archive + `.sha256` + signed `.htp-handoff.json`;
-- `GET /api/imports/{operation_id}/preview` — persisted verified preview + signed SOURCE/policy projection;
+- `POST /api/imports/discover` — verify + claim готовой unsigned delivery: archive + `.sha256`;
+- `GET /api/imports/{operation_id}/preview` — persisted verified preview + SOURCE/policy projection;
 - `POST /api/imports/{operation_id}/execute` — explicit import policy + background start;
 - `GET /api/imports/{operation_id}/receipt` — финальный import receipt;
 - `GET /api/operations/{operation_id}` — generic status/progress/artifact outcomes;
@@ -219,17 +211,17 @@ Bundle archive/extraction/member/compression limits дополнительно �
 
 Regression suite фиксирует следующие свойства:
 
-- signed mixed image+chart bundle проходит preview/import и создаёт receipt;
-- verified preview projection берёт SOURCE metadata из signed manifest и подтверждает checksum/schema/signature только после verifier;
+- unsigned mixed image+chart Bundle v2 проходит preview/import и создаёт receipt;
+- verified preview projection берёт SOURCE metadata из canonical v2 manifest и подтверждает только checksum/schema (подписи в v2 нет);
 - legacy persisted preview остаётся parseable с безопасными false/null defaults;
 - `SAME` не вызывает повторный image/chart push;
 - Helm replay признаётся `SAME` только для ранее `VERIFIED` SOURCE→TARGET digest pair, а внешняя замена TARGET digest остаётся `CONFLICT`;
-- Helm post-push проверяет signed `.tgz payload_sha256`, сохраняя реальный TARGET OCI digest отдельно;
+- Helm post-push проверяет `.tgz payload_sha256` из manifest, сохраняя реальный TARGET OCI digest отдельно;
 - conflict блокируется по умолчанию; explicit skip оставляет существующий TARGET artifact без mutation, а overwrite требует server policy и отдельного UI confirmation;
 - corrupt/invalid bundle отклоняется до target inspection;
 - streaming hard limit удаляет partial upload;
-- incoming archive без sidecar или signed handoff не claim-ится;
-- invalid/untrusted/mismatched handoff отклоняется до Bundle preview и Harbor mutation;
+- incoming archive без sidecar не claim-ится;
+- legacy signed handoff рядом с archive отклоняется ошибкой `legacy_bundle_unsupported` до Bundle preview и Harbor mutation;
 - изменение bundle после preview обнаруживается до import;
 - image post-import digest mismatch приводит к FAILED и отражается в receipt;
 - browser reload восстанавливает active import operation;

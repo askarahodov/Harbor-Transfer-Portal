@@ -51,7 +51,7 @@ Formatter выполняет финальную redaction непосредств
 - PEM private-key blocks;
 - exception tracebacks, проходящие через тот же formatter.
 
-Redaction является дополнительным защитным слоем, а не разрешением логировать секреты. Production code по-прежнему не должен намеренно передавать пароли, Harbor credentials, JWT, private signing key или Authorization headers в logger.
+Redaction является дополнительным защитным слоем, а не разрешением логировать секреты. Production code по-прежнему не должен намеренно передавать пароли, Harbor credentials, JWT, ключи или Authorization headers в logger.
 
 ## Docker Compose storage policy
 
@@ -118,6 +118,4 @@ Authoritative persisted records:
 
 ## Ограничения v1
 
-SOURCE private signing key и TARGET trusted public keys управляются deployment/filesystem procedure, а не runtime admin API. Портал не может достоверно создать in-product actor audit event для внешней замены этих файлов; такие изменения должны фиксироваться deployment/change-management процедурой.
-
-Если key management станет managed runtime feature, его mutations должны получить persisted audit events до снятия этой границы.
+Signing/trust и key management удалены в 2.0 (#636); экран Signing & Trust и API `/api/settings/keys/*` больше не существуют. Legacy файлы ключей в `data/keys/`, если остались, являются deployment-boundary материалом и не требуют in-product actor audit.

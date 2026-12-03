@@ -86,8 +86,8 @@
 ## 5. Критические ограничения для AI-разработчика
 
 1. **Никакого прямого SOURCE↔TARGET network path.** Агент не должен менять topology или создавать обход физической изоляции.
-2. **Никакого доступа к production secrets.** Не передавать агенту Harbor credentials, JWT secret, signing private keys, CA private keys, production backups или реальные credential-bearing URLs.
-3. **Не менять protocol/security contracts без отдельного решения.** Изменения Offline Bundle, trust roots, signature verification, import ordering, overwrite/conflict behavior и runtime boundary требуют отдельного review и соответствующих protocol/security tests.
+2. **Никакого доступа к production secrets.** Не передавать агенту Harbor credentials, JWT secret, private keys/key material, CA private keys, production backups или реальные credential-bearing URLs.
+3. **Не менять protocol/security contracts без отдельного решения.** Изменения Offline Bundle, archive verification, import ordering, overwrite/conflict behavior и runtime boundary требуют отдельного review и соответствующих protocol/security tests.
 4. **Никакого автономного merge/deploy.** Сам `AGENTS.md` запрещает автоматические merge в `main`, production deploy, production migrations, destructive operations и изменения production secrets/IAM/ACL/CA/firewall.
 5. **Внешняя приёмка отделена от инженерного CI.** Release v1.1.4 опубликован, но production verdict остаётся NO-GO: Gate A/B/C не подтверждены независимыми evidence и sign-offs. Issue [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575) остаётся открытой.
 6. **Write permissions — отдельный дизайн.** Read-only MCP token не расширять ради удобства. До автоматизации push/PR нужно определить отдельную ограниченную identity/credential и проверить её scope.

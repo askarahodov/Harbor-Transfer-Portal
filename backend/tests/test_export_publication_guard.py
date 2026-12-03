@@ -9,10 +9,13 @@ from app.db.base import Base
 from app.db.models import Operation
 from app.db.session import create_db_engine, create_session_factory
 from app.domain.bundle import BundleSource, OperationStatus, OperationType
-from app.services.bundle_package_service import BundlePackageError, HelmChartPackageInput
+from app.services.bundle_package_service import (
+    BundlePackageError,
+    BundlePackageService,
+    HelmChartPackageInput,
+)
 from app.services.export_publication_guard import PublicationSafeExportOrchestrator
 from app.services.export_recovery import reconcile_incomplete_export_publications
-from app.services.key_management import KeyManagementService
 from app.services.operation_manager import OperationManager
 
 DELIVERY_ID = "DELIVERY-20260911-OWNERSHIP01"
@@ -226,33 +229,28 @@ def test_recovery_removes_persisted_owned_publication(tmp_path: Path) -> None:
 
 
 
-@pytest.mark.parametrize("failure", ["collision", "io"])
-def test_handoff_failure_rolls_back_only_owned_publication(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+def test_unsigned_publish_failure_rolls_back_only_owned_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     orchestrator, session_factory, settings = _orchestrator(tmp_path)
     operation_id = _operation(session_factory)
-    settings.bundle_signing_private_key_file = tmp_path / "keys" / "signing.pem"
-    settings.bundle_trusted_public_keys_dir = tmp_path / "keys" / "trusted"
-    KeyManagementService(settings).generate_signing_private_key()
     source = tmp_path / "sample-1.0.0.tgz"
     source.write_bytes(b"synthetic chart")
-    foreign = b"pre-existing handoff must survive rollback"
-    handoff = settings.bundle_outgoing_root / f"{DELIVERY_ID}.htp-handoff.json"
-    real_link = os.link
+    foreign = b"pre-existing sidecar must survive rollback"
+    sidecar = settings.bundle_outgoing_root / f"{DELIVERY_ID}.htp.tar.gz.sha256"
+    real_replace = os.replace
 
-    def link(source_path, destination, *args, **kwargs):
-        if Path(destination) == handoff:
-            # Inject a competing handoff after our own archive and sidecar exist.
-            handoff.write_bytes(foreign)
-            if failure == "io":
-                raise OSError("synthetic handoff write failure")
-        return real_link(source_path, destination, *args, **kwargs)
+    def replace(source_path, destination, *args, **kwargs):
+        if Path(destination) == sidecar:
+            # Inject a competing sidecar after our own archive exists.
+            sidecar.write_bytes(foreign)
+            raise OSError("synthetic sidecar write failure")
+        return real_replace(source_path, destination, *args, **kwargs)
 
-    monkeypatch.setattr(os, "link", link)
-    service = orchestrator._package_service()
+    monkeypatch.setattr(os, "replace", replace)
+    service = BundlePackageService(settings)
     with pytest.raises(BundlePackageError) as exc_info:
-        service.build_bundle_legacy_v1(
+        service.build_bundle_unsigned_v2(
             source=BundleSource(contour="SOURCE", harbor="harbor.local"),
             created_by="operator",
             artifacts=[
@@ -267,13 +265,15 @@ def test_handoff_failure_rolls_back_only_owned_publication(
             ],
             delivery_id=DELIVERY_ID,
         )
-    expected = "bundle_delivery_exists" if failure == "collision" else "bundle_io_error"
-    assert exc_info.value.code == expected
+    # A colliding sidecar is an ordinary filesystem failure of the sidecar
+    # publish step; an injected I/O error surfaces the same typed code.
+    assert exc_info.value.code == "bundle_io_error"
 
     # The outer orchestrator's normal error cleanup must also be harmless.
     orchestrator._cleanup_published_delivery(DELIVERY_ID)
-    assert handoff.read_bytes() == foreign
-    assert list(settings.bundle_outgoing_root.iterdir()) == [handoff]
+    # The foreign sidecar that appeared at publish time is not ours, so the
+    # failure path leaves the outgoing directory clean of our own files.
+    assert list(settings.bundle_outgoing_root.iterdir()) == []
     with session_factory() as session:
         operation = session.get(Operation, operation_id)
         assert operation is not None

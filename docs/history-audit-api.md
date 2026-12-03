@@ -35,7 +35,7 @@ Persisted `audit_events` содержит:
 - `result`;
 - bounded safe JSON metadata.
 
-Audit metadata строится по allowlist и не должна содержать password/password hash, JWT, Authorization header, Harbor credential, private signing key, raw stderr/upstream body или полный manifest.
+Audit metadata строится по allowlist и не должна содержать password/password hash, JWT, Authorization header, Harbor credential, ключи, raw stderr/upstream body или полный manifest.
 
 ## Текущий event coverage
 
@@ -85,9 +85,11 @@ Audit trail разделяет два типа фактов:
 
 ## Signing/trust keys
 
-В текущем v1 signing private key SOURCE и trusted public keys TARGET управляются через filesystem/deployment boundary, а не через runtime admin API. Поэтому портал не может достоверно сформировать persisted actor audit event для внешней замены этих файлов.
+Signing/trust и key management удалены в 2.0 (#636). API `/api/settings/keys/*` и экран Signing & Trust больше не существуют, поэтому отдельных key-change audit events нет.
 
-Такая замена должна фиксироваться организационной/deployment процедурой. Если появится managed key administration API/installer flow, его mutation обязана получить отдельные audit events до объявления полного in-product key-change audit coverage.
+Исторические signing-поля операций (`legacy_bundle_signing_key_fingerprint`,
+`legacy_signing_metadata`, `legacy_handoff_metadata`) сохраняются как legacy/audit
+metadata и остаются читаемыми для старых операций.
 
 ## Structured logging и correlation
 

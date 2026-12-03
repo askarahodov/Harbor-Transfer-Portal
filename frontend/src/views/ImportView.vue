@@ -13,9 +13,6 @@ import {
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import {
-  apiErrorInfo,
-  verifyPhysicalHandoff,
-  type MediaHandoffVerification,
   type OperationStatus,
 } from '@/api/imports'
 import HarborProjectCreationPanel from '@/components/HarborProjectCreationPanel.vue'
@@ -39,14 +36,9 @@ const wizard = useImportWizardStore()
 const runtime = useRuntimeStore()
 const auth = useAuthStore()
 const fileInput = ref<HTMLInputElement | null>(null)
-const handoffInput = ref<HTMLInputElement | null>(null)
 const dragging = ref(false)
 const browserFiles = ref<{ name: string; size: number }[]>([])
 const browserSelectionError = ref('')
-const handoffBusy = ref(false)
-const handoffState = ref<'IDLE' | 'VERIFIED' | 'MISMATCH' | 'UNTRUSTED'>('IDLE')
-const handoffResult = ref<MediaHandoffVerification | null>(null)
-const handoffMessage = ref('')
 
 const steps = [
   { id: 1, label: 'Приём и проверка' },
@@ -118,45 +110,6 @@ function chooseFile(): void {
   fileInput.value?.click()
 }
 
-function chooseHandoff(): void {
-  handoffInput.value?.click()
-}
-
-function groupedFingerprint(value: string | null | undefined): string {
-  if (!value) return '—'
-  const prefix = value.startsWith('sha256:') ? 'sha256:' : ''
-  const body = prefix ? value.slice(prefix.length) : value
-  const grouped = body.match(/.{1,8}/g)?.join(' ') ?? body
-  return `${prefix}${grouped}`
-}
-
-async function verifyHandoffFile(file: File | undefined): Promise<void> {
-  if (!file) return
-  handoffBusy.value = true
-  handoffState.value = 'IDLE'
-  handoffResult.value = null
-  handoffMessage.value = ''
-  try {
-    const result = await verifyPhysicalHandoff(file)
-    handoffResult.value = result
-    handoffState.value = 'VERIFIED'
-    handoffMessage.value = 'Подпись и фактический состав transfer media подтверждены.'
-  } catch (error) {
-    const info = apiErrorInfo(error, 'Не удалось проверить signed handoff.')
-    handoffMessage.value = info.message
-    handoffState.value =
-      info.code === 'handoff_signer_untrusted' ? 'UNTRUSTED' : 'MISMATCH'
-  } finally {
-    handoffBusy.value = false
-  }
-}
-
-async function onHandoffChange(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  await verifyHandoffFile(input.files?.[0])
-  input.value = ''
-}
-
 async function submitBrowserFiles(files: FileList | File[] | undefined): Promise<void> {
   if (!files) return
   const selected = Array.from(files)
@@ -165,14 +118,13 @@ async function submitBrowserFiles(files: FileList | File[] | undefined): Promise
 
   const bundle = selected.find((file) => file.name.endsWith('.htp.tar.gz'))
   const sidecar = selected.find((file) => file.name.endsWith('.htp.tar.gz.sha256'))
-  const handoff = selected.find((file) => file.name.endsWith('.htp-handoff.json'))
-  if (selected.length !== 3 || !bundle || !sidecar || !handoff) {
+  if (selected.length !== 2 || !bundle || !sidecar) {
     browserSelectionError.value =
-      'Выберите ровно три файла одной доставки: .htp.tar.gz, matching .sha256 и .htp-handoff.json.'
+      'Выберите ровно два файла одной доставки: .htp.tar.gz и matching .htp.tar.gz.sha256.'
     return
   }
 
-  await wizard.uploadPhysicalHandoff({ bundle, sidecar, handoff })
+  await wizard.uploadDeliveryFiles({ bundle, sidecar })
 }
 
 async function onFileChange(event: Event): Promise<void> {
@@ -220,7 +172,7 @@ onBeforeUnmount(() => {
         <p class="eyebrow">TARGET workflow</p>
         <h1 id="import-title">Приём и импорт Offline Bundle</h1>
         <p class="lead">
-          Пакет сначала проходит checksum, schema и Ed25519 signature verification. Изменение TARGET Harbor начинается только после verified preview и явного решения оператора.
+          Пакет сначала проходит проверку структуры, canonical manifest и per-artifact SHA-256 (unsigned Bundle v2). Изменение TARGET Harbor начинается только после verified preview и явного решения оператора.
         </p>
       </div>
     </header>
@@ -262,7 +214,7 @@ onBeforeUnmount(() => {
         <div class="panel__header">
           <div>
             <p class="eyebrow">Шаг 1</p>
-            <h2 id="intake-title">Приём и криптографическая проверка</h2>
+            <h2 id="intake-title">Приём и проверка целостности</h2>
           </div>
           <ShieldCheck :size="28" aria-hidden="true" />
         </div>
@@ -270,12 +222,12 @@ onBeforeUnmount(() => {
         <div class="intake-grid">
           <article class="intake-card">
             <h3>Физическая поставка через браузер</h3>
-            <p>Выберите три файла одной доставки. Большой bundle передаётся raw stream, а signed handoff и .sha256 проверяются backend до preview.</p>
+            <p>Выберите два файла одной доставки. Большой bundle передаётся raw stream, а readiness .sha256 проверяется backend до preview.</p>
             <div
               :class="['drop-zone', { 'drop-zone--active': dragging }]"
               tabindex="0"
               role="button"
-              aria-label="Выбрать три файла физической поставки"
+              aria-label="Выбрать два файла физической поставки"
               aria-describedby="bundle-drop-help"
               @click="chooseFile"
               @keydown.enter.prevent="chooseFile"
@@ -286,15 +238,15 @@ onBeforeUnmount(() => {
               @drop.prevent="onDrop"
             >
               <Upload :size="28" aria-hidden="true" />
-              <strong>Перетащите сюда 3 файла одной доставки</strong>
-              <span id="bundle-drop-help">.htp.tar.gz + .sha256 + .htp-handoff.json</span>
+              <strong>Перетащите сюда 2 файла одной доставки</strong>
+              <span id="bundle-drop-help">.htp.tar.gz + .htp.tar.gz.sha256</span>
             </div>
             <input
               ref="fileInput"
               class="visually-hidden"
               type="file"
               multiple
-              accept=".gz,.htp.tar.gz,.sha256,.json,.htp-handoff.json,application/gzip,application/json,text/plain"
+              accept=".gz,.htp.tar.gz,.sha256,application/gzip,text/plain"
               @change="onFileChange"
             >
             <div v-if="browserFiles.length" class="browser-file-list">
@@ -306,7 +258,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
             </div>
-            <p v-if="browserSelectionError" class="handoff-message">{{ browserSelectionError }}</p>
+            <p v-if="browserSelectionError" class="selection-message">{{ browserSelectionError }}</p>
             <div
               v-if="wizard.busy === 'upload' && wizard.uploadProgress"
               class="progress-block"
@@ -321,48 +273,12 @@ onBeforeUnmount(() => {
 
           <article class="intake-card">
             <h3>Большой пакет / transfer media</h3>
-            <p>Скопируйте archive, финальный <code>.sha256</code> и signed <code>.htp-handoff.json</code> в TARGET. Сначала проверьте handoff, затем запускайте discovery.</p>
-
-            <div class="handoff-box">
-              <div class="handoff-box__heading">
-                <div>
-                  <strong>Signed physical handoff</strong>
-                  <small>Проверка выполняется до import и не изменяет Harbor.</small>
-                </div>
-                <span :class="['handoff-state', `handoff-state--${handoffState.toLowerCase()}`]">
-                  {{ handoffState }}
-                </span>
-              </div>
-              <button
-                class="button button--secondary"
-                type="button"
-                :disabled="handoffBusy || wizard.busy !== null"
-                @click="chooseHandoff"
-              >
-                <ShieldCheck :size="18" aria-hidden="true" />
-                {{ handoffBusy ? 'Проверка…' : 'Проверить handoff' }}
-              </button>
-              <input
-                ref="handoffInput"
-                class="visually-hidden"
-                type="file"
-                accept=".json,.htp-handoff.json,application/json"
-                @change="onHandoffChange"
-              >
-              <p v-if="handoffMessage" class="handoff-message">{{ handoffMessage }}</p>
-              <dl v-if="handoffResult" class="handoff-metadata">
-                <div><dt>Delivery</dt><dd>{{ handoffResult.delivery_id }}</dd></div>
-                <div><dt>Created by</dt><dd>{{ handoffResult.created_by }}</dd></div>
-                <div><dt>UTC</dt><dd>{{ formatDate(handoffResult.created_at) }}</dd></div>
-                <div><dt>Signer</dt><dd><code>{{ groupedFingerprint(handoffResult.signing_key_fingerprint) }}</code></dd></div>
-                <div><dt>Bundle SHA-256</dt><dd><code>{{ groupedFingerprint(handoffResult.bundle_sha256) }}</code></dd></div>
-              </dl>
-            </div>
+            <p>Скопируйте archive и его readiness <code>.htp.tar.gz.sha256</code> в TARGET, затем запускайте discovery.</p>
 
             <button
               class="button button--secondary"
               type="button"
-              :disabled="wizard.busy !== null || handoffState !== 'VERIFIED'"
+              :disabled="wizard.busy !== null"
               @click="wizard.discover"
             >
               <FolderSearch :size="18" aria-hidden="true" />
@@ -421,7 +337,7 @@ onBeforeUnmount(() => {
 
         <div class="notice notice--success">
           <ShieldCheck :size="20" aria-hidden="true" />
-          <p>Пакет прошёл checksum, schema и signature verification. Это <strong>не означает</strong>, что артефакты уже импортированы.</p>
+          <p>Пакет прошёл проверку структуры, canonical manifest и per-artifact SHA-256. Это <strong>не означает</strong>, что артефакты уже импортированы; подпись в Bundle v2 не используется.</p>
         </div>
 
         <dl class="metadata-grid metadata-grid--wide">
@@ -439,7 +355,6 @@ onBeforeUnmount(() => {
           <div><dt>Portal SOURCE</dt><dd>{{ wizard.preview.source_portal_version ?? '—' }}</dd></div>
           <div><dt>Проверен TARGET</dt><dd>{{ formatDate(wizard.preview.verified_at) }}</dd></div>
           <div><dt>Bundle SHA-256</dt><dd :title="wizard.preview.bundle_sha256">{{ shortDigest(wizard.preview.bundle_sha256) }}</dd></div>
-          <div><dt>Signing key fingerprint</dt><dd :title="wizard.preview.signing_key_fingerprint">{{ shortDigest(wizard.preview.signing_key_fingerprint) }}</dd></div>
         </dl>
         <div v-if="wizard.preview.source_comment" class="comment-box">
           <strong>Комментарий SOURCE</strong>
@@ -691,17 +606,7 @@ th { color: var(--color-text-muted); font-size: 12px; }
 .button--secondary { border-color: var(--color-border-control); background: var(--color-surface); color: var(--color-text); }
 .button--danger { background: var(--color-danger-text); color: var(--color-on-accent); }
 .icon-button { min-width: var(--control-height); min-height: var(--control-height); display: grid; place-items: center; border: 1px solid var(--color-border-control); border-radius: var(--radius-md); background: var(--color-surface); cursor: pointer; }
-.handoff-box { display: grid; gap: var(--space-3); margin-bottom: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
-.handoff-box__heading { display: flex; justify-content: space-between; gap: var(--space-3); align-items: flex-start; }
-.handoff-box__heading small { display: block; margin-top: var(--space-1); color: var(--color-text-muted); }
-.handoff-state { display: inline-flex; padding: var(--space-1) var(--space-2); border-radius: var(--radius-full); background: var(--color-surface-subtle); font-size: 12px; font-weight: 800; }
-.handoff-state--verified { background: var(--color-success-surface); color: var(--color-success-text); }
-.handoff-state--mismatch, .handoff-state--untrusted { background: var(--color-danger-surface); color: var(--color-danger-text); }
-.handoff-message { margin: 0; color: var(--color-text-muted); }
-.handoff-metadata { display: grid; gap: var(--space-2); margin: 0; }
-.handoff-metadata div { display: grid; gap: var(--space-1); }
-.handoff-metadata dt { color: var(--color-text-muted); font-size: 12px; text-transform: uppercase; }
-.handoff-metadata dd { margin: 0; overflow-wrap: anywhere; }
+.selection-message { margin: 0; color: var(--color-text-muted); }
 .muted { color: var(--color-text-muted); }
 .status-pill { display: inline-flex; padding: var(--space-1) var(--space-2); border-radius: var(--radius-full); background: var(--color-surface-subtle); font-size: 12px; font-weight: 800; white-space: nowrap; }
 .status-pill--success { background: var(--color-success-surface); color: var(--color-success-text); }

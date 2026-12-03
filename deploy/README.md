@@ -165,15 +165,14 @@ HARBOR_MANAGED_CA_FILE=./data/secrets/harbor-ca.pem
 
 `HARBOR_VERIFY_TLS=false` не является штатным способом исправить x509/private-CA проблему. Silent fallback на insecure TLS отсутствует.
 
-## 7. Signing и trust keys
+## 7. Signing и trust keys (удалены в 2.0)
 
-SOURCE хранит Ed25519 private signing key только локально. TARGET хранит только trusted SOURCE public keys.
+Portal 2.0 не требует signing private key и trusted public keys: Offline Bundle v2
+**unsigned**, а целостность обеспечивается per-artifact SHA-256 в `manifest.json`.
+Экран **Signing & Trust** и API `/api/settings/keys/*` удалены (#636). Legacy файлы
+ключей в `data/keys/` не удаляются автоматически и остаются аудиторским материалом.
 
-Нормальный lifecycle выполняется через **Settings → Signing и trust keys**. Key material валидируется backend; normal API/UI не возвращает SOURCE private key после сохранения.
-
-Private signing key запрещено включать в delivery bundle или offline installation kit.
-
-Подробности: [key-management.md](../docs/key-management.md).
+Подробности: [offline-bundle-v2.md](../docs/offline-bundle-v2.md) и [ADR-010](../docs/adr/ADR-010-native-simple-2.0.md).
 
 ## 8. Development start
 
@@ -208,7 +207,7 @@ Backend entrypoint применяет Alembic migrations до запуска API
 
 На **новой установке с пустой таблицей пользователей** backend автоматически создаёт временного `admin/admin`; отдельная CLI-команда создания пользователя не требуется. При первом входе Portal принудительно открывает смену пароля: новый пароль не менее 12 символов, а защищённые API недоступны до смены (`403 password_change_required`). После успешной смены старый пароль и выданные ранее JWT перестают действовать. При повторном запуске действующий admin не создаётся повторно и пароль не сбрасывается.
 
-Стартовый пароль предназначен **только для loopback/bootstrap**: не публикуйте HTTP вход с `admin/admin` в сеть. Для удалённого браузера используйте согласованный HTTPS-терминатор. В Settings после входа настройте local Harbor profiles, пользователей, политики и trust keys. См. [admin guide](../docs/admin-guide.md) и [security model](../docs/security.md).
+Стартовый пароль предназначен **только для loopback/bootstrap**: не публикуйте HTTP вход с `admin/admin` в сеть. Для удалённого браузера используйте согласованный HTTPS-терминатор. В Settings после входа настройте local Harbor profiles, пользователей и политики. См. [admin guide](../docs/admin-guide.md) и [security model](../docs/security.md).
 
 ## 10. SOURCE/TARGET operator flow
 

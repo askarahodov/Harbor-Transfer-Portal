@@ -128,7 +128,7 @@ Ready screen появляется только после terminal `COMPLETED` �
 <sha256>  <archive-name>
 ```
 
-Для browser physical handoff ready flow формирует комплект одной delivery: `.htp.tar.gz`, `.sha256` и signed `.htp-handoff.json`. Handoff связывает фактический archive/sidecar с SOURCE identity и проверяется TARGET до Bundle v1 preview. SHA-256 используется для integrity/readiness и не подменяет Ed25519 signature внутри Bundle Protocol v1.
+Для unsigned Bundle v2 ready flow формирует комплект одной delivery: `.htp.tar.gz` и readiness `.sha256`. Подпись и handoff удалены в 2.0 (#636); целостность обеспечивается per-artifact SHA-256 внутри `manifest.json`.
 
 ## TARGET import wizard
 
@@ -162,8 +162,8 @@ Ready screen появляется только после terminal `COMPLETED` �
 Проверки показываются раздельно:
 
 - SHA-256 integrity;
-- Bundle v1 schema/canonical manifest;
-- Ed25519 signature trust.
+- Bundle v2 canonical manifest;
+- per-artifact SHA-256.
 
 Успех каждого индикатора показывается только когда verified preview содержит соответствующий backend flag. При `REJECTED` UI показывает stable backend error и не предлагает execute.
 
@@ -175,7 +175,7 @@ Ready screen появляется только после terminal `COMPLETED` �
 - bundle filename/size/SHA-256 и intake mode;
 - SOURCE Harbor identity и SOURCE portal version;
 - manifest creation time, author и comment;
-- signing key fingerprint и TARGET verification time;
+- TARGET verification time;
 - server-side `overwrite_allowed` policy;
 - per-artifact TARGET classification.
 

@@ -200,10 +200,7 @@ class PublicationSafeExportOrchestrator(ExportOrchestrator):
                 operation.bundle_filename = None
                 operation.bundle_sha256 = None
                 operation.bundle_size_bytes = None
-                operation.handoff_filename = None
-                operation.handoff_sha256 = None
-                operation.handoff_size_bytes = None
-                operation.bundle_signing_key_fingerprint = None
+                # Legacy signing/handoff columns stay as audit history.
             session.commit()
 
     def _rollback_owned_publication(self, delivery_id: str) -> None:

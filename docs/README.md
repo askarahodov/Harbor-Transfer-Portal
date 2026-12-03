@@ -36,7 +36,7 @@
 ## Каталог: операции и protocol
 
 - [User guide](user-guide.md), [Export orchestration](export-orchestration.md), [Import orchestration](import-orchestration.md)
-- [Browser transport](browser-transport.md), [Physical handoff](physical-handoff.md), [Destination plan integrity](destination-plan-integrity.md)
+- [Browser transport](browser-transport.md), [Offline Bundle v2](offline-bundle-v2.md), [Destination plan integrity](destination-plan-integrity.md)
 - [Package service](package-service.md), [Skopeo service](skopeo-service.md), [Helm OCI service](helm-oci-service.md)
 - [Native transfer tooling](native-transfer-tooling.md) — Skopeo/Helm в portable-архиве без Docker (Native Edition, [#643](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/643))
 - [Operation manager](operation-manager.md), [Deterministic import retry](deterministic-import-retry.md)
@@ -46,8 +46,7 @@
 
 - [Dashboard](dashboard.md), [Frontend](frontend.md), [History UI](history-ui.md), [History/Audit API](history-audit-api.md)
 - [Settings](settings.md), [Admin user management](admin-user-management.md), [Harbor profiles](harbor-profiles.md), [Harbor browse API](harbor-browse-api.md)
-- [Runtime mode](runtime-mode.md), [Universal mode key isolation](universal-mode-key-isolation.md)
-- [Key management](key-management.md), [Transfer policies](transfer-policies.md), [Storage retention](storage-retention.md)
+- [Runtime mode](runtime-mode.md)
 - [Offline lifecycle](offline-lifecycle.md), [Structured logging](structured-logging.md), [Troubleshooting](troubleshooting.md)
 - [Deployment](../deploy/README.md), [Offline install kit](../deploy/offline/README.md)
 - [Testing/CI](testing.md), [Production acceptance v1.1.4](production-acceptance-v1.1.4.md), [Шаблоны evidence внешней приёмки](acceptance-evidence-templates.md), [Docsify shell](docsify.md), [Release notes 1.0.0](release-notes-v1.0.0.md), [CHANGELOG](../CHANGELOG.md)

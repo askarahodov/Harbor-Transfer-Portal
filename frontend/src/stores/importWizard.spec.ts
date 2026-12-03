@@ -73,7 +73,6 @@ function preview(classification: ImportPreview['artifacts'][number]['classificat
     source_delivery_id: 'DELIVERY-20260914-IMPORT01',
     bundle_sha256: 'c'.repeat(64),
     bundle_size_bytes: 8192,
-    signing_key_fingerprint: 'd'.repeat(64),
     verified_at: '2026-09-14T05:02:00Z',
     bundle_filename: 'delivery.htp.tar.gz',
     intake_mode: 'upload',

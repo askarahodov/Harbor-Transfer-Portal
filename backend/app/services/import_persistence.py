@@ -63,27 +63,6 @@ class ImportOperationPersistence:
                 session.expunge(artifact)
             return operation, preview, overwrite, skip_conflicts, requested_at
 
-    def persist_verified_signer(
-        self,
-        operation_id: int,
-        fingerprint: str,
-    ) -> None:
-        with self.session_factory() as session:
-            operation = session.get(Operation, operation_id)
-            if operation is None:
-                raise OperationTaskFailure(
-                    "import_operation_not_found",
-                    "Import operation не найдена при сохранении verified signer",
-                )
-            existing = operation.bundle_signing_key_fingerprint
-            if existing is not None and existing != fingerprint:
-                raise OperationTaskFailure(
-                    "import_signing_key_changed",
-                    "Verified signer fingerprint изменился внутри import operation",
-                )
-            operation.bundle_signing_key_fingerprint = fingerprint
-            session.commit()
-
     def persist_preview(self, operation_id: int, preview: ImportPreviewResponse) -> None:
         with self.session_factory() as session:
             operation = session.get(Operation, operation_id)
@@ -100,10 +79,7 @@ class ImportOperationPersistence:
             operation.source_delivery_id = preview.source_delivery_id
             operation.bundle_sha256 = preview.bundle_sha256
             operation.bundle_size_bytes = preview.bundle_size_bytes
-            # Unsigned Bundle v2 leaves the legacy signer column empty.
-            operation.bundle_signing_key_fingerprint = (
-                preview.signing_key_fingerprint or None
-            )
+            # Bundle v2 is unsigned: the legacy signer column is not written.
             operation.import_preview_json = preview.model_dump_json()
             for item in preview.artifacts:
                 session.add(

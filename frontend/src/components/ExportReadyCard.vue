@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AlertTriangle, Download, FileArchive, PackageCheck } from 'lucide-vue-next'
+import { AlertTriangle, Download, PackageCheck } from 'lucide-vue-next'
 
 import type { ExportBundle, Operation } from '@/api/exports'
 import { formatBytes } from '@/presentation/format'
@@ -8,14 +8,11 @@ defineProps<{
   bundle: ExportBundle | null
   operation: Operation | null
   downloadError: string | null
-  printHandoffBusy: boolean
 }>()
 
 const emit = defineEmits<{
   downloadBundle: []
   downloadSidecar: []
-  downloadHandoff: []
-  printHandoff: []
   reset: []
 }>()
 </script>
@@ -47,11 +44,11 @@ const emit = defineEmits<{
     <div class="notice notice--warning">
       <AlertTriangle :size="22" aria-hidden="true" />
       <div>
-        <strong>На носитель нужно скопировать три файла.</strong>
+        <strong>На носитель нужно скопировать два файла.</strong>
         <p>
-          Перенесите <code>.htp.tar.gz</code>, соответствующий <code>.sha256</code> и signed
-          <code>.htp-handoff.json</code>. Handoff подтверждает состав физического носителя, но не
-          заменяет Bundle v1 signature verification.
+          Перенесите <code>.htp.tar.gz</code> и readiness-файл <code>.htp.tar.gz.sha256</code>.
+          Bundle v2 unsigned: целостность подтверждается per-artifact SHA-256 внутри
+          <code>manifest.json</code>; подпись в 2.0 не используется.
         </p>
       </div>
     </div>
@@ -65,25 +62,13 @@ const emit = defineEmits<{
       <button class="secondary-button" type="button" :disabled="!bundle" @click="emit('downloadSidecar')">
         <Download :size="19" aria-hidden="true" /> Скачать `.sha256`
       </button>
-      <button class="secondary-button" type="button" :disabled="!bundle" @click="emit('downloadHandoff')">
-        <Download :size="19" aria-hidden="true" /> Скачать handoff
-      </button>
-      <button
-        class="secondary-button"
-        type="button"
-        :disabled="!bundle || printHandoffBusy"
-        @click="emit('printHandoff')"
-      >
-        <FileArchive :size="19" aria-hidden="true" />
-        {{ printHandoffBusy ? 'Подготовка…' : 'Печатная ведомость' }}
-      </button>
     </div>
 
     <div class="next-steps">
       <h3>Что дальше</h3>
       <ol>
-        <li>Сверьте, что bundle и sidecar имеют одинаковое базовое имя, а handoff содержит тот же Delivery ID.</li>
-        <li>Скопируйте все три файла на разрешённый физический носитель по вашей организационной процедуре.</li>
+        <li>Сверьте, что bundle и sidecar имеют одинаковое базовое имя.</li>
+        <li>Скопируйте оба файла на разрешённый физический носитель по вашей организационной процедуре.</li>
         <li>В TARGET откройте workflow «Приём» и загрузите/обнаружьте bundle. Не распаковывайте archive вручную.</li>
       </ol>
     </div>

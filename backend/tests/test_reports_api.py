@@ -97,7 +97,8 @@ def _create_completed_import(app, operator_id: int) -> int:  # type: ignore[no-u
             failed_artifacts=0,
             source_delivery_id=delivery_id,
             bundle_sha256=bundle_sha,
-            bundle_signing_key_fingerprint="d" * 64,
+            legacy_bundle_signing_key_fingerprint="d" * 64,
+            legacy_signing_metadata=True,
             import_preview_json=json.dumps(
                 {
                     "source_delivery_id": delivery_id,

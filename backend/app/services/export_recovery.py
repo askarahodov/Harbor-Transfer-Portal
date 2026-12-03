@@ -34,8 +34,9 @@ def reconcile_incomplete_export_publications(
                      root / f"{operation.delivery_id}.htp.tar.gz"]
                     if owned else []
                 )
-                # A partially committed signed handoff is also a publication.
-                # Only remove it when the operation owns the exact delivery ID.
+                # Legacy signed handoff is a publication artifact of Bundle v1.
+                # It is still cleaned up for operations that recorded ownership,
+                # but never removed for a COMPLETED operation (audit history).
                 paths.append(root / f"{operation.delivery_id}.htp-handoff.json")
                 for path in paths:
                     if path.parent.resolve() != root:
@@ -48,10 +49,8 @@ def reconcile_incomplete_export_publications(
                 operation.bundle_filename = None
                 operation.bundle_sha256 = None
                 operation.bundle_size_bytes = None
-                operation.handoff_filename = None
-                operation.handoff_sha256 = None
-                operation.handoff_size_bytes = None
-                operation.bundle_signing_key_fingerprint = None
+                # Legacy signing/handoff columns are intentionally left intact:
+                # they are audit history, not live workflow state.
                 changed = True
 
             if changed:
@@ -99,5 +98,5 @@ def _has_any_bundle_metadata(operation: Operation) -> bool:
         or operation.handoff_filename is not None
         or operation.handoff_sha256 is not None
         or operation.handoff_size_bytes is not None
-        or operation.bundle_signing_key_fingerprint is not None
+        or operation.legacy_bundle_signing_key_fingerprint is not None
     )
