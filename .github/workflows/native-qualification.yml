@@ -116,10 +116,6 @@ jobs:
     defaults:
       run:
         shell: pwsh
-    env:
-      # Set by the runtime step; the build script copies the runtime verbatim
-      # instead of trying to run pip inside the embeddable distribution.
-      HTP_RUNTIME_SITE_PACKAGES: ${{ runner.temp }}\runtime-dir\site-packages
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -183,6 +179,10 @@ jobs:
 
       - name: Build portable bundle
         shell: bash
+        env:
+          # The build script copies the runtime verbatim instead of re-running
+          # pip inside the embeddable distribution.
+          HTP_RUNTIME_SITE_PACKAGES: ${{ runner.temp }}/runtime-dir/site-packages
         run: |
           ./deploy/native/build-portable.sh \
             --platform windows-x86_64 \
