@@ -1034,6 +1034,15 @@ def run(stack: Stack) -> list[CheckResult]:
         json={"destination_plan_id": plan_id, "artifact_id": failed_artifact_id},
     ).json()
     retry_id = int(retry["operation_id"])
+    # The retry endpoint creates a READY operation with its own plan; execute it
+    # like any other import so the recovery is proven end to end.
+    retry_plan_id = retry["destination_plan"]["plan_id"]
+    target.expect(
+        "POST",
+        f"/api/imports/{retry_id}/execute",
+        202,
+        json={"destination_plan_id": retry_plan_id},
+    )
     retry_status = _wait_operation(target, retry_id, {"COMPLETED", "FAILED", "CANCELLED"})
     stack.check(
         "single_artifact_retry_completes",
