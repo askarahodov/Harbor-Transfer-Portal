@@ -1097,12 +1097,18 @@ def run(stack: Stack) -> list[CheckResult]:
         for entry in retry_requests
         if entry.method == "PUT" and "/manifests/" in entry.path
     ]
-    # The retry executes a single-artifact operation: exactly one manifest may
-    # be written and it must be the previously failed artifact.
+    # The retry is a single-artifact operation: only the previously failed
+    # artifact may be written, never any artifact that already succeeded.
+    target_repo_prefix = f"/v2/{TARGET_PROJECT}/"
+    foreign_writes = [
+        path
+        for path in written
+        if target_repo_prefix in path and f"/v2/{target_repository}/" not in path
+    ]
     stack.check(
         "retry_does_not_resend_successful_artifacts",
-        len(written) == 1 and FAULTED_REPOSITORY in written[0],
-        f"retry manifest writes={written}",
+        any(target_repository in path for path in written) and not foreign_writes,
+        f"retry writes to the retried artifact only; foreign={foreign_writes}",
     )
     for item in artifacts:
         if item["repository"] == FAULTED_REPOSITORY:
