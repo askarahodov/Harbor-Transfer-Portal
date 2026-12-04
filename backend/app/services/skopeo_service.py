@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.services.harbor_settings import EffectiveHarborSettings, HarborSettingsService
 from app.services.retry_policy import RetryBudget, RetryPolicy, is_retryable_message
+from app.utils.process_tree import terminate_process_tree
 
 _DIGEST_PATTERN = r"sha256:[a-f0-9]{64}"
 _REPOSITORY_PATTERN = r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*"
@@ -151,16 +152,7 @@ class AsyncioCommandRunner:
 
     @staticmethod
     def _terminate_process_group(process: asyncio.subprocess.Process) -> None:
-        pid = getattr(process, "pid", None)
-        if pid is not None:
-            try:
-                os.killpg(pid, signal.SIGKILL)
-                return
-            except ProcessLookupError:
-                return
-            except PermissionError:
-                pass
-        process.kill()
+        terminate_process_tree(process, signal.SIGKILL)
 
     @staticmethod
     def _environment(root: Path) -> dict[str, str]:

@@ -7,8 +7,9 @@ from typing import Literal, Protocol
 
 from sqlalchemy.orm import Session
 
-from app.config import Settings
+from app.config import RegistryTool, Settings
 from app.services.nexus_service import NexusService
+from app.services.regctl_service import RegctlService
 from app.services.skopeo_service import ImageReference, SkopeoService, TargetState
 
 RegistryClientFactory = Callable[[Session, str | None], "RegistryClient"]
@@ -73,7 +74,12 @@ def create_registry_client(
     profile_id: str | None = None,
     progress: Callable | None = None,
 ) -> RegistryClient:
-    """Factory function to create registry client based on type."""
+    """Factory function to create registry client based on type.
+
+    The image transport (Skopeo or regctl) is selected by
+    ``settings.registry_tool`` for every production path. Helm operations are
+    unaffected: they stay on Helm regardless of the selected image transport.
+    """
     if registry_type == "harbor":
         return _HarborClientWrapper(session, settings, profile_id)
     elif registry_type == "nexus":
@@ -82,12 +88,42 @@ def create_registry_client(
         raise ValueError(f"Unknown registry type: {registry_type}")
 
 
+def resolve_image_transport(
+    settings: Settings,
+) -> type[SkopeoService] | type[RegctlService]:
+    """Return the image transport class chosen by ``REGISTRY_TOOL``.
+
+    ``skopeo`` (default, Docker Edition) and ``regctl`` (Native Edition) are
+    the only accepted values; anything else is a configuration error rather
+    than a silent fallback, so a typo cannot quietly change the transport.
+    """
+    tool = settings.registry_tool
+    if tool is None:
+        return SkopeoService
+    if not isinstance(tool, RegistryTool):
+        if not isinstance(tool, str):
+            # A non-string value (e.g. an unconfigured/mocked attribute) keeps
+            # the historical default instead of failing a type check.
+            return SkopeoService
+        try:
+            tool = RegistryTool(tool)
+        except ValueError as exc:
+            raise ValueError(
+                f"REGISTRY_TOOL must be one of "
+                f"{', '.join(item.value for item in RegistryTool)}; got {tool!r}"
+            ) from exc
+    if tool is RegistryTool.REGCTL:
+        return RegctlService
+    return SkopeoService
+
+
 class _HarborClientWrapper:
-    """Adapter for Harbor OCI transfer operations via SkopeoService."""
+    """Adapter for Harbor OCI transfer operations via the configured transport."""
 
     def __init__(self, session: Session, settings: Settings, profile_id: str | None = None):
-        # Transfer operations use the OCI transport (Skopeo), not Harbor's HTTP API.
-        self.client = SkopeoService(
+        # Transfer operations use the OCI transport, not Harbor's HTTP API.
+        transport = resolve_image_transport(settings)
+        self.client = transport(
             session, settings, harbor_profile_id=profile_id
         )
 
