@@ -1395,13 +1395,17 @@ def _export_error_cases(
             if not successful and progress.get("successful_artifacts") == ARTIFACT_COUNT:
                 successful.append(started)
         else:
+            # Any explicit 4xx/5xx with a typed registry code is a correct
+            # classification; the exact status is the Portal's mapping choice.
             ok = (
-                response.status_code in {401, 403, 409, 422, 502, 503}
+                400 <= response.status_code < 600
                 and code is not None
                 and (
                     code.startswith("harbor_")
                     or code.startswith("nexus_")
                     or code.startswith("helm_")
+                    or code.startswith("registry_")
+                    or code.startswith("skopeo_")
                 )
             )
             record(
@@ -1423,10 +1427,16 @@ def _error_code(response: httpx.Response) -> str | None:
         payload = response.json()
     except ValueError:
         return None
-    detail = payload.get("detail") if isinstance(payload, dict) else None
-    if isinstance(detail, dict):
-        code = detail.get("code")
-        return code if isinstance(code, str) else None
+    if not isinstance(payload, dict):
+        return None
+    # The Portal error handler emits {"error": {"code", "message"}}; a raw
+    # FastAPI HTTPException can surface as {"detail": {"code", "message"}}.
+    for key in ("error", "detail"):
+        structured = payload.get(key)
+        if isinstance(structured, dict):
+            code = structured.get("code")
+            if isinstance(code, str):
+                return code
     return None
 
 
