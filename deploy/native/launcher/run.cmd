@@ -85,7 +85,7 @@ if %WAITED% GEQ 120 (
   exit /b 1
 )
 set /a WAITED+=1
-timeout /t 1 /nobreak >nul
+timeout /t 1 /nobreak <nul >nul
 goto wait_health_loop
 
 :status
@@ -113,7 +113,7 @@ tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul 2>&1
 if errorlevel 1 goto stop_done
 if %WAITED% GEQ 15 goto stop_force
 set /a WAITED+=1
-timeout /t 1 /nobreak >nul
+timeout /t 1 /nobreak <nul >nul
 goto stop_wait
 :stop_force
 taskkill /PID %PID% /T /F >nul 2>&1

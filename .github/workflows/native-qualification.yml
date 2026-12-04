@@ -275,10 +275,15 @@ jobs:
           sudo apt-get install -y -qq "$RUNNER_TEMP"/packages/*.deb
           id harbor-transfer-portal
           sudo systemctl start harbor-transfer-portal || true
-          sleep 2
+          sleep 3
+          echo '--- status ---'
           sudo systemctl --no-pager status harbor-transfer-portal || true
-          sudo journalctl -u harbor-transfer-portal --no-pager -n 50 || true
-          sudo tail -50 /opt/harbor-transfer-portal/data/logs/portal.log 2>/dev/null || true
+          echo '--- journal ---'
+          sudo journalctl -u harbor-transfer-portal --no-pager -n 80 || true
+          echo '--- portal log ---'
+          sudo tail -80 /opt/harbor-transfer-portal/data/logs/portal.log 2>/dev/null || true
+          echo '--- unit ---'
+          sudo systemctl cat harbor-transfer-portal || true
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1; then break; fi
             sleep 1
