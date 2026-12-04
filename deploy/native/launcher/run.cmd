@@ -46,8 +46,8 @@ exit /b 2
 
 :resolve_python
 set "PY="
-if exist "%~dp0python\venv\Scripts\python.exe" set "PY=%~dp0python\venv\Scripts\python.exe"
-if not defined PY if exist "%~dp0python\python.exe" set "PY=%~dp0python\python.exe"
+if exist "%~dp0python\runtime\Scripts\python.exe" set "PY=%~dp0python\runtime\Scripts\python.exe"
+if not defined PY if exist "%~dp0python\runtime\python.exe" set "PY=%~dp0python\runtime\python.exe"
 if not defined PY (
   echo ERROR: embedded Python runtime not found under python\ ^(bundle built with --skip-runtime?^)
   exit /b 2

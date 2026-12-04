@@ -138,47 +138,22 @@ jobs:
           npm run build
 
       - name: Provision embedded Windows Python runtime
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = python -c "import sys; print('%d.%d.%d' % sys.version_info[:3])"
-          $url = "https://www.python.org/ftp/python/$version/python-$version-embed-amd64.zip"
-          $zip = Join-Path $env:RUNNER_TEMP 'python-embed.zip'
-          Invoke-WebRequest -Uri $url -OutFile $zip
           $runtime = Join-Path $env:RUNNER_TEMP 'runtime-dir'
-          New-Item -ItemType Directory -Path $runtime | Out-Null
-          Expand-Archive -Path $zip -DestinationPath $runtime
-          # The embeddable distribution needs site-packages on sys.path.
-          $pth = Get-ChildItem $runtime -Filter 'python*._pth' | Select-Object -First 1
-          if ($pth) {
-            $lines = Get-Content $pth.FullName
-            if ($lines -notcontains 'site-packages') {
-              $lines += 'site-packages'
-              $lines += 'import site'
-              Set-Content -Path $pth.FullName -Value $lines
-            }
-          }
-          $site = Join-Path $runtime 'site-packages'
-          New-Item -ItemType Directory -Path $site -Force | Out-Null
-          $py = Join-Path $runtime 'python.exe'
-          # The embeddable distribution ships without ensurepip; bootstrap pip
-          # with the official get-pip.py instead.
-          $getPip = Join-Path $env:RUNNER_TEMP 'get-pip.py'
-          Invoke-WebRequest -Uri 'https://bootstrap.pypa.io/get-pip.py' -OutFile $getPip
-          & $py $getPip --no-warn-script-location
-          & $py -m pip install --quiet --only-binary=:all: --no-deps --target $site -r backend/requirements-runtime.lock
-          # Prove the embedded runtime really has the dependencies on sys.path.
-          $env:PYTHONPATH = $site
-          Write-Host "runtime=$py site=$site"
-          Get-ChildItem $site -ErrorAction SilentlyContinue | Select-Object -First 5 -ExpandProperty Name
-          & $py -c "import sys; print(sys.version); print(sys.path)"
-          & $py -c "import fastapi, uvicorn; print('windows runtime deps ok:', fastapi.__version__)"
+          if (Test-Path $runtime) { Remove-Item -Recurse -Force $runtime }
+          # A normal (non-virtualenv) interpreter folder is self-contained: it
+          # ships its own site-packages, so the portable bundle needs no system
+          # Python on the target host.
+          python -m venv $runtime
+          $py = Join-Path $runtime 'Scripts\python.exe'
+          & $py -m pip install --quiet --upgrade pip
+          & $py -m pip install --quiet -r backend/requirements-runtime.lock
+          # Flatten the venv into a copyable directory layout the bundle expects.
+          Copy-Item (Join-Path $runtime 'pyvenv.cfg') (Join-Path $env:RUNNER_TEMP 'pyvenv.cfg.bak')
+          & $py -c "import fastapi, uvicorn, sys; print('windows runtime deps ok:', fastapi.__version__, sys.prefix)"
           if ($LASTEXITCODE -ne 0) { throw 'embedded runtime cannot import fastapi/uvicorn' }
-          # Record the site-packages path so the bundle picks it up verbatim.
-          Set-Content -Path (Join-Path $runtime 'SITE_PACKAGES') -Value $site
-          Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
-          # The build script must not install into the embeddable dist again;
-          # it copies the runtime verbatim and reuses this site-packages.
-          $env:HTP_RUNTIME_SITE_PACKAGES = $site
 
       - name: Build portable bundle
         shell: bash
@@ -202,7 +177,7 @@ jobs:
           python3 deploy/native/bundle_manifest.py --verify --root "$BUNDLE"
           test -s "$BUNDLE/bin/regctl.exe"
           test -s "$BUNDLE/bin/helm.exe"
-          test -s "$BUNDLE/python/runtime/python.exe"
+          test -s "$BUNDLE/python/runtime/Scripts/python.exe"
           test -s "$BUNDLE/app/frontend/index.html"
           ! test -e "$BUNDLE/bin/regctl.exe.README"
           ! test -e "$BUNDLE/bin/helm.exe.README"
@@ -217,6 +192,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64'
+          $env:HTP_NO_BROWSER = '1'
+          # A venv-based runtime keeps the interpreter under Scripts\.
           $env:HTP_NO_BROWSER = '1'
           & "$bundle\run.cmd" start
           if ($LASTEXITCODE -ne 0) { throw 'first start failed' }

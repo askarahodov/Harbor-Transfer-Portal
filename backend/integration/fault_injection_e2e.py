@@ -116,8 +116,11 @@ class Registry:
         request = urllib.request.Request(
             self._url(path), data=body, method=method, headers=headers or {}
         )
-        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - local registry
-            return response.status, response.read()
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310
+                return response.status, response.read()
+        except urllib.error.HTTPError as exc:
+            raise Failure(f"{method} {path} -> HTTP {exc.code}: {exc.read()[:200]!r}") from exc
 
     def upload_blob(self, data: bytes) -> str:
         digest, payload = _blob(data)

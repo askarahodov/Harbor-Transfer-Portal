@@ -240,7 +240,11 @@ elif [ -n "$PYTHON_RUNTIME_DIR" ]; then
   [ -d "$PYTHON_RUNTIME_DIR" ] || fail "python runtime dir not found: $PYTHON_RUNTIME_DIR"
   cp -RL "$PYTHON_RUNTIME_DIR/." "$BUNDLE/python/runtime/"
   if [ "$PLATFORM" = windows-x86_64 ]; then
-    RUNTIME_PY="$BUNDLE/python/runtime/python.exe"
+    if [ -e "$BUNDLE/python/runtime/Scripts/python.exe" ]; then
+      RUNTIME_PY="$BUNDLE/python/runtime/Scripts/python.exe"
+    else
+      RUNTIME_PY="$BUNDLE/python/runtime/python.exe"
+    fi
   else
     RUNTIME_PY="$BUNDLE/python/runtime/bin/python$PYTHON_VERSION"
   fi
