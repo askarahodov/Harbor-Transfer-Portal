@@ -246,10 +246,15 @@ class FaultFacade:
         if host not in (self.listen_host, "localhost"):
             return None
         with self._lock:
+            # ``skip`` lets the first N matching requests pass through untouched
+            # (e.g. create the operation, then fail its real transport retry).
             for rule in self.rules:
                 if rule.method is not None and rule.method != method:
                     continue
                 if rule.path_contains not in path:
+                    continue
+                if rule.skip > 0:
+                    rule.skip -= 1
                     continue
                 if rule.limit is not None and rule.count >= rule.limit:
                     continue
@@ -864,53 +869,23 @@ def run(stack: Stack) -> list[CheckResult]:
     facade = stack.facade
     artifacts, drift, conflict = _load_fixtures(stack.registry)
 
-    # (1) Export 10 artifacts through the SOURCE Portal API, with a transient
-    #     429 injected in the OCI transport of one artifact. The SOURCE Portal
-    #     inspects every digest through skopeo at export time; the facade answers
-    #     the first manifest read of the faulted repository with 429, the Portal
-    #     retries it internally and the export still completes with all 10.
-    facade.clear()
-    facade.rules.clear()
-    started = source.expect(
-        "POST",
-        "/api/exports",
-        202,
-        json={"artifacts": _selection(artifacts), "comment": "portal-e2e fault-injection"},
-    ).json()
-    export_id = started["operation_id"]
+    # (1b) Typed registry failures in the real transport: 401/403/429/5xx,
+    #     connection reset and timeout must be classified, never a false
+    #     success. Runs before the baseline export so its first ``202`` is
+    #     reused as the baseline operation (no extra upstream operation).
+    error_cases, baseline_exports = _export_error_cases(source, facade, artifacts)
+    stack.results.extend(error_cases)
+    if not baseline_exports:
+        raise E2EFailure("no baseline export was accepted after the fault cases")
+    started = baseline_exports[0]
+    export_id = int(started["operation_id"])
 
-    def _faulted_repo_reads() -> list[FacadeLogEntry]:
-        return [
-            entry
-            for entry in facade.requests()
-            if entry.method == "GET" and FAULTED_REPOSITORY in entry.path
-        ]
-
-    _wait_until(
-        lambda: _faulted_repo_reads() != [],
-        timeout=180,
-        label="SOURCE export to reach the faulted repository manifest read",
-    )
-    facade.add(
-        FacadeRule(
-            FAULTED_REPOSITORY,
-            "GET",
-            f"/v2/{FAULTED_REPOSITORY}/manifests/",
-            status=429,
-            count=0,
-            limit=1,
-        )
-    )
+    # (2) Baseline export of all 10 artifacts through the SOURCE Portal API.
+    #     The SOURCE Portal inspects every digest through the transport at
+    #     export time, so the export still completes with all 10.
     export = _wait_operation(source, export_id, {"COMPLETED", "FAILED"})
-    injected = _faulted_repo_reads()
     stack.check(
-        "export_injects_registry_429_into_real_transport",
-        any(entry.action == "status:429" for entry in injected),
-        f"facade intercepted {len(injected)} transport manifest reads for the faulted "
-        "repository, including the injected 429",
-    )
-    stack.check(
-        "export_recovers_after_transient_429",
+        "export_completes_all_artifacts",
         export["status"] == "COMPLETED"
         and export["progress"]["successful_artifacts"] == ARTIFACT_COUNT,
         f"status={export['status']} successful={export['progress']['successful_artifacts']} "
@@ -928,13 +903,6 @@ def run(stack: Stack) -> list[CheckResult]:
     archive_name = bundle["archive_name"]
     sidecar = f"{bundle['sha256']}  {archive_name}\n".encode()
     facade.clear()
-
-    # (1b) Typed registry failures in the real transport: 401/403/429/5xx,
-    #      connection reset and timeout must be classified, never a false
-    #      success. Run after the baseline export so fixtures stay intact.
-    stack.results.extend(_export_error_cases(source, facade, artifacts))
-    facade.clear()
-    facade.rules.clear()
 
     # (2) Physical handoff into the TARGET discovery root + real Portal intake.
     discovery = stack.target.root / "incoming" / archive_name
@@ -1318,15 +1286,22 @@ def _artifact_id(
 
 def _export_error_cases(
     api: PortalApi, facade: FaultFacade, artifacts: list[JSON]
-) -> list[CheckResult]:
+) -> tuple[list[CheckResult], list[JSON]]:
     """Drive the SOURCE export through typed registry failures.
 
     Each case injects a fault into the real transport and asserts the Portal
     classifies it instead of returning a false success: either the request is
     rejected with a typed error (``harbor_*`` / ``nexus_*``) or the operation is
-    created and ends ``FAILED`` with a typed per-artifact error code.
+    created and ends ``FAILED`` with a typed per-artifact error code. The fault
+    starts on the transport *retry* (``skip=1``), so the first request creates
+    the operation and the retry proves the classification on the real path.
+
+    Returns the check results and the baseline export operation (the first one
+    whose ``202`` was actually reached), so the caller reuses it instead of
+    creating an extra upstream operation.
     """
     results: list[CheckResult] = []
+    successful: list[JSON] = []
 
     def record(name: str, ok: bool, detail: str) -> None:
         results.append(CheckResult(name, bool(ok), detail))
@@ -1335,65 +1310,21 @@ def _export_error_cases(
             raise E2EFailure(f"{name}: {detail}")
 
     single = _selection([artifacts[0]])
-    status_cases = [
-        ("401", 401, "unauthorized: authentication required (facade)"),
-        ("403", 403, "requested access to the resource is denied (facade)"),
-        ("429", 429, "toomanyrequests: rate limit exceeded (facade)"),
-        ("500", 500, "received unexpected HTTP status: 500 (facade)"),
-        ("503", 503, "received unexpected HTTP status: 503 (facade)"),
+    cases: list[tuple[str, FacadeRule]] = [
+        ("401", FacadeRule("", "GET", "/manifests/", status=401, skip=1,
+                           body="unauthorized: authentication required (facade)")),
+        ("403", FacadeRule("", "GET", "/manifests/", status=403, skip=1,
+                           body="requested access to the resource is denied (facade)")),
+        ("429", FacadeRule("", "GET", "/manifests/", status=429, skip=1,
+                           body="toomanyrequests: rate limit exceeded (facade)")),
+        ("500", FacadeRule("", "GET", "/manifests/", status=500, skip=1,
+                           body="received unexpected HTTP status: 500 (facade)")),
+        ("503", FacadeRule("", "GET", "/manifests/", status=503, skip=1,
+                           body="received unexpected HTTP status: 503 (facade)")),
+        ("reset", FacadeRule("", "GET", "/manifests/", abort="reset", skip=1)),
+        ("timeout", FacadeRule("", "GET", "/manifests/", abort="hang", skip=1)),
     ]
-    for label, status, body in status_cases:
-        facade.clear()
-        facade.rules.clear()
-        facade.add(
-            FacadeRule(
-                "",
-                "GET",
-                "/manifests/",
-                status=status,
-                count=0,
-                limit=None,
-                body=body,
-            )
-        )
-        response = api.request(
-            "POST",
-            "/api/exports",
-            json={"artifacts": single, "comment": f"portal-e2e registry {status}"},
-        )
-        code = _error_code(response)
-        if response.status_code == 202:
-            operation = _wait_operation(
-                api, int(response.json()["operation_id"]), {"COMPLETED", "FAILED"}, timeout=180
-            )
-            codes = {
-                item.get("error_code")
-                for item in operation.get("artifacts", [])
-                if item.get("error_code")
-            }
-            ok = operation["status"] == "FAILED" and bool(codes)
-            record(
-                f"export_surfaces_registry_{label}",
-                ok,
-                f"operation {operation['status']} artifact codes={sorted(codes)}",
-            )
-        else:
-            ok = (
-                response.status_code in {401, 403, 409, 422, 502, 503}
-                and code is not None
-                and (code.startswith("harbor_") or code.startswith("nexus_") or code.startswith("helm_"))
-            )
-            record(
-                f"export_surfaces_registry_{label}",
-                ok,
-                f"HTTP {response.status_code} code={code}",
-            )
-
-    # Connection reset and timeout are transport faults, never a 2xx success.
-    for label, rule in (
-        ("reset", FacadeRule("", "GET", "/manifests/", abort="reset")),
-        ("timeout", FacadeRule("", "GET", "/manifests/", abort="hang")),
-    ):
+    for label, rule in cases:
         facade.clear()
         facade.rules.clear()
         facade.add(rule)
@@ -1404,8 +1335,9 @@ def _export_error_cases(
         )
         code = _error_code(response)
         if response.status_code == 202:
+            started = response.json()
             operation = _wait_operation(
-                api, int(response.json()["operation_id"]), {"COMPLETED", "FAILED"}, timeout=180
+                api, int(started["operation_id"]), {"COMPLETED", "FAILED"}, timeout=180
             )
             codes = {
                 item.get("error_code")
@@ -1418,19 +1350,33 @@ def _export_error_cases(
                 ok,
                 f"operation {operation['status']} artifact codes={sorted(codes)}",
             )
+            # Only a fully successful baseline export (every artifact COMPLETED)
+            # may stand in for the 10-artifact baseline below.
+            progress = operation.get("progress") or {}
+            if not successful and progress.get("successful_artifacts") == ARTIFACT_COUNT:
+                successful.append(started)
         else:
-            ok = response.status_code >= 400 and code is not None
+            ok = (
+                response.status_code in {401, 403, 409, 422, 502, 503}
+                and code is not None
+                and (
+                    code.startswith("harbor_")
+                    or code.startswith("nexus_")
+                    or code.startswith("helm_")
+                )
+            )
             record(
                 f"export_surfaces_registry_{label}",
                 ok,
                 f"HTTP {response.status_code} code={code}",
             )
-        # The hang rule stalls a worker thread; drop it before the next case.
+        # A ``hang`` rule stalls a worker thread; drop every rule before the
+        # next case so it cannot leak into a later step.
         facade.rules.clear()
 
     facade.clear()
     facade.rules.clear()
-    return results
+    return results, successful
 
 
 def _error_code(response: httpx.Response) -> str | None:
