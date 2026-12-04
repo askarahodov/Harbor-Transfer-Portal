@@ -1081,7 +1081,9 @@ def run(stack: Stack) -> list[CheckResult]:
     source.close()
     source = PortalApi(stack.source.api)
     source.login()
-    reconciled = _wait_operation(source, midflight_id, {"COMPLETED", "FAILED", "CANCELLED"}, timeout=180)
+    reconciled = _wait_operation(
+        source, midflight_id, {"COMPLETED", "FAILED", "CANCELLED"}, timeout=180
+    )
     stack.check(
         "midflight_restart_reconciles_operation",
         reconciled["status"] in {"FAILED", "CANCELLED"},
@@ -1098,10 +1100,11 @@ def run(stack: Stack) -> list[CheckResult]:
         202,
         json={"artifacts": _selection([artifacts[1]]), "comment": "portal-e2e post-restart"},
     ).json()
-    resumed_done = _wait_operation(source, int(resumed["operation_id"]), {"COMPLETED", "FAILED"})
-    resumed_bundle = source.expect("GET", f"/api/exports/{resumed['operation_id']}/bundle", 200).json()
+    resumed_id = int(resumed["operation_id"])
+    resumed_done = _wait_operation(source, resumed_id, {"COMPLETED", "FAILED"})
+    resumed_bundle = source.expect("GET", f"/api/exports/{resumed_id}/bundle", 200).json()
     resumed_ticket = source.expect(
-        "POST", f"/api/exports/{resumed['operation_id']}/download-ticket", 200
+        "POST", f"/api/exports/{resumed_id}/download-ticket", 200
     ).json()
     resumed_download = source.client.get(resumed_ticket["download_url"], headers=source.headers())
     resumed_sha = _sha256(resumed_download.content)
@@ -1111,7 +1114,7 @@ def run(stack: Stack) -> list[CheckResult]:
         and len(resumed_bundle.get("sha256", "")) == 64
         and resumed_download.status_code == 200
         and resumed_sha == resumed_bundle["sha256"],
-        f"operation {resumed['operation_id']} status={resumed_done['status']} "
+        f"operation {resumed_id} status={resumed_done['status']} "
         f"bundle sha256={resumed_bundle.get('sha256')} download matches="
         f"{resumed_sha == resumed_bundle['sha256']}",
     )

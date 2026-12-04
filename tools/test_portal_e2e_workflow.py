@@ -92,7 +92,10 @@ class PortalE2EWorkflowTests(unittest.TestCase):
     def test_registry_tool_is_configurable(self) -> None:
         # A later regctl matrix only needs the env value to change; the workflow
         # must already read REGISTRY_TOOL with a skopeo default.
-        self.assertEqual(self.workflow["env"]["REGISTRY_TOOL"], "${{ vars.REGISTRY_TOOL || 'skopeo' }}")
+        self.assertEqual(
+            self.workflow["env"]["REGISTRY_TOOL"],
+            "${{ vars.REGISTRY_TOOL || 'skopeo' }}",
+        )
         browser_step = next(
             step for step in self._job()["steps"] if "e2e:browser" in str(step.get("run", ""))
         )
