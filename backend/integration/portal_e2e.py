@@ -1069,6 +1069,10 @@ def run(stack: Stack) -> list[CheckResult]:
     # re-verifies the whole bundle by reading every manifest, which is not a
     # re-send but would blur the write-only proof.
     retry_requests = facade.requests()
+    _log(
+        "DEBUG window "
+        + json.dumps([(e.method, e.path, e.action, e.status) for e in retry_requests])
+    )
     stack.check(
         "retry_receipt_covers_failed_artifact",
         bool(retry_artifacts)
