@@ -70,3 +70,5 @@ node_modules/
 .retry-extract/
 backend/.retry-extract/
 .kilocodeignore
+# local git worktree checkouts accidentally placed in-tree
+/main/
