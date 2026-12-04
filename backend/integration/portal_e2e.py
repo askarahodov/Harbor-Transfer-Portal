@@ -1025,6 +1025,8 @@ def run(stack: Stack) -> list[CheckResult]:
     failed_artifact_id = _import_artifact_id(target, import_id, FAULTED_REPOSITORY)
 
     # (4) Retry only the failed artifact through the Portal retry endpoint.
+    #     The facade log is cleared *after* the retry operation is executed, so
+    #     the log holds only the requests the retry itself made.
     facade.clear()
     facade.rules.clear()
     retry = target.expect(
@@ -1044,6 +1046,9 @@ def run(stack: Stack) -> list[CheckResult]:
         json={"destination_plan_id": retry_plan_id},
     )
     retry_status = _wait_operation(target, retry_id, {"COMPLETED", "FAILED", "CANCELLED"})
+    # Keep only the retry's own transport requests for the no-resend proof.
+    retry_requests = facade.requests()
+    facade.clear()
     stack.check(
         "single_artifact_retry_completes",
         retry_status["status"] == "COMPLETED",
@@ -1062,7 +1067,6 @@ def run(stack: Stack) -> list[CheckResult]:
 
     # (5) Successful artifacts are never re-sent: the facade saw only the single
     #     faulted artifact written during the retry, nothing else.
-    retry_requests = facade.requests()
     written = [
         entry.path
         for entry in retry_requests
