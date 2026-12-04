@@ -217,6 +217,7 @@ class FacadeRule:
     count: int = 0
     limit: int | None = None  # apply only the first N matching requests
     body: str | None = None  # override the transport phrase for a status rule
+    skip: int = 0  # let the first N matching requests pass before applying the rule
 
 
 @dataclass(slots=True)
@@ -1314,16 +1315,41 @@ def _export_error_cases(
 
     single = _selection([artifacts[0]])
     cases: list[tuple[str, FacadeRule]] = [
-        ("401", FacadeRule("", "GET", "/manifests/", status=401, skip=1,
-                           body="unauthorized: authentication required (facade)")),
-        ("403", FacadeRule("", "GET", "/manifests/", status=403, skip=1,
-                           body="requested access to the resource is denied (facade)")),
-        ("429", FacadeRule("", "GET", "/manifests/", status=429, skip=1,
-                           body="toomanyrequests: rate limit exceeded (facade)")),
-        ("500", FacadeRule("", "GET", "/manifests/", status=500, skip=1,
-                           body="received unexpected HTTP status: 500 (facade)")),
-        ("503", FacadeRule("", "GET", "/manifests/", status=503, skip=1,
-                           body="received unexpected HTTP status: 503 (facade)")),
+        (
+            "401",
+            FacadeRule(
+                "", "GET", "/manifests/", status=401, skip=1,
+                body="unauthorized: authentication required (facade)",
+            ),
+        ),
+        (
+            "403",
+            FacadeRule(
+                "", "GET", "/manifests/", status=403, skip=1,
+                body="requested access to the resource is denied (facade)",
+            ),
+        ),
+        (
+            "429",
+            FacadeRule(
+                "", "GET", "/manifests/", status=429, skip=1,
+                body="toomanyrequests: rate limit exceeded (facade)",
+            ),
+        ),
+        (
+            "500",
+            FacadeRule(
+                "", "GET", "/manifests/", status=500, skip=1,
+                body="received unexpected HTTP status: 500 (facade)",
+            ),
+        ),
+        (
+            "503",
+            FacadeRule(
+                "", "GET", "/manifests/", status=503, skip=1,
+                body="received unexpected HTTP status: 503 (facade)",
+            ),
+        ),
         ("reset", FacadeRule("", "GET", "/manifests/", abort="reset", skip=1)),
         ("timeout", FacadeRule("", "GET", "/manifests/", abort="hang", skip=1)),
     ]

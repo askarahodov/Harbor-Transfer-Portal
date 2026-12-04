@@ -181,13 +181,18 @@ class PortalApiE2ETests(unittest.TestCase):
     def test_typed_registry_failures_are_exercised(self) -> None:
         # The failure table is data-driven; assert the statuses and transport
         # labels are present plus the shared typed-check label.
-        self.assertIn('("401", FacadeRule("", "GET", "/manifests/", status=401', self.source)
-        self.assertIn('("403", FacadeRule("", "GET", "/manifests/", status=403', self.source)
-        self.assertIn('("429", FacadeRule("", "GET", "/manifests/", status=429', self.source)
-        self.assertIn('("500", FacadeRule("", "GET", "/manifests/", status=500', self.source)
-        self.assertIn('("503", FacadeRule("", "GET", "/manifests/", status=503', self.source)
-        self.assertIn('("reset", FacadeRule("", "GET", "/manifests/", abort="reset"', self.source)
-        self.assertIn('("timeout", FacadeRule("", "GET", "/manifests/", abort="hang"', self.source)
+        self.assertIn('"401",', self.source)
+        self.assertIn("status=401, skip=1", self.source)
+        self.assertIn('"403",', self.source)
+        self.assertIn("status=403, skip=1", self.source)
+        self.assertIn('"429",', self.source)
+        self.assertIn("status=429, skip=1", self.source)
+        self.assertIn('"500",', self.source)
+        self.assertIn("status=500, skip=1", self.source)
+        self.assertIn('"503",', self.source)
+        self.assertIn("status=503, skip=1", self.source)
+        self.assertIn("abort=\"reset\", skip=1", self.source)
+        self.assertIn("abort=\"hang\", skip=1", self.source)
         self.assertIn("export_surfaces_registry_{label}", self.source)
 
     def test_midflight_restart_and_recovery_are_proven(self) -> None:
