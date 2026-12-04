@@ -13,30 +13,6 @@
 - Внешний `.sha256` sidecar архива сохранён как дополнительная проверка копирования (#635).
 - Per-artifact retry для SOURCE export: `POST /api/exports/{operation_id}/artifacts/{artifact_id}/retry` повторяет только выбранный failed артефакт в той же операции/delivery, переиспользуя успешные payload и сохранённый profile snapshot; SOURCE digest перепроверяется (drift требует нового export), permanent ошибки не ретраятся, а в ExportView рядом с каждой failed строкой появляется кнопка «Повторить» (#638).
 
-## 2.0.0 - 2026-12-04
-
-### Добавлено
-
-- Native Edition: portable Windows ZIP и Linux TAR.GZ без установки, с
-  встроенным Python, regctl и Helm; frontend отдаётся backend.
-- Bundle v2: `.tar.gz` + `manifest.json` с per-artifact SHA-256.
-- Per-artifact state (миграция `0014`) и retry отдельного артефакта на SOURCE и
-  TARGET; прогресс переживает перезапуск.
-- Bounded retry/backoff для временных ошибок реестра.
-- regctl как переносимый image-транспорт (опционально, Skopeo сохраняется).
-- GitHub Actions qualification: windows-latest/ubuntu-latest, fault-injection
-  E2E, upgrade/migration, сборка DEB и RPM.
-
-### Удалено
-
-- Ed25519-подпись bundle, trust-пакеты и управление ключами; история остаётся
-  legacy-метаданными (миграция `0013`).
-
-### Изменено
-
-- Импорт подписанного Bundle v1 отклоняется типизированной ошибкой.
-- `run.sh`/`run.cmd` ждут реальной готовности API и корректно останавливают
-  процесс.
 ## 1.1.4 - опубликован 2026-12-01
 
 [GitHub Release v1.1.4](https://github.com/askarahodov/Harbor-Transfer-Portal/releases/tag/v1.1.4) · tag `v1.1.4` → `bdf4306ba0d962974667f1be44e407381fe65378` · offline kit SHA-256 `9010abd53cffa31dd42657f6ea804892a660d250a4f6020a374ab4042b025a70`.
