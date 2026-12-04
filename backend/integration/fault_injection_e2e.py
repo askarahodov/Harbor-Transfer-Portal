@@ -176,8 +176,6 @@ class Registry:
             raise
         if status != 200:
             return None
-        # A conformant registry returns the digest it stored; fall back to the
-        # body hash if the header is absent.
         return body_digest(body)
 
     def get_manifest(self, tag: str) -> bytes | None:

@@ -245,8 +245,16 @@ elif [ -n "$PYTHON_RUNTIME_DIR" ]; then
     RUNTIME_PY="$BUNDLE/python/runtime/bin/python$PYTHON_VERSION"
   fi
   [ -e "$RUNTIME_PY" ] || fail "embedded runtime missing interpreter: $RUNTIME_PY"
-  "$RUNTIME_PY" -m pip install --quiet --no-cache-dir --target "$BUNDLE/python/runtime/site-packages" \
-    --only-binary=:all: --no-deps -r "$BUNDLE/app/requirements-runtime.lock" >/dev/null
+  if [ -z "${HTP_RUNTIME_SITE_PACKAGES:-}" ]; then
+    # Provision dependencies when the caller did not already prepare them.
+    if [ "$PLATFORM" = windows-x86_64 ]; then
+      SITE_TARGET="$BUNDLE/python/runtime/site-packages"
+    else
+      SITE_TARGET="$("$RUNTIME_PY" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+    fi
+    "$RUNTIME_PY" -m pip install --quiet --no-cache-dir --target "$SITE_TARGET" \
+      --only-binary=:all: --no-deps -r "$BUNDLE/app/requirements-runtime.lock" >/dev/null
+  fi
   RUNTIME_STATUS=embedded
 elif [ "$PLATFORM" = windows-x86_64 ]; then
   fail 'Windows runtime must be supplied with --python-runtime (provisioned on windows-latest)'

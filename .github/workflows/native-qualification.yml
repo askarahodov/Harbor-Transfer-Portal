@@ -116,6 +116,10 @@ jobs:
     defaults:
       run:
         shell: pwsh
+    env:
+      # Set by the runtime step; the build script copies the runtime verbatim
+      # instead of trying to run pip inside the embeddable distribution.
+      HTP_RUNTIME_SITE_PACKAGES: ${{ runner.temp }}\runtime-dir\site-packages
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -167,10 +171,15 @@ jobs:
           & $py $getPip --no-warn-script-location
           & $py -m pip install --quiet --only-binary=:all: --no-deps --target $site -r backend/requirements-runtime.lock
           # Prove the embedded runtime really has the dependencies on sys.path.
+          $env:PYTHONPATH = $site
           & $py -c "import fastapi, uvicorn; print('windows runtime deps ok:', fastapi.__version__)"
           if ($LASTEXITCODE -ne 0) { throw 'embedded runtime cannot import fastapi/uvicorn' }
           # Record the site-packages path so the bundle picks it up verbatim.
           Set-Content -Path (Join-Path $runtime 'SITE_PACKAGES') -Value $site
+          Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+          # The build script must not install into the embeddable dist again;
+          # it copies the runtime verbatim and reuses this site-packages.
+          $env:HTP_RUNTIME_SITE_PACKAGES = $site
 
       - name: Build portable bundle
         shell: bash

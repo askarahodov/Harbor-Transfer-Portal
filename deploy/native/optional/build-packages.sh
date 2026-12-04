@@ -78,8 +78,8 @@ if [ "$DO_DEB" = 1 ]; then
   mkdir -p "$PKG/DEBIAN" "$PKG/opt" "$PKG/lib/systemd/system" \
     "$PKG/etc/default" "$PKG/var/lib/harbor-transfer-portal"
   cp -a "$BUNDLE" "$PKG/opt/harbor-transfer-portal"
-  # The service runs as a dedicated unprivileged user; keep data writable.
-  chown -R 0:0 "$PKG"
+  # dpkg-deb --root-owner-group sets ownership; chown would need root and the
+  # build host runs unprivileged.
   install -m 0644 "$HERE/deb/systemd/harbor-transfer-portal.service" \
     "$PKG/lib/systemd/system/harbor-transfer-portal.service"
   sed "s/^Version: .*/Version: $VERSION/" "$HERE/deb/control" > "$PKG/DEBIAN/control"
