@@ -34,7 +34,6 @@ import json
 import os
 import socket
 import sys
-import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
