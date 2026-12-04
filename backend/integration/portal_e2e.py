@@ -1057,6 +1057,7 @@ def run(stack: Stack) -> list[CheckResult]:
         202,
         json={"destination_plan_id": retry_plan_id},
     )
+    _log("MARK after execute request")
 
     def _retry_left_ready() -> bool:
         detail = target.request("GET", f"/api/operations/{retry_id}")
@@ -1066,7 +1067,9 @@ def run(stack: Stack) -> list[CheckResult]:
         )
 
     _wait_until(_retry_left_ready, timeout=60, label="retry import to leave READY")
+    _log("MARK left ready")
     retry_status = _wait_operation(target, retry_id, {"COMPLETED", "FAILED", "CANCELLED"})
+    _log("MARK retry terminal")
     stack.check(
         "single_artifact_retry_completes",
         retry_status["status"] == "COMPLETED",
@@ -1081,6 +1084,7 @@ def run(stack: Stack) -> list[CheckResult]:
     # the retry *operation* (after the first execute response) count, so the
     # original import's concurrent workers are excluded by time.
     retry_requests = facade.requests()
+    _log("MARK snapshot")
     stack.check(
         "retry_receipt_covers_failed_artifact",
         bool(retry_artifacts)
