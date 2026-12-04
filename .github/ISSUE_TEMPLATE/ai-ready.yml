@@ -1,0 +1,94 @@
+name: AI-ready engineering task
+description: A scoped engineering task eligible for supervised AI implementation after repository-owner approval.
+title: "[AI-READY] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Заполняйте форму для одной законченной инженерной задачи. Само создание Issue не запускает AI-агента. Запуск допускается только после явного одобрения владельца репозитория в поле ниже.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: Какой проверяемый результат должен получить пользователь или система?
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: Что входит в задачу и что явно не входит?
+    validations:
+      required: true
+  - type: input
+    id: owner_role
+    attributes:
+      label: Owner / Role
+      description: Один ответственный owner и требуемая роль.
+      placeholder: "@username — Backend Developer"
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies
+      description: Укажите Issue/PR/ADR и порядок зависимостей. Напишите None, если зависимостей нет.
+    validations:
+      required: true
+  - type: dropdown
+    id: risk_class
+    attributes:
+      label: Risk class
+      description: Только Low допускается к первому AI-пилоту.
+      options:
+        - Low
+        - Medium
+        - High
+    validations:
+      required: true
+  - type: textarea
+    id: risks
+    attributes:
+      label: Risks
+      description: Возможный blast radius, security/privacy impact и способ ограничения риска.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance Criteria
+      description: Проверяемые критерии завершения. Каждый критерий — отдельный пункт списка.
+      placeholder: |
+        - [ ] ...
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: required_tests
+    attributes:
+      label: Required Tests
+      description: Точные проверки по docs/testing.md.
+    validations:
+      required: true
+  - type: textarea
+    id: documentation_impact
+    attributes:
+      label: Documentation Impact
+      description: Какие документы обновить или почему документация не затрагивается?
+    validations:
+      required: true
+  - type: textarea
+    id: definition_of_done
+    attributes:
+      label: Definition of Done
+      description: Что должно быть в diff, test evidence, review и PR?
+    validations:
+      required: true
+  - type: checkboxes
+    id: ai_execution_approval
+    attributes:
+      label: AI execution approval
+      description: Отмечать только владельцу репозитория. Workflow проверяет sender события.
+      options:
+        - label: I, repository owner, approve supervised AI execution for this task.
+          required: false

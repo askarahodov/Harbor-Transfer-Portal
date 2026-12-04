@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["patch", "summary"],
+  "properties": {
+    "patch": {
+      "type": "string",
+      "maxLength": 500000
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

@@ -9,6 +9,7 @@
 | Работа с экспортом/импортом | [User guide](user-guide.md) |
 | Пользователи, ключи, политики, резервные копии | [Admin guide](admin-guide.md) |
 | Запуск source checkout (Windows/Linux) | [Development](development.md) |
+| Подготовка AI-задач и supervised agent workflow | [AI agent workflow](ai-agent-workflow.md), [Pilot results](ai-agent-pilot-results.md) |
 | Установка готового offline kit | [Offline installation](../deploy/offline/README.md) |
 | Диагностика ошибок | [Troubleshooting](troubleshooting.md) |
 | Оценка безопасности | [Security](security.md) |
@@ -50,7 +51,7 @@
 - [Runtime mode](runtime-mode.md)
 - [Offline lifecycle](offline-lifecycle.md), [Structured logging](structured-logging.md), [Troubleshooting](troubleshooting.md)
 - [Deployment](../deploy/README.md), [Offline install kit](../deploy/offline/README.md)
-- [Testing/CI](testing.md), [Production acceptance v1.1.4](production-acceptance-v1.1.4.md), [Шаблоны evidence внешней приёмки](acceptance-evidence-templates.md), [Docsify shell](docsify.md), [Release notes 1.0.0](release-notes-v1.0.0.md), [CHANGELOG](../CHANGELOG.md)
+- [Testing/CI](testing.md), [Supervised AI workflow](ai-agent-workflow.md), [AI readiness audit](ai-agent-readiness-audit.md), [Production acceptance v1.1.4](production-acceptance-v1.1.4.md), [Шаблоны evidence внешней приёмки](acceptance-evidence-templates.md), [Docsify shell](docsify.md), [Release notes 1.0.0](release-notes-v1.0.0.md), [CHANGELOG](../CHANGELOG.md)
 
 ## Nexus — отдельно от baseline
 

@@ -41,15 +41,15 @@
 | Testing | Есть backend/frontend tests, protocol/security/integration tests, CI scope selection и правила выбора минимально достаточных проверок. | **Ready** |
 | CI | Есть scoped CI и агрегирующий `Quality Gate`; отдельные workflows отвечают за security scan, release и публикацию images. | **Ready** |
 | Roadmap / backlog | Есть `ROADMAP.md` и GitHub Issues. Но issue #575 требует внешних evidence/sign-offs и не является подходящей автономной coding-задачей. | **Partial** |
-| Issue templates / agent-ready contract | В tracked tree не обнаружен `.github/ISSUE_TEMPLATE`; явная opt-in policy для допуска Issue к AI-исполнению в документации не зафиксирована. | **Gap** |
+| Issue templates / agent-ready contract | Добавлены `.github/ISSUE_TEMPLATE/ai-ready.yml`, owner-only approval checkbox, read-only intake и ручной Codex runner; запуск требует настройки repository secrets и GitHub App. | **Partial** |
 | Branch protection | GitHub API показывает `main.protected=true`. ROADMAP фиксирует обязательный Quality Gate и запрет force-push/delete. Независимое approval не включено для single-maintainer; точные настройки защиты через доступную интеграцию прочитать не удалось. | **Partial** |
-| Agent execution workflow | В tracked `.github/workflows` есть CI/release/security/maintenance workflows, но нет workflow запуска coding agent. | **Gap** |
+| Agent execution workflow | Добавлены owner-only intake и ручной Codex runner: isolated workspace, patch handoff и draft PR через отдельный GitHub App token. Требует secrets/App setup и ручного dispatch. | **Partial** |
 | Agent role definitions | В репозитории есть общий `AGENTS.md`, но не обнаружены исполняемые профили/роли Coordinator, Architect, Developer, Test и Review с отдельными контрактами и передачей результатов. | **Gap** |
-| Autonomous repair loop | В `AGENTS.md` описан процесс исправления ошибок, но нет исполняемого цикла с лимитом попыток, классификацией blocker и сохранением evidence. | **Gap** |
+| Autonomous repair loop | Codex prompt ограничивает repair двумя попытками на одну failing check; автоматический CI-failure resume и независимый runtime counter пока отсутствуют. | **Partial** |
 | Autonomous next-task selection | Есть правило выбора READY Issue по приоритету в `AGENTS.md`, но нет автоматического selector, который проверяет dependencies и допустимость задачи. | **Gap** |
-| Worktree orchestration | В tracked repository не обнаружен механизм создания/изоляции agent worktrees и блокировки пересекающихся файлов. | **Gap** |
-| Agent PR lifecycle | Ручной PR-процесс определён, но нет автоматического создания PR агентом, ожидания CI, repair/review handoff и финального checkpoint. | **Gap** |
-| Credentials for write actions | Локальный GitHub MCP token специально read-only (`GITHUB_READ_ONLY=1`) и хранится вне repo с правами 0600. Отдельный безопасный write path для feature branch/PR automation в репозитории не описан. | **Partial / blocker for automation** |
+| Worktree orchestration | Каждый ручной Codex run получает отдельный ephemeral GitHub Actions workspace; shared/parallel worktree orchestration и conflict scheduler отсутствуют. | **Partial** |
+| Agent PR lifecycle | Runner создаёт draft PR через отдельный least-privilege GitHub App token; автоматический CI-failure repair/re-run и закрытие Issue после merge не реализованы. | **Partial** |
+| Credentials for write actions | Codex runner требует отдельный GitHub App token с Contents write + Pull requests write; private key хранится в Actions secret и используется только в PR job. Provisioning App/secrets владельцем ещё требуется. Read-only MCP token не расширяется. | **Partial / setup required** |
 
 ## 4. Сильные стороны, которые нужно сохранить
 
@@ -97,7 +97,7 @@
 - AI Software Factory M1 PR [#1](https://github.com/askarahodov/AI-Software-Factory/pull/1) находится в состоянии open / ready for review, но не merged. Аудит Harbor может выполняться независимо, однако M2 control plane нельзя считать уже поставленным в `main` фабрики.
 - В Harbor Transfer Portal `main` защищена (`protected=true`), но точная конфигурация required checks/review rules не подтверждена через API: endpoint branch protection вернул 403 для доступной интеграции. Нужна ручная проверка владельцем в GitHub Settings.
 - Issue [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575) — внешний release acceptance blocker. Она не должна автоматически назначаться coding agent.
-- Для следующего шага создана Issue [#624](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/624): supervised single-agent pilot before M2.
+- Для следующего шага создана Issue [#624](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/624): supervised single-agent pilot before M2. Первые intake artifacts реализуются в ветке `feat/supervised-ai-agent-pilot`; provider-specific model runner и write-capable PR adapter пока не настроены.
 
 ## 7. Рекомендуемая последовательность
 
@@ -156,7 +156,7 @@
 - [x] Разделены инженерная готовность, M2 automation readiness и production acceptance.
 - [x] Создана follow-up Issue #624.
 - [x] Docs CI на PR #625: scope, Docs и Quality Gate — SUCCESS ([run 46841170750](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/46841170750)).
-- [ ] Независимое внешнее ревью audit document.
+- [x] Intake gate и AI-ready Issue Form реализованы в отдельной follow-up ветке; audit status обновлён.\n- [ ] Подключение provider-specific coding runner и ограниченной write identity.\n- [ ] Независимое внешнее ревью audit document.
 
 ## 9. Ссылки на основные источники
 
