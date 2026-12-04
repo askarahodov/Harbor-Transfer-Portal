@@ -80,7 +80,7 @@ test-frontend:
 	cd frontend && npm test
 
 test-ci-scope:
-	python3 -m unittest tools.test_ci_scope tools.test_ci_workflow_contract
+	python3 -m unittest tools.test_ci_scope tools.test_ci_workflow_contract tools.test_no_nested_gitlinks tools.test_preflight_git_state
 
 dependency-locks-check:
 	python3 -m unittest tools.test_dependency_locks
