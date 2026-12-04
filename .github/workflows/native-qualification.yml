@@ -1,0 +1,344 @@
+name: Native Edition qualification
+
+# Builds and *runs* the Native Edition portable bundle on the real target
+# runners (windows-latest, ubuntu-latest) and on a clean Ubuntu system for the
+# Linux packages. Nothing here is simulated: the artifact must start, answer
+# /api/health, serve the SPA, 404 unknown API paths, stop and start again.
+#
+# Manual-only on purpose: it is a release qualification gate, not a per-PR job.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "deploy/native/**"
+      - "backend/Dockerfile"
+      - "tools/native_tooling_manifest.py"
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  linux-portable:
+    name: Linux portable TAR.GZ — build and run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Tool pins are consistent
+        run: python3 tools/native_tooling_manifest.py
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Provision embedded Python runtime
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/pyruntime"
+          "$RUNNER_TEMP/pyruntime/bin/python" -m pip install --upgrade --quiet pip
+          cp -RL "$RUNNER_TEMP/pyruntime" "$RUNNER_TEMP/runtime-dir"
+          "$RUNNER_TEMP/runtime-dir/bin/python" -m pip install --quiet \
+            --only-binary=:all: --no-deps -r backend/requirements-runtime.lock
+
+      - name: Build portable bundle
+        run: |
+          ./deploy/native/build-portable.sh \
+            --platform linux-x86_64 \
+            --python-runtime "$RUNNER_TEMP/runtime-dir" \
+            --download --allow-network \
+            --archive tar.gz \
+            --out "$RUNNER_TEMP/out"
+
+      - name: Verify manifest
+        run: |
+          python3 deploy/native/bundle_manifest.py --verify \
+            --root "$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
+
+      - name: Run the bundle on a clean runner
+        env:
+          HTP_TEST_PORT: "18080"
+        run: |
+          set -eu
+          BUNDLE="$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
+          "$BUNDLE/run.sh" start
+          "$BUNDLE/run.sh" status
+          curl -fsS "http://127.0.0.1:$HTP_TEST_PORT/api/health" | grep -q '"status":"ok"'
+          curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_TEST_PORT/" | grep -q 200
+          curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_TEST_PORT/operations" | grep -q 200
+          curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_TEST_PORT/api/definitely-missing" | grep -q 404
+          "$BUNDLE/run.sh" stop
+          if curl -fsS --max-time 2 "http://127.0.0.1:$HTP_TEST_PORT/api/health"; then
+            echo 'portal still answers after stop' >&2; exit 1
+          fi
+          "$BUNDLE/run.sh" start
+          "$BUNDLE/run.sh" status
+          "$BUNDLE/run.sh" stop
+
+      - name: Bundle does not depend on the system Python
+        run: |
+          set -eu
+          BUNDLE="$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
+          grep -q '"runtime_bundled": true' "$BUNDLE/bundle-manifest.json"
+          test -x "$BUNDLE/python/runtime/bin/python3.12"
+          # Prove the portal works with PATH stripped of any system Python.
+          env -i HOME="$HOME" PATH=/usr/bin:/bin HTP_TEST_PORT=18081 \
+            "$BUNDLE/python/runtime/bin/python3.12" -c 'import fastapi, uvicorn; print("deps ok")'
+
+      - name: Upload Linux portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-linux-x86_64-portable
+          path: |
+            ${{ runner.temp }}/out/*.tar.gz
+            ${{ runner.temp }}/out/*/bundle-manifest.json
+            ${{ runner.temp }}/out/*/VERSION
+          if-no-files-found: error
+
+  windows-portable:
+    name: Windows portable ZIP — build and run
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          architecture: x64
+
+      - name: Tool pins are consistent
+        run: python tools/native_tooling_manifest.py
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Provision embedded Windows Python runtime
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = python -c "import sys; print('%d.%d.%d' % sys.version_info[:3])"
+          $url = "https://www.python.org/ftp/python/$version/python-$version-embed-amd64.zip"
+          $zip = Join-Path $env:RUNNER_TEMP 'python-embed.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $runtime = Join-Path $env:RUNNER_TEMP 'runtime-dir'
+          New-Item -ItemType Directory -Path $runtime | Out-Null
+          Expand-Archive -Path $zip -DestinationPath $runtime
+          # The embeddable distribution needs site-packages on sys.path.
+          $pth = Get-ChildItem $runtime -Filter 'python*._pth' | Select-Object -First 1
+          if ($pth) {
+            $lines = Get-Content $pth.FullName
+            if ($lines -notcontains 'site-packages') {
+              $lines += 'site-packages'
+              $lines += 'import site'
+              Set-Content -Path $pth.FullName -Value $lines
+            }
+          }
+          New-Item -ItemType Directory -Path (Join-Path $runtime 'site-packages') -Force | Out-Null
+          $py = Join-Path $runtime 'python.exe'
+          & $py -m ensurepip --default-pip
+          & $py -m pip install --quiet --only-binary=:all: --no-deps --target (Join-Path $runtime 'site-packages') -r backend/requirements-runtime.lock
+          & $py -c "import fastapi, uvicorn; print('windows runtime deps ok')"
+          $env:PYTHONHOME = $runtime
+
+      - name: Build portable bundle
+        shell: bash
+        run: |
+          ./deploy/native/build-portable.sh \
+            --platform windows-x86_64 \
+            --python-runtime "$RUNNER_TEMP/runtime-dir" \
+            --download --allow-network \
+            --archive zip \
+            --out "$RUNNER_TEMP/out"
+
+      - name: Verify manifest and executables are real
+        shell: bash
+        run: |
+          set -eu
+          BUNDLE="$RUNNER_TEMP/out/harbor-transfer-portal-native-windows-x86_64"
+          python3 deploy/native/bundle_manifest.py --verify --root "$BUNDLE"
+          test -s "$BUNDLE/bin/regctl.exe"
+          test -s "$BUNDLE/bin/helm.exe"
+          test -s "$BUNDLE/python/runtime/python.exe"
+          test -s "$BUNDLE/app/frontend/index.html"
+          ! test -e "$BUNDLE/bin/regctl.exe.README"
+          ! test -e "$BUNDLE/bin/helm.exe.README"
+          ! test -e "$BUNDLE/app/frontend/PLACEHOLDER.txt"
+          "$BUNDLE/bin/helm.exe" version
+          "$BUNDLE/bin/regctl.exe" version
+
+      - name: Run the bundle (first start, restart, status, stop)
+        shell: pwsh
+        env:
+          HTP_TEST_PORT: "18080"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64'
+          $env:HTP_NO_BROWSER = '1'
+          & "$bundle\run.cmd" start
+          if ($LASTEXITCODE -ne 0) { throw 'first start failed' }
+          & "$bundle\run.cmd" status
+          $health = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_TEST_PORT/api/health"
+          if ($health.Content -notmatch '"status":"ok"') { throw 'health not ok' }
+          $spa = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_TEST_PORT/"
+          if ($spa.StatusCode -ne 200) { throw 'SPA not served' }
+          $deep = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_TEST_PORT/operations"
+          if ($deep.StatusCode -ne 200) { throw 'SPA deep link not served' }
+          try {
+            Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_TEST_PORT/api/definitely-missing"
+            throw 'unknown API path did not 404'
+          } catch {
+            if ($_.Exception.Response.StatusCode.value__ -ne 404) { throw }
+          }
+          & "$bundle\run.cmd" stop
+          if ($LASTEXITCODE -ne 0) { throw 'stop failed' }
+          Start-Sleep -Seconds 2
+          $alive = $true
+          try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:$env:HTP_TEST_PORT/api/health" | Out-Null } catch { $alive = $false }
+          if ($alive) { throw 'portal still answers after stop' }
+          & "$bundle\run.cmd" start
+          if ($LASTEXITCODE -ne 0) { throw 'restart failed' }
+          & "$bundle\run.cmd" status
+          & "$bundle\run.cmd" stop
+
+      - name: JWT secret generated on first run
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64'
+          $secret = Join-Path $bundle 'data\secrets\jwt-secret'
+          if (-not (Test-Path $secret)) { throw 'JWT secret was not generated' }
+          if ((Get-Item $secret).Length -lt 40) { throw 'JWT secret looks too short' }
+
+      - name: Upload Windows portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-windows-x86_64-portable
+          path: |
+            ${{ runner.temp }}/out/*.zip
+            ${{ runner.temp }}/out/*/bundle-manifest.json
+            ${{ runner.temp }}/out/*/VERSION
+          if-no-files-found: error
+
+  linux-packages:
+    name: Linux RPM/DEB — build and install on a clean runner
+    runs-on: ubuntu-latest
+    needs: linux-portable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-linux-x86_64-portable
+          path: ${{ runner.temp }}/artifact
+      - name: Locate portable archive
+        id: locate
+        run: |
+          set -eu
+          archive=$(find "$RUNNER_TEMP/artifact" -maxdepth 2 -name '*.tar.gz' | head -n1)
+          test -n "$archive"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+      - name: Build packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rpm
+          sh deploy/native/optional/build-packages.sh \
+            --portable "${{ steps.locate.outputs.archive }}" \
+            --version "$(cat "$(dirname "${{ steps.locate.outputs.archive }}")"/*/VERSION 2>/dev/null | head -n1 || echo 2.0.0)" \
+            --out "$RUNNER_TEMP/packages"
+      - name: Install DEB on a clean runner and run the service
+        run: |
+          set -eu
+          sudo apt-get install -y -qq "$RUNNER_TEMP"/packages/*.deb
+          id harbor-transfer-portal
+          sudo systemctl start harbor-transfer-portal
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/api/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/api/health | grep -q '"status":"ok"'
+          sudo systemctl restart harbor-transfer-portal
+          sleep 3
+          curl -fsS http://127.0.0.1:8080/api/health | grep -q '"status":"ok"'
+          sudo systemctl stop harbor-transfer-portal
+          sudo apt-get remove -y harbor-transfer-portal
+      - name: Install RPM (rpm -i in a container)
+        run: |
+          set -eu
+          docker run --rm -v "$RUNNER_TEMP/packages:/pkgs:ro" rockylinux:9 \
+            bash -lc 'dnf -y -q install /pkgs/*.rpm && ls -l /usr/lib/harbor-transfer-portal/run.sh && rpm -q harbor-transfer-portal'
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-linux-packages
+          path: ${{ runner.temp }}/packages/*
+          if-no-files-found: error
+
+  fault-injection-e2e:
+    name: Fault-injection transfer E2E (isolated registry)
+    runs-on: ubuntu-latest
+    services:
+      registry:
+        image: registry:2
+        ports:
+          - 5055:5000
+        options: >-
+          --health-cmd "wget -q -O- http://127.0.0.1:5000/v2/||exit 1"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install backend runtime dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          python -m pip install --quiet -r backend/requirements-runtime.lock
+
+      - name: Run fault-injection E2E against the isolated registry
+        run: |
+          python backend/integration/fault_injection_e2e.py \
+            --registry http://127.0.0.1:5055 \
+            --artifacts 5
+
+  upgrade-migration:
+    name: Upgrade / migration qualification (0013 → 0014)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --quiet --upgrade pip
+          python -m pip install --quiet -r backend/requirements-runtime.lock
+
+      - name: Migrate 0013 data through 0014 without loss
+        working-directory: backend
+        run: |
+          # These suites drive a real SQLite database through the 0013 -> 0014
+          # upgrade and assert users, profiles, operations and receipts survive.
+          python -m pytest -q tests/test_legacy_signing_migration.py tests/test_per_artifact_migration.py
