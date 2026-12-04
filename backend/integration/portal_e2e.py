@@ -960,10 +960,16 @@ def run(stack: Stack) -> list[CheckResult]:
 
     # (3) Hard transport fault (connection reset) on one artifact -> partial.
     facade.clear()
-    # The TARGET pushes the source repository path, not the plan's project
-    # prefix, so the reset keys on that exact manifest write.
-    target_fault_path = f"/v2/{FAULTED_REPOSITORY}/manifests/"
-    facade.add(FacadeRule(FAULTED_REPOSITORY, "PUT", target_fault_path, abort="reset"))
+    # The TARGET pushes to the plan's mapped repository (project + source
+    # suffix), not the SOURCE path, so the reset keys on the exact TARGET
+    # manifest write derived from the destination plan.
+    target_repository = next(
+        str(item["target_repository"])
+        for item in plan["artifacts"]
+        if item["source_repository"] == FAULTED_REPOSITORY
+    )
+    target_fault_path = f"/v2/{target_repository}/manifests/"
+    facade.add(FacadeRule(target_repository, "PUT", target_fault_path, abort="reset"))
     target.expect(
         "POST", f"/api/imports/{import_id}/execute", 202, json={"destination_plan_id": plan_id}
     )
