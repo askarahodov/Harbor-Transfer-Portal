@@ -70,3 +70,6 @@ node_modules/
 .retry-extract/
 backend/.retry-extract/
 .kilocodeignore
+
+# Local git worktree checkouts must never be tracked
+/main/

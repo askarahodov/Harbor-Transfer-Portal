@@ -1,0 +1,90 @@
+"""Cross-platform teardown of a child process and its descendants.
+
+Timeout and cancellation must actually stop the transport tool *and* the
+helpers it spawns (Skopeo/regctl/helm fork children that keep stdout/stderr
+pipes open, which would otherwise block the drain readers forever).
+
+* POSIX: the child is started with ``start_new_session=True`` (its own process
+  group) so ``os.killpg`` reaches every descendant at once.
+* Windows: ``start_new_session`` does not create a group usable by
+  ``killpg``. ``taskkill /T /F`` walks the parent/child tree via the OS and
+  terminates it, which is the only reliable tree kill available from Python's
+  standard library without extra dependencies.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import signal
+import subprocess
+import sys
+
+
+def _posix_kill_group(pid: int, sig: signal.Signals) -> bool:
+    try:
+        os.killpg(pid, sig)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+def _windows_taskkill_tree(pid: int) -> bool:
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=10,
+        )
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def terminate_process_tree(
+    process: asyncio.subprocess.Process,
+    sig: signal.Signals = signal.SIGKILL,
+) -> bool:
+    """Terminate ``process`` and every descendant.
+
+    Returns ``True`` when a group/tree signal was delivered. On Windows the
+    whole tree is killed with ``taskkill /T /F`` regardless of ``sig``; on
+    POSIX ``sig`` is sent to the process group.
+    """
+    pid = getattr(process, "pid", None)
+    if pid is None:
+        return False
+    if sys.platform == "win32":
+        return _windows_taskkill_tree(pid)
+    return _posix_kill_group(pid, sig)
+
+
+async def stop_process_tree(
+    process: asyncio.subprocess.Process,
+    *,
+    sig: signal.Signals = signal.SIGKILL,
+    escalate_after: float = 0.0,
+    hard_sig: signal.Signals = signal.SIGKILL,
+) -> None:
+    """Terminate the process tree, optionally escalating, and reap the child.
+
+    ``escalate_after`` > 0 first delivers ``sig`` (e.g. ``SIGINT`` for a clean
+    regctl abort), waits up to that many seconds, then force-kills the tree.
+    The wait is bounded so cancellation of the caller cannot hang here.
+    """
+    if escalate_after > 0 and sys.platform != "win32":
+        delivered = terminate_process_tree(process, sig)
+        try:
+            await asyncio.wait_for(process.wait(), escalate_after)
+            return
+        except (TimeoutError, asyncio.CancelledError):
+            pass
+        if delivered:
+            terminate_process_tree(process, hard_sig)
+    else:
+        terminate_process_tree(process, hard_sig)
+    with contextlib.suppress(ProcessLookupError):
+        await process.wait()

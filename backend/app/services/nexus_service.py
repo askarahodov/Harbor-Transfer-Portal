@@ -18,10 +18,46 @@ from urllib.parse import urlsplit
 
 from sqlalchemy.orm import Session
 
-from app.config import Settings
+from app.config import RegistryTool, Settings
 from app.services.harbor_profiles import HarborProfileService
 from app.services.harbor_settings import EffectiveHarborSettings, HarborSettingsService
 from app.services.nexus_transport import nexus_transport_error
+from app.services.regctl_service import (
+    AsyncioCommandRunner as RegctlCommandRunner,
+)
+from app.services.regctl_service import (
+    RegctlImageReference,
+    RegctlService,
+    RegctlServiceError,
+)
+from app.services.retry_policy import RetryPolicy
+from app.utils.process_tree import terminate_process_tree
+
+# regctl error codes -> stable Nexus codes the API/orchestrators already know.
+# Digest/payload mismatches keep the shared ``*_digest_mismatch`` code because
+# the tool name is irrelevant to callers; everything else is mapped onto the
+# Nexus taxonomy so TARGET preflight/verification behaves identically.
+_REGCTL_TO_NEXUS_CODE = {
+    "regctl_digest_mismatch": "skopeo_digest_mismatch",
+    "regctl_payload_digest_mismatch": "skopeo_payload_digest_mismatch",
+    "regctl_auth_failed": "nexus_auth_failed",
+    "regctl_permission_denied": "nexus_permission_denied",
+    "regctl_tls_failed": "nexus_tls_failed",
+    "regctl_not_found": "nexus_not_found",
+    "regctl_timeout": "nexus_timeout",
+    "regctl_registry_connect_timeout": "nexus_registry_connect_timeout",
+    "regctl_registry_connection_failed": "nexus_registry_connection_failed",
+    "regctl_digest_preservation_failed": "nexus_digest_preservation_failed",
+    "regctl_command_failed": "nexus_command_failed",
+    "harbor_not_configured": "nexus_not_configured",
+    "harbor_url_invalid": "nexus_url_invalid",
+    "harbor_ca_unavailable": "nexus_ca_unavailable",
+    "regctl_tls_verify_disabled": "nexus_tls_verify_disabled",
+}
+
+
+def _nexus_code_for_regctl(code: str, message: str) -> tuple[str, str]:
+    return _REGCTL_TO_NEXUS_CODE.get(code, code), message
 
 _DIGEST_PATTERN = r"sha256:[a-f0-9]{64}"
 _REPOSITORY_PATTERN = r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*"
@@ -155,16 +191,7 @@ class AsyncioCommandRunner:
 
     @staticmethod
     def _terminate_process_group(process: asyncio.subprocess.Process) -> None:
-        pid = getattr(process, "pid", None)
-        if pid is not None:
-            try:
-                os.killpg(pid, signal.SIGKILL)
-                return
-            except ProcessLookupError:
-                return
-            except PermissionError:
-                pass
-        process.kill()
+        terminate_process_tree(process, signal.SIGKILL)
 
     @staticmethod
     def _environment(root: Path) -> dict[str, str]:
@@ -299,6 +326,30 @@ class _SecurityContext:
     redact_values: tuple[str, ...]
 
 
+class _NexusRegctlService(RegctlService):
+    """Regctl transport that resolves the Nexus endpoint instead of a Harbor profile.
+
+    ``RegctlService`` hard-codes Harbor profile resolution; Nexus Docker v2 is
+    the same OCI Distribution endpoint, so only the endpoint source differs.
+    The Nexus URL/credentials/TLS are already validated by ``NexusService``.
+    """
+
+    def __init__(
+        self,
+        session: Session,
+        settings: Settings,
+        *,
+        nexus_endpoint: EffectiveHarborSettings,
+        runner: RegctlCommandRunner,
+        retry_policy: RetryPolicy,
+    ) -> None:
+        super().__init__(session, settings, runner=runner, retry_policy=retry_policy)
+        self._nexus_endpoint = nexus_endpoint
+
+    def _resolve_harbor(self) -> EffectiveHarborSettings:
+        return self._nexus_endpoint
+
+
 class NexusService:
     def __init__(
         self,
@@ -312,9 +363,19 @@ class NexusService:
         self.settings = settings
         self.session = session
         self.nexus_profile_id = nexus_profile_id
-        self.runner = runner or AsyncioCommandRunner(settings.skopeo_temp_root)
+        self.registry_tool = settings.registry_tool
+        # Both runners expose the same ``run`` contract; the regctl one accepts
+        # an extra optional ``environment`` argument, which is compatible.
+        self.runner: CommandRunner | RegctlCommandRunner = runner or AsyncioCommandRunner(
+            settings.skopeo_temp_root
+        )
+        if self.registry_tool is RegistryTool.REGCTL:
+            # Nexus Docker v2 image operations ride the regctl transport, using
+            # the Nexus endpoint/credentials resolved below. Helm stays on Helm.
+            self.runner = runner or RegctlCommandRunner(settings.regctl_temp_root)
         self.progress = progress
         self.payload_root = settings.skopeo_payload_root.resolve()
+        self._regctl: RegctlService | None = None
 
     def _resolve_nexus(self) -> EffectiveHarborSettings:
         if self.nexus_profile_id is not None:
@@ -345,14 +406,61 @@ class NexusService:
             ca_file=self.settings.nexus_ca_file,
         )
 
+    def _regctl_service(self, nexus: EffectiveHarborSettings) -> RegctlService:
+        """Regctl transport bound to the resolved Nexus endpoint (#670).
+
+        RegctlService only reads settings, credentials and the runner, so the
+        Nexus endpoint is injected without touching a Harbor profile. A single
+        instance is cached per NexusService to share the retry semaphore.
+        """
+        if self._regctl is None:
+            retry_policy = RetryPolicy(
+                max_attempts=self.settings.registry_retry_max_attempts,
+                base_delay=self.settings.registry_retry_base_delay_seconds,
+                max_delay=self.settings.registry_retry_max_delay_seconds,
+                budget=self.settings.registry_retry_budget_seconds,
+                max_concurrent=self.settings.registry_retry_max_concurrent,
+            )
+            self._regctl = _NexusRegctlService(
+                self.session,
+                self.settings,
+                nexus_endpoint=nexus,
+                # The regctl transport only needs the ``run`` contract, which
+                # both runners satisfy.
+                runner=self.runner,  # type: ignore[arg-type]
+                retry_policy=retry_policy,
+            )
+        return self._regctl
+
     async def inspect_image(self, image: ImageReference) -> ImageInspection:
+        if self.registry_tool is RegistryTool.REGCTL:
+            return await self._inspect_image_regctl(image)
         self._emit(NexusPhase.INSPECTING_SOURCE, image)
         nexus = self._resolve_nexus()
         with self._security_context(nexus) as security:
             return await self._inspect_registry(image, nexus, security)
 
+    async def _inspect_image_regctl(self, image: ImageReference) -> ImageInspection:
+        self._emit(NexusPhase.INSPECTING_SOURCE, image)
+        nexus = self._resolve_nexus()
+        service = self._regctl_service(nexus)
+        try:
+            result = await service.inspect_image(
+                RegctlImageReference(repository=image.repository, reference=image.reference)
+            )
+        except RegctlServiceError as exc:
+            raise NexusServiceError(*_nexus_code_for_regctl(exc.code, exc.message)) from exc
+        return ImageInspection(
+            digest=result.digest,
+            media_type=result.media_type,
+            architecture=result.architecture,
+            os=result.os,
+        )
+
     async def export_image(self, image: ImageReference, destination: Path) -> ExportResult:
         payload_path = self._validate_export_path(destination)
+        if self.registry_tool is RegistryTool.REGCTL:
+            return await self._export_image_regctl(image, payload_path)
         self._emit(NexusPhase.INSPECTING_SOURCE, image)
         nexus = self._resolve_nexus()
         with self._security_context(nexus) as security:
@@ -383,6 +491,25 @@ class NexusService:
                 payload_path=payload_path,
             )
 
+    async def _export_image_regctl(
+        self, image: ImageReference, payload_path: Path
+    ) -> ExportResult:
+        self._emit(NexusPhase.INSPECTING_SOURCE, image)
+        nexus = self._resolve_nexus()
+        service = self._regctl_service(nexus)
+        try:
+            result = await service.export_image(
+                RegctlImageReference(repository=image.repository, reference=image.reference),
+                payload_path,
+            )
+        except RegctlServiceError as exc:
+            raise NexusServiceError(*_nexus_code_for_regctl(exc.code, exc.message)) from exc
+        return ExportResult(
+            source_digest=result.source_digest,
+            payload_digest=result.payload_digest,
+            payload_path=result.payload_path,
+        )
+
     async def import_image(
         self,
         payload: Path,
@@ -392,6 +519,8 @@ class NexusService:
     ) -> ImportResult:
         self._validate_digest(expected_digest)
         payload_path = self._validate_import_path(payload)
+        if self.registry_tool is RegistryTool.REGCTL:
+            return await self._import_image_regctl(payload_path, target, expected_digest)
         payload_inspection = await self._inspect_oci(payload_path)
         if payload_inspection.digest != expected_digest:
             raise NexusServiceError(
@@ -426,6 +555,25 @@ class NexusService:
                 verified=True,
             )
 
+    async def _import_image_regctl(
+        self, payload_path: Path, target: ImageReference, expected_digest: str
+    ) -> ImportResult:
+        nexus = self._resolve_nexus()
+        service = self._regctl_service(nexus)
+        try:
+            result = await service.import_image(
+                payload_path,
+                RegctlImageReference(repository=target.repository, reference=target.reference),
+                expected_digest=expected_digest,
+            )
+        except RegctlServiceError as exc:
+            raise NexusServiceError(*_nexus_code_for_regctl(exc.code, exc.message)) from exc
+        return ImportResult(
+            expected_digest=result.expected_digest,
+            target_digest=result.target_digest,
+            verified=result.verified,
+        )
+
     async def inspect_target(
         self,
         image: ImageReference,
@@ -434,6 +582,8 @@ class NexusService:
     ) -> TargetInspection:
         if expected_digest is not None:
             self._validate_digest(expected_digest)
+        if self.registry_tool is RegistryTool.REGCTL:
+            return await self._inspect_target_regctl(image, expected_digest)
         self._emit(NexusPhase.INSPECTING_TARGET, image)
         nexus = self._resolve_nexus()
         with self._security_context(nexus) as security:
@@ -461,6 +611,21 @@ class NexusService:
             else:
                 state = TargetState.CONFLICTING_DIGEST
             return TargetInspection(state=state, digest=inspection.digest)
+
+    async def _inspect_target_regctl(
+        self, image: ImageReference, expected_digest: str | None
+    ) -> TargetInspection:
+        self._emit(NexusPhase.INSPECTING_TARGET, image)
+        nexus = self._resolve_nexus()
+        service = self._regctl_service(nexus)
+        try:
+            result = await service.inspect_target(
+                RegctlImageReference(repository=image.repository, reference=image.reference),
+                expected_digest=expected_digest,
+            )
+        except RegctlServiceError as exc:
+            raise NexusServiceError(*_nexus_code_for_regctl(exc.code, exc.message)) from exc
+        return TargetInspection(state=TargetState(result.state), digest=result.digest)
 
     async def _inspect_registry(
         self,
@@ -511,11 +676,17 @@ class NexusService:
         argv: tuple[str, ...],
         security: _SecurityContext,
     ) -> CommandResult:
-        return await self.runner.run(
+        result = await self.runner.run(
             argv,
             timeout_seconds=self.settings.skopeo_timeout_seconds,
             output_limit_bytes=self.settings.skopeo_output_limit_bytes,
             redact_values=security.redact_values,
+        )
+        # The regctl runner returns its own dataclass with the same fields.
+        return CommandResult(
+            returncode=result.returncode,
+            stdout=result.stdout,
+            stderr=result.stderr,
         )
 
     def _registry_flags(

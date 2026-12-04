@@ -106,8 +106,10 @@ API покрывает authentication/users/RBAC, health/readiness, local Harbor
 |---|---|
 | `harbor_client.py` | Harbor REST API локального contour |
 | `harbor_settings.py` | effective Harbor config, managed credential/CA |
-| `skopeo_service.py` | container transport через structured argv (Docker/Compose Edition) |
+| `skopeo_service.py` | container transport через structured argv; default `REGISTRY_TOOL=skopeo` (Docker/Compose Edition) |
 | `regctl_service.py` | regctl-транспорт `docker://`↔`ocidir://` для Native Edition (`REGISTRY_TOOL=regctl`), паритет с образными операциями Skopeo |
+| `registry_client.py` | фабрика `create_registry_client`/`resolve_image_transport`: выбирает Skopeo или regctl по `REGISTRY_TOOL` на ВСЕХ production путях (inspect/export/import/preview/destination plan/retry/verification) |
+| `utils/process_tree.py` | кросс-платформенный teardown дочернего процесса и потомков (POSIX process group, Windows `taskkill /T /F`) для timeout/cancel |
 | `helm_oci_service.py` | Helm OCI pull/push и controlled workspace |
 | `bundle_package_service.py` | build/verify/publish/extract Offline Bundle v1 |
 | `operation_manager.py` | persistent background execution/cancel/restart |
@@ -120,7 +122,9 @@ API покрывает authentication/users/RBAC, health/readiness, local Harbor
 | `import_bundle_storage.py` | fail-closed persisted staging path/sidecar validation |
 | report/audit services | history, immutable audit evidence, CSV/PDF/report projections |
 
-Payload transport делегируется Skopeo/Helm; portal не переimplementирует OCI registry copy protocol.
+Payload transport делегируется Skopeo/regctl/Helm; portal не переimplementирует OCI registry copy protocol.
+
+**Выбор image-транспорта (`REGISTRY_TOOL`).** `create_registry_client` и обёртки Harbor/Nexus используют `resolve_image_transport(settings)`: `skopeo` (default, обратная совместимость) → `SkopeoService`, `regctl` → `RegctlService`; иное значение — ошибка конфигурации. Это применяется ко всем образным путям: SOURCE preview/export, TARGET preview/destination plan/import, retry и verification. **Nexus Docker v2** идёт через тот же выбранный транспорт (`NexusService` делегирует образные операции regctl, резолвя Nexus endpoint вместо Harbor profile); **Helm** остаётся на Helm независимо от `REGISTRY_TOOL`. OCI image-layout совместим между инструментами: экспорт Skopeo → импорт regctl и наоборот сохраняют digest, включая multi-arch manifest list.
 
 ## 5. OperationManager как execution boundary
 
