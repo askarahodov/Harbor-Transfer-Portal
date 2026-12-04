@@ -960,19 +960,10 @@ def run(stack: Stack) -> list[CheckResult]:
 
     # (3) Hard transport fault (connection reset) on one artifact -> partial.
     facade.clear()
-    # Inject the reset on the *second* TARGET manifest write for the faulted
-    # repository: registry:2 does not always receive a tag PUT for a single-tag
-    # Docker manifest, so keying on the digest PUT is what proves the fault on
-    # the real transport.
-    facade.add(
-        FacadeRule(
-            FAULTED_REPOSITORY,
-            "PUT",
-            f"/v2/{FAULTED_REPOSITORY}/manifests/",
-            abort="reset",
-            skip=1,
-        )
-    )
+    # The TARGET pushes the source repository path, not the plan's project
+    # prefix, so the reset keys on that exact manifest write.
+    target_fault_path = f"/v2/{FAULTED_REPOSITORY}/manifests/"
+    facade.add(FacadeRule(FAULTED_REPOSITORY, "PUT", target_fault_path, abort="reset"))
     target.expect(
         "POST", f"/api/imports/{import_id}/execute", 202, json={"destination_plan_id": plan_id}
     )
@@ -994,17 +985,14 @@ def run(stack: Stack) -> list[CheckResult]:
         "import_partial_failure_isolated",
         partial_failed == [FAULTED_REPOSITORY] and partial_verified == ARTIFACT_COUNT - 1,
         f"import status={operation['status']} error={operation.get('error_code')} "
-        f"failed={partial_failed} verified={partial_verified}",
+        f"failed={partial_failed} verified={partial_verified} "
+        f"writes={sorted({e.path for e in facade.requests() if e.method == 'PUT'})}",
     )
     reset_hits = [
-        entry
-        for entry in facade.requests(path=f"/v2/{FAULTED_REPOSITORY}/manifests/")
-        if entry.action == "reset"
+        entry for entry in facade.requests(path=target_fault_path) if entry.action == "reset"
     ]
     faulted_writes = [
-        entry
-        for entry in facade.requests(path=f"/v2/{FAULTED_REPOSITORY}/manifests/")
-        if entry.method == "PUT"
+        entry for entry in facade.requests(path=target_fault_path) if entry.method == "PUT"
     ]
     stack.check(
         "import_fault_injected_via_facade",
