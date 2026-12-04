@@ -71,18 +71,19 @@ jobs:
 
       - name: Run the bundle on a clean runner
         env:
-          HTP_TEST_PORT: "18080"
+          HTP_PORT: "18080"
+          HTP_NO_BROWSER: "1"
         run: |
           set -eu
           BUNDLE="$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
           "$BUNDLE/run.sh" start
           "$BUNDLE/run.sh" status
-          curl -fsS "http://127.0.0.1:$HTP_TEST_PORT/api/health" | grep -q '"status":"ok"'
-          curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_TEST_PORT/" | grep -q 200
-          curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_TEST_PORT/operations" | grep -q 200
-          curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_TEST_PORT/api/definitely-missing" | grep -q 404
+          curl -fsS "http://127.0.0.1:$HTP_PORT/api/health" | grep -q '"status":"ok"'
+          curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_PORT/" | grep -q 200
+          curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_PORT/operations" | grep -q 200
+          curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_PORT/api/definitely-missing" | grep -q 404
           "$BUNDLE/run.sh" stop
-          if curl -fsS --max-time 2 "http://127.0.0.1:$HTP_TEST_PORT/api/health"; then
+          if curl -fsS --max-time 2 "http://127.0.0.1:$HTP_PORT/api/health"; then
             echo 'portal still answers after stop' >&2; exit 1
           fi
           "$BUNDLE/run.sh" start
@@ -96,7 +97,7 @@ jobs:
           grep -q '"runtime_bundled": true' "$BUNDLE/bundle-manifest.json"
           test -x "$BUNDLE/python/runtime/bin/python3.12"
           # Prove the portal works with PATH stripped of any system Python.
-          env -i HOME="$HOME" PATH=/usr/bin:/bin HTP_TEST_PORT=18081 \
+          env -i HOME="$HOME" PATH=/usr/bin:/bin \
             "$BUNDLE/python/runtime/bin/python3.12" -c 'import fastapi, uvicorn; print("deps ok")'
 
       - name: Upload Linux portable artifact
@@ -158,7 +159,11 @@ jobs:
           }
           New-Item -ItemType Directory -Path (Join-Path $runtime 'site-packages') -Force | Out-Null
           $py = Join-Path $runtime 'python.exe'
-          & $py -m ensurepip --default-pip
+          # The embeddable distribution ships without ensurepip; bootstrap pip
+          # with the official get-pip.py instead.
+          $getPip = Join-Path $env:RUNNER_TEMP 'get-pip.py'
+          Invoke-WebRequest -Uri 'https://bootstrap.pypa.io/get-pip.py' -OutFile $getPip
+          & $py $getPip --no-warn-script-location
           & $py -m pip install --quiet --only-binary=:all: --no-deps --target (Join-Path $runtime 'site-packages') -r backend/requirements-runtime.lock
           & $py -c "import fastapi, uvicorn; print('windows runtime deps ok')"
           $env:PYTHONHOME = $runtime
@@ -334,7 +339,7 @@ jobs:
       - name: Install backend dependencies
         run: |
           python -m pip install --quiet --upgrade pip
-          python -m pip install --quiet -r backend/requirements-runtime.lock
+          python -m pip install --quiet -r backend/requirements-dev.lock
 
       - name: Migrate 0013 data through 0014 without loss
         working-directory: backend

@@ -118,6 +118,7 @@ def build_manifest(
         "generated_at": generated_at
         or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "components": dict(components),
+        "runtime_bundled": "embedded" in components.get("python", ""),
         "launcher": launcher,
         "files": entries,
     }

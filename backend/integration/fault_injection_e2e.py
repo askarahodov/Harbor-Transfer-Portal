@@ -116,18 +116,39 @@ class Registry:
 
     def upload_blob(self, data: bytes) -> str:
         digest, payload = _blob(data)
-        status, _ = self._request("POST", f"/v2/{REGISTRY_REPOSITORY}/blobs/uploads/")
-        if status != 202:
-            raise Failure(f"upload start returned {status}")
+        # The registry answers 202 with a Location that already carries the
+        # upload session id; PUT must target that URL, not a fresh one.
+        location = self._start_upload()
+        sep = "&" if "?" in location else "?"
         status, _ = self._request(
             "PUT",
-            f"/v2/{REGISTRY_REPOSITORY}/blobs/uploads/?digest={digest}",
+            self._relative(location) + f"{sep}digest={digest}",
             body=payload,
             headers={"Content-Type": "application/octet-stream"},
         )
         if status not in (201, 204):
             raise Failure(f"blob upload returned {status}")
         return digest
+
+    def _start_upload(self) -> str:
+        self.requests.append(f"POST /v2/{REGISTRY_REPOSITORY}/blobs/uploads/")
+        request = urllib.request.Request(
+            self._url(f"/v2/{REGISTRY_REPOSITORY}/blobs/uploads/"), data=b"", method="POST"
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310
+            if response.status != 202:
+                raise Failure(f"upload start returned {response.status}")
+            location = response.headers.get("Location")
+            if not location:
+                raise Failure("upload start returned no Location header")
+            return location
+
+    def _relative(self, location: str) -> str:
+        if location.startswith(self.base_url):
+            return location[len(self.base_url):]
+        if location.startswith("http"):
+            raise Failure(f"unexpected upload host: {location}")
+        return location
 
     def put_manifest(self, tag: str, raw: bytes) -> str:
         digest = "sha256:" + hashlib.sha256(raw).hexdigest()
