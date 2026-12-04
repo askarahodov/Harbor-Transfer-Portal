@@ -1038,6 +1038,18 @@ def run(stack: Stack) -> list[CheckResult]:
     retry_plan_id = retry["destination_plan"]["plan_id"]
     # Reset the window immediately before the retry executes: planning reads
     # (source re-inspection) are not the retry's writes.
+    # Wait for the original import's workers to finish before opening the retry
+    # window; otherwise a late write from the first operation lands inside it.
+    _wait_until(
+        lambda: all(
+            artifact.get("status") in {"VERIFIED", "FAILED", "SKIPPED", "CONFLICT", "INVALID"}
+            for artifact in target.expect("GET", f"/api/operations/{import_id}", 200).json()[
+                "artifacts"
+            ]
+        ),
+        timeout=120,
+        label="original import workers to settle",
+    )
     facade.clear()
     target.expect(
         "POST",
