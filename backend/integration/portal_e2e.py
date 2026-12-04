@@ -264,6 +264,8 @@ class FaultFacade:
                     continue
                 if rule.path_contains not in path:
                     continue
+                if rule.repository and rule.repository not in path:
+                    continue
                 if rule.skip > 0:
                     rule.skip -= 1
                     continue
@@ -958,8 +960,18 @@ def run(stack: Stack) -> list[CheckResult]:
 
     # (3) Hard transport fault (connection reset) on one artifact -> partial.
     facade.clear()
+    # Inject the reset on the *second* TARGET manifest write for the faulted
+    # repository: registry:2 does not always receive a tag PUT for a single-tag
+    # Docker manifest, so keying on the digest PUT is what proves the fault on
+    # the real transport.
     facade.add(
-        FacadeRule(FAULTED_REPOSITORY, "PUT", f"/v2/{FAULTED_REPOSITORY}/manifests/", abort="reset")
+        FacadeRule(
+            FAULTED_REPOSITORY,
+            "PUT",
+            f"/v2/{FAULTED_REPOSITORY}/manifests/",
+            abort="reset",
+            skip=1,
+        )
     )
     target.expect(
         "POST", f"/api/imports/{import_id}/execute", 202, json={"destination_plan_id": plan_id}
@@ -989,10 +1001,16 @@ def run(stack: Stack) -> list[CheckResult]:
         for entry in facade.requests(path=f"/v2/{FAULTED_REPOSITORY}/manifests/")
         if entry.action == "reset"
     ]
+    faulted_writes = [
+        entry
+        for entry in facade.requests(path=f"/v2/{FAULTED_REPOSITORY}/manifests/")
+        if entry.method == "PUT"
+    ]
     stack.check(
         "import_fault_injected_via_facade",
         bool(reset_hits),
-        f"facade reset {len(reset_hits)} TARGET manifest writes for the faulted repository",
+        f"facade reset {len(reset_hits)} of {len(faulted_writes)} TARGET manifest "
+        "writes for the faulted repository",
     )
     partial_receipt = target.request("GET", f"/api/imports/{import_id}/receipt")
     stack.check(
