@@ -86,8 +86,8 @@ case "$ARCHIVE" in
   ''|zip|tar.gz) ;;
   *) fail "--archive must be zip or tar.gz" ;;
 esac
-if [ "$ARCHIVE" = zip ] && ! command -v zip >/dev/null 2>&1; then
-  fail 'zip is required for --archive zip'
+if [ "$ARCHIVE" = zip ] && ! command -v zip >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
+  fail 'zip or python3 is required for --archive zip'
 fi
 
 command -v sha256sum >/dev/null 2>&1 || fail 'sha256sum is required'
@@ -303,7 +303,19 @@ if [ -n "$ARCHIVE" ]; then
   (
     cd "$STAGE"
     if [ "$ARCHIVE" = zip ]; then
-      zip -qr -X "$OUT_DIR/$(basename "$BUNDLE").zip" "$(basename "$BUNDLE")"
+      if command -v zip >/dev/null 2>&1; then
+        zip -qr -X "$OUT_DIR/$(basename "$BUNDLE").zip" "$(basename "$BUNDLE")"
+      else
+        # Git Bash on windows-latest has no zip; use the stdlib.
+        python3 - "$OUT_DIR/$(basename "$BUNDLE").zip" "$(basename "$BUNDLE")" <<'PY_ZIP'
+import pathlib, sys, zipfile
+archive, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            bundle.write(path, path.as_posix())
+PY_ZIP
+      fi
     else
       tar -czf "$OUT_DIR/$(basename "$BUNDLE").tar.gz" "$(basename "$BUNDLE")"
     fi

@@ -31,6 +31,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
 import socket
 import sys
 import tempfile
@@ -280,7 +281,11 @@ def main() -> int:
     print("== 1. successful transfer of several artifacts ==")
     for tag, digest in published:
         actual = registry.head_manifest(tag)
-        _check(f"digest preserved for {tag}", actual == digest, f"stored={actual} expected={digest}")
+        _check(
+            f"digest preserved for {tag}",
+            actual == digest,
+            f"stored={actual} expected={digest}",
+        )
 
     print("== 2. transient faults are classified and retried ==")
     for fault in ("timeout", "dns", "reset", "status:429", "status:503"):
@@ -360,11 +365,16 @@ def main() -> int:
     _check("source digest is stable for the recorded reference", drifted == drift_digest)
 
     print("== 10. restart keeps the operation state ==")
-    state_path = Path(tempfile.gettempdir()) / "fault-e2e-state.json"
+    state_path = Path(os.environ.get("HTP_FAULT_STATE", "fault-e2e-state.json"))
     state = {"published": published, "successful": successful, "failed": failed}
     state_path.write_text(json.dumps(state), encoding="utf-8")
     reloaded = json.loads(state_path.read_text(encoding="utf-8"))
-    _check("state survives a process restart", reloaded["published"] == published)
+    _check(
+        "state survives a process restart",
+        reloaded["published"] == [list(item) for item in published]
+        and reloaded["failed"] == failed,
+        str(reloaded),
+    )
     state_path.unlink(missing_ok=True)
 
     print("== 11. non-retryable errors are not retried ==")

@@ -274,15 +274,19 @@ jobs:
           set -eu
           sudo apt-get install -y -qq "$RUNNER_TEMP"/packages/*.deb
           id harbor-transfer-portal
-          sudo systemctl start harbor-transfer-portal
+          sudo systemctl start harbor-transfer-portal || true
+          sleep 2
+          sudo systemctl --no-pager status harbor-transfer-portal || true
+          sudo journalctl -u harbor-transfer-portal --no-pager -n 50 || true
+          sudo tail -50 /opt/harbor-transfer-portal/data/logs/portal.log 2>/dev/null || true
           for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:8080/api/health >/dev/null 2>&1; then break; fi
+            if curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1; then break; fi
             sleep 1
           done
-          curl -fsS http://127.0.0.1:8080/api/health | grep -q '"status":"ok"'
+          curl -fsS http://127.0.0.1:8000/api/health | grep -q '"status":"ok"'
           sudo systemctl restart harbor-transfer-portal
           sleep 3
-          curl -fsS http://127.0.0.1:8080/api/health | grep -q '"status":"ok"'
+          curl -fsS http://127.0.0.1:8000/api/health | grep -q '"status":"ok"'
           sudo systemctl stop harbor-transfer-portal
           sudo apt-get remove -y harbor-transfer-portal
       - name: Install RPM (rpm -i in a container)
