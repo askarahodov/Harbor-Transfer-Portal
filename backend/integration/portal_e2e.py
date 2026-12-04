@@ -1025,8 +1025,8 @@ def run(stack: Stack) -> list[CheckResult]:
     failed_artifact_id = _import_artifact_id(target, import_id, FAULTED_REPOSITORY)
 
     # (4) Retry only the failed artifact through the Portal retry endpoint.
-    #     The facade log is cleared *after* the retry operation is executed, so
-    #     the log holds only the requests the retry itself made.
+    #     The facade log is cleared right before the retry executes, so the
+    #     captured window holds only the requests the retry itself made.
     facade.clear()
     facade.rules.clear()
     retry = target.expect(
@@ -1039,12 +1039,23 @@ def run(stack: Stack) -> list[CheckResult]:
     # The retry endpoint creates a READY operation with its own plan; execute it
     # like any other import so the recovery is proven end to end.
     retry_plan_id = retry["destination_plan"]["plan_id"]
+    # Reset the window immediately before the retry executes: planning reads
+    # (source re-inspection) are not the retry's writes.
+    facade.clear()
     target.expect(
         "POST",
         f"/api/imports/{retry_id}/execute",
         202,
         json={"destination_plan_id": retry_plan_id},
     )
+    def _retry_left_ready() -> bool:
+        detail = target.request("GET", f"/api/operations/{retry_id}")
+        return (
+            detail.status_code == 200
+            and detail.json().get("status") in {"IMPORTING", "COMPLETED", "FAILED", "CANCELLED"}
+        )
+
+    _wait_until(_retry_left_ready, timeout=60, label="retry import to leave READY")
     retry_status = _wait_operation(target, retry_id, {"COMPLETED", "FAILED", "CANCELLED"})
     stack.check(
         "single_artifact_retry_completes",
@@ -1111,15 +1122,19 @@ def run(stack: Stack) -> list[CheckResult]:
         if detail.status_code != 200:
             return False
         body = detail.json()
-        # The operation is genuinely in flight once a transport read was
-        # attempted (the facade sees it) or an artifact started/failed.
+        # The operation is genuinely in flight once its worker claimed it and a
+        # transport read was attempted (the facade sees the hanging request).
         touched = bool(facade.requests(path="/blobs/")) or any(
             artifact.get("status") not in {None, "PENDING", "CREATED"}
             for artifact in body.get("artifacts", [])
         )
-        return body.get("status") in {"CREATED", "VALIDATING", "COPYING", "PENDING"} and touched
+        return (
+            body.get("status") in {"VALIDATING", "COPYING"}
+            and bool(body.get("started_at") or body.get("worker_token") or touched)
+        )
 
     _wait_until(_midflight_running, timeout=120, label="mid-flight export to start")
+    _log(f"mid-flight export {midflight_id} is running; restarting SOURCE Portal")
     stack.source.stop(signal_name="KILL")
     stack.source.start(stack.jwt_source)
     source.close()
