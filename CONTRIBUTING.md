@@ -101,6 +101,12 @@ chore: update developer tooling
 
 Локальный GitHub MCP token остаётся **read-only** (`GITHUB_READ_ONLY=1`, `tools/setup-github-mcp-secret.sh`). Автоматизация push/PR допустима только через отдельную ограниченную identity с минимальным scope; расширять read-only token ради удобства нельзя.
 
+## Защита `main` и предложение по усилению
+
+Текущее состояние (проверено через API): обязательный статус-чек `Quality Gate` на актуальном `main` (strict), force-push и удаление ветки запрещены, **admin bypass включён** (`enforce_admins=false`), обязательных ревью нет.
+
+Инцидент 2.0.0 показал, что admin bypass позволяет обойти gate. Предложение владельцу (самостоятельно не применяется): включить `enforce_admins=true` и добавить обязательный approving review. Для single-maintainer это требует второго аккаунта или временного послабления; решение за владельцем.
+
 ## Локальная конфигурация
 
 Для первого source-запуска используйте `run.sh` (Linux) или `run.cmd` (Windows): они создают `.env` из шаблона, если его нет. Для developer CLI можно предварительно выполнить `python3 tools/dev.py setup` (Windows `py -3 tools/dev.py setup`). Файл `.env` игнорируется Git. Placeholder значения из `.env.example` не являются действительными production credentials.
