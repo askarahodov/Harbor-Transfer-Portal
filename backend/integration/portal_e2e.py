@@ -1025,9 +1025,6 @@ def run(stack: Stack) -> list[CheckResult]:
     failed_artifact_id = _import_artifact_id(target, import_id, FAULTED_REPOSITORY)
 
     # (4) Retry only the failed artifact through the Portal retry endpoint.
-    #     The facade log is cleared right before the retry executes, so the
-    #     captured window holds only the requests the retry itself made.
-    facade.clear()
     facade.rules.clear()
     retry = target.expect(
         "POST",
@@ -1048,6 +1045,7 @@ def run(stack: Stack) -> list[CheckResult]:
         202,
         json={"destination_plan_id": retry_plan_id},
     )
+
     def _retry_left_ready() -> bool:
         detail = target.request("GET", f"/api/operations/{retry_id}")
         return (
@@ -1069,10 +1067,6 @@ def run(stack: Stack) -> list[CheckResult]:
     # re-verifies the whole bundle by reading every manifest, which is not a
     # re-send but would blur the write-only proof.
     retry_requests = facade.requests()
-    _log(
-        "DEBUG window "
-        + json.dumps([(e.method, e.path, e.action, e.status) for e in retry_requests])
-    )
     stack.check(
         "retry_receipt_covers_failed_artifact",
         bool(retry_artifacts)
