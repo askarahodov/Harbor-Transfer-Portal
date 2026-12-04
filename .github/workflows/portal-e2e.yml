@@ -7,22 +7,28 @@ name: Portal fault-injection E2E
 # REGISTRY_TOOL) through a registry facade, so a transient 429, a reset
 # connection and a recovery are exercised on the real transfer path.
 #
-# Manual + push-to-main only on purpose: it is an integration qualification,
-# not a per-PR job, and it must never trigger on its own file.
+# Manual, push-to-main and pull_request on relevant paths: GitHub only registers
+# `workflow_dispatch` once the file is on the default branch, but
+# `pull_request` runs the PR head immediately, so PR #670 is validated before
+# merge. It never triggers on its own file (self-trigger guard).
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
+    paths: &portal_e2e_paths
       - "backend/app/**"
       - "backend/integration/portal_e2e.py"
       - "backend/alembic/versions/**"
       - "backend/requirements-runtime.lock"
       - "frontend/src/**"
+      - "frontend/package.json"
+      - "frontend/package-lock.json"
       - "tools/test_portal_e2e_workflow.py"
       - "tools/portal_browser_e2e.mjs"
       - "docs/testing.md"
+  pull_request:
+    paths: *portal_e2e_paths
 
 permissions:
   contents: read
@@ -34,7 +40,9 @@ concurrency:
 env:
   PYTHON_VERSION: "3.12"
   NODE_VERSION: "22"
-  REGISTRY_TOOL: "skopeo"
+  # Read from repository/PR configuration with a skopeo default so a later
+  # regctl matrix only has to change the value, not the workflow.
+  REGISTRY_TOOL: ${{ vars.REGISTRY_TOOL || 'skopeo' }}
 
 jobs:
   portal-api-e2e:
@@ -73,14 +81,20 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Install runtime dependencies and skopeo
+      - name: Install runtime dependencies and registry tool
         shell: bash
         run: |
           set -euo pipefail
           python -m pip install --disable-pip-version-check -r backend/requirements-runtime.lock
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends skopeo
-          skopeo --version
+          # skopeo is the default transport; regctl is installed only when the
+          # REGISTRY_TOOL matrix value selects it.
+          case "$REGISTRY_TOOL" in
+            skopeo) sudo apt-get install -y --no-install-recommends skopeo ;;
+            regctl) sudo apt-get install -y --no-install-recommends regctl ;;
+            *) echo "unsupported REGISTRY_TOOL=$REGISTRY_TOOL" >&2; exit 1 ;;
+          esac
+          "$REGISTRY_TOOL" --version
 
       - name: E2E contract test
         run: python -m unittest tools.test_portal_e2e_workflow
@@ -114,12 +128,17 @@ jobs:
 
       - name: Portal browser E2E (#640)
         env:
+          # Forwarded explicitly so the browser E2E reports the same transport.
+          REGISTRY_TOOL: ${{ env.REGISTRY_TOOL }}
           HTP_STATIC_DIR: ${{ github.workspace }}/frontend/dist
+          HTP_BROWSER_REGISTRY: http://127.0.0.1:5000
         working-directory: frontend
         run: |
           set -euo pipefail
-          npx playwright install --with-deps chromium
-          node ../tools/portal_browser_e2e.mjs --report ../portal-browser-e2e-report.json
+          npm --prefix ../frontend exec -- playwright install --with-deps chromium
+          npm --prefix ../frontend run e2e:browser -- \
+            --registry "$HTP_BROWSER_REGISTRY" \
+            --report ../portal-browser-e2e-report.json
 
       - name: Upload E2E reports and Portal logs
         if: ${{ always() }}

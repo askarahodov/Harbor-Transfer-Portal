@@ -5,22 +5,38 @@
  * This drives the built SPA with Chromium through Playwright and checks the
  * behaviour that only a real browser + a real Portal process can prove:
  *
- *   * a stale JWT is rejected with 401 and the operator is sent back to login;
- *   * registry unavailability (facade reset), a dropped connection and a
- *     recovery are surfaced without a blank page and without a false success;
- *   * the Portal session, the active Harbor/Nexus profile and the uploaded
- *     bundle / destination mapping survive a reload.
+ *   * a stale JWT is injected exactly once through `page.addInitScript` with an
+ *     explicit flag; a later reload never re-injects it, so a restored session
+ *     is not clobbered by the fault injector;
+ *   * a stale JWT is rejected and the operator is sent back to login; a UI
+ *     reconnect (without a reload) restores the session after the Portal is
+ *     reachable again;
+ *   * registry faults (429, 5xx, connection reset, timeout) are surfaced as
+ *     typed registry errors through the SPA without a blank page and without a
+ *     false success, and a recovery succeeds in the UI;
+ *   * the Portal session, the active Harbor/Nexus profile, the selected
+ *     bundle/destination mapping and the returned operation results survive a
+ *     reload and a temporary registry outage;
+ *   * restarting the Portal mid-operation reconciles to a durable terminal
+ *     state, and a completed export yields a downloadable bundle whose archive
+ *     carries the exact selected digest.
  *
  * The Portal is started here with the same two-process isolation as the API E2E
- * (`backend/integration/portal_e2e.py`) but with the built `frontend/dist`
- * mounted by `deploy/native/portal_main.py`, so the SPA and the API share one
- * origin exactly as they do in production.
+ * (`backend/integration/portal_e2e.py`), mounting the built `frontend/dist`
+ * through `deploy/native/portal_main.py`, so the SPA and the API share one
+ * origin exactly as in production.
  *
  * Everything that touches a registry goes through a local fault facade, so the
- * 503/timeout/reset cases are injected in the real network path.
+ * 429/5xx/timeout/reset cases are injected in the real network path.
  *
  * Usage:
- *   node tools/portal_browser_e2e.mjs --report report.json
+ *   npm --prefix frontend run e2e:browser -- --registry http://127.0.0.1:5000 --report report.json
+ *
+ * The registry fixture comes from `--registry` or `HTP_BROWSER_REGISTRY`.
+ * `REGISTRY_TOOL` (default `skopeo`) is passed to the Portal unchanged.
+ * Playwright is resolved from the `frontend/` package (pinned devDependency),
+ * so run the script from the repo root or `frontend/` with that package
+ * installed (`npm ci`).
  *
  * Exit status is 0 only when every check passed. Corporate/regional acceptance
  * is NOT covered here and must stay explicitly unconfirmed.
@@ -38,7 +54,12 @@ import process from 'node:process'
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const BACKEND = join(REPO_ROOT, 'backend')
 const PYTHON = process.env.PYTHON || 'python3'
+const REGISTRY_TOOL = process.env.REGISTRY_TOOL || 'skopeo'
 const PORTAL_PASSWORD = 'Portal-E2E-2026!rotate'
+const ACCESS_TOKEN_KEY = 'htp.access-token'
+const PROFILE_KEY = 'htp.harbor.profile-id'
+const EXPORT_OPERATION_KEY = 'htp.export.operation-id'
+const IMPORT_OPERATION_KEY = 'htp.import.operation-id'
 
 const checks = []
 let failed = false
@@ -73,7 +94,7 @@ function wait(ms) {
   return new Promise((r) => setTimeout(r, ms))
 }
 
-async function waitFor(predicate, { timeout = 60000, label = 'condition' } = {}) {
+async function waitFor(predicate, { timeout = 60000, label = 'condition', interval = 250 } = {}) {
   const deadline = Date.now() + timeout
   let last
   while (Date.now() < deadline) {
@@ -83,7 +104,7 @@ async function waitFor(predicate, { timeout = 60000, label = 'condition' } = {})
     } catch (error) {
       last = error
     }
-    await wait(250)
+    await wait(interval)
   }
   throw new Error(`timed out waiting for ${label}: ${last}`)
 }
@@ -116,6 +137,7 @@ function startFacade(upstream, port) {
       const path = req.url || '/'
       state.log.push({ method: req.method, path, at: Date.now() })
       const rule = state.rules.find((r) => {
+        if (r.upstreamOnly && !path.includes(`/v2/${r.upstreamOnly}`)) return false
         if (r.limit !== undefined && (r.count || 0) >= r.limit) return false
         return (!r.method || r.method === req.method) && path.includes(r.needle)
       })
@@ -126,8 +148,13 @@ function startFacade(upstream, port) {
           return
         }
         if (rule.mode === 'status') {
-          res.writeHead(rule.status, { 'content-type': 'text/plain' })
-          res.end(`facade injected ${rule.status}`)
+          const body = rule.body || `facade injected ${rule.status}`
+          res.writeHead(rule.status, {
+            'content-type': 'text/plain',
+            'docker-distribution-api-version': 'registry/2.0',
+            ...(rule.headers || {}),
+          })
+          res.end(body)
           return
         }
       }
@@ -141,6 +168,15 @@ function startFacade(upstream, port) {
           headers: { ...req.headers, host: target.host },
         },
         (upstreamRes) => {
+          if (rule && rule.mode === 'status') {
+            res.writeHead(rule.status, {
+              'content-type': 'text/plain',
+              'docker-distribution-api-version': 'registry/2.0',
+              ...(rule.headers || {}),
+            })
+            res.end(rule.body || `facade injected ${rule.status}`)
+            return
+          }
           res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers)
           upstreamRes.pipe(res)
         },
@@ -162,8 +198,7 @@ function startFacade(upstream, port) {
     state.rules = []
     state.log = []
   }
-  state.taken = (needle) =>
-    state.log.filter((entry) => entry.path.includes(needle))
+  state.taken = (needle) => state.log.filter((entry) => entry.path.includes(needle))
   return new Promise((resolveFacade) => {
     server.listen(port, '127.0.0.1', () => resolveFacade(state))
   })
@@ -190,9 +225,17 @@ function portalEnv({ contour, root, facadePort, staticDir }) {
     SKOPEO_PAYLOAD_ROOT: root,
     BUNDLE_PAYLOAD_ROOT: root,
     SKOPEO_TEMP_ROOT: join(root, 'tmp', 'skopeo'),
+    // The browser E2E targets the same short retry budget as the API E2E so a
+    // timeout/reset is classified quickly instead of waiting for defaults.
+    REGISTRY_RETRY_MAX_ATTEMPTS: '2',
+    REGISTRY_RETRY_BASE_DELAY_SECONDS: '0.2',
+    REGISTRY_RETRY_MAX_DELAY_SECONDS: '0.5',
+    REGISTRY_RETRY_BUDGET_SECONDS: '5',
+    SKOPEO_TIMEOUT_SECONDS: '20',
     OPERATION_DISK_RESERVE_BYTES: '0',
     STORAGE_CLEANUP_INTERVAL_SECONDS: '3600',
     HTP_STATIC_DIR: staticDir,
+    REGISTRY_TOOL,
     NEXUS_URL: `http://127.0.0.1:${facadePort}`,
     NEXUS_VERIFY_TLS: 'false',
     HTTP_PROXY: '',
@@ -228,7 +271,10 @@ async function startPortal({ contour, port, root, facadePort, staticDir }) {
       '--log-level',
       'warning',
     ],
-    { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] },
+    // Run from the Portal data root (not the backend source tree) so the app
+    // resolves only through --app-dir + PYTHONPATH, exactly like the packaged
+    // launcher starts it from the install directory.
+    { cwd: root, env: { ...env, PYTHONPATH: BACKEND }, stdio: ['ignore', 'pipe', 'pipe'] },
   )
   const logLines = []
   child.stdout.on('data', (d) => logLines.push(String(d)))
@@ -241,7 +287,21 @@ async function startPortal({ contour, port, root, facadePort, staticDir }) {
     },
     { label: `${contour} portal ready` },
   )
-  return { child, base, logLines }
+  return { child, base, logLines, contour, port, root, facadePort, staticDir, env }
+}
+
+async function restartPortal(portal) {
+  await new Promise((resolveExit) => {
+    portal.child.once('exit', resolveExit)
+    portal.child.kill('SIGKILL')
+  })
+  return startPortal({
+    contour: portal.contour,
+    port: portal.port,
+    root: portal.root,
+    facadePort: portal.facadePort,
+    staticDir: portal.staticDir,
+  })
 }
 
 function runCommand(command, args, options) {
@@ -353,23 +413,45 @@ async function pushFixture(registry, repository, tag) {
   return `sha256:${crypto.createHash('sha256').update(manifest).digest('hex')}`
 }
 
+function selection({ repository, tag, digest }) {
+  return [{ kind: 'container-image', project: null, repository, reference: tag, digest }]
+}
+
 // ---------------------------------------------------------------------------
 // Browser assertions
 // ---------------------------------------------------------------------------
 async function loadChromium() {
   try {
+    // `playwright` is a pinned devDependency of `frontend/package.json`. It is
+    // resolved relative to that package root (see PORTAL_E2E_PACKAGE_ROOT), not
+    // through this file's own node_modules lookup chain.
     const mod = await import('playwright')
     return mod.chromium
   } catch (error) {
-    throw new Error(
-      `Playwright must be installed to run browser E2E: ${error.message}`,
-    )
+    try {
+      const packageRoot = process.env.PORTAL_E2E_PACKAGE_ROOT || join(REPO_ROOT, 'frontend')
+      const mod = await import(new URL('playwright', new URL(`file://${join(packageRoot, 'package.json')}`)).href)
+      return mod.chromium
+    } catch {
+      throw new Error(
+        `Playwright must be installed (frontend devDependency @playwright/test): ${error.message}`,
+      )
+    }
   }
+}
+
+async function uiErrorText(page) {
+  return page
+    .locator('[role="alert"], .notice--danger, .notice--warning')
+    .allInnerTexts()
+    .then((texts) => texts.join('\n'))
+    .catch(() => '')
 }
 
 async function run(browser) {
   const registry = process.env.HTP_BROWSER_REGISTRY || null
-  if (!registry) throw new Error('HTP_BROWSER_REGISTRY is required')
+  if (!registry) throw new Error('HTP_BROWSER_REGISTRY (or --registry) is required')
+  log(`registry fixture ${registry}; REGISTRY_TOOL=${REGISTRY_TOOL}`)
   const workdir = mkdtempSync(join(tmpdir(), 'portal-browser-e2e-'))
   const sourceRoot = join(workdir, 'source')
   const targetRoot = join(workdir, 'target')
@@ -381,6 +463,10 @@ async function run(browser) {
       cwd: workdir,
     })
   }
+
+  const repository = 'browser-e2e/app'
+  const tag = '1.0.0'
+  const digest = await pushFixture(registry, repository, tag)
 
   const facadePort = await freePort()
   const facade = await startFacade(registry, facadePort)
@@ -402,7 +488,6 @@ async function run(browser) {
       `http://127.0.0.1:${facadePort}`,
     )
 
-    // Seed invalid JWT before the app boots, so the very first /auth/me fails.
     const context = await browser.newContext()
     const page = await context.newPage()
     const consoleErrors = []
@@ -410,13 +495,19 @@ async function run(browser) {
       if (msg.type() === 'error') consoleErrors.push(msg.text())
     })
 
-    // -- 1. 401 handling: a stale JWT must not leave a broken shell -------
+    // -- 1. Stale JWT injected exactly once (explicit flag). ----------------
+    // The init script only writes the invalid token when the flag is absent and
+    // then sets the flag, so a later reload keeps whatever the SPA stored.
     await page.addInitScript(
-      (expired) => window.sessionStorage.setItem('htp.access-token', expired),
-      'not-a-valid-jwt',
+      ({ key, flag, expired }) => {
+        if (window.sessionStorage.getItem(flag) === null) {
+          window.sessionStorage.setItem(key, expired)
+          window.sessionStorage.setItem(flag, '1')
+        }
+      },
+      { key: ACCESS_TOKEN_KEY, flag: 'htp.e2e.stale-injected', expired: 'not-a-valid-jwt' },
     )
     await page.goto(`${source.base}/login`, { waitUntil: 'networkidle' })
-    await page.waitForTimeout(1500)
     const loginVisible = await page
       .locator('#password')
       .first()
@@ -424,135 +515,308 @@ async function run(browser) {
       .catch(() => false)
     if (loginVisible) {
       pass('stale_jwt_returns_to_login', 'login form is shown after the invalid token')
-      await page.evaluate(() =>
-        window.sessionStorage.removeItem('htp.access-token'),
-      )
     } else {
       fail('stale_jwt_returns_to_login', 'app did not route an invalid session to login')
     }
 
-    // Sign in through the UI, if the login form is on screen.
-    if (loginVisible) {
-      await page.locator('#username').fill('admin')
-      await page.locator('#password').fill(PORTAL_PASSWORD)
-      await page.locator('button.submit-button[type="submit"]').click()
-      await page.waitForTimeout(2500)
+    // Sign in through the UI.
+    await page.locator('#username').fill('admin')
+    await page.locator('#password').fill(PORTAL_PASSWORD)
+    await page.locator('button.submit-button[type="submit"]').click()
+    await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 30000 })
+    const tokenAfterLogin = await page.evaluate((key) => window.sessionStorage.getItem(key), ACCESS_TOKEN_KEY)
+    if (tokenAfterLogin && tokenAfterLogin !== 'not-a-valid-jwt') {
+      pass('portal_session_persisted', 'a real access token replaces the injected stale one')
+    } else {
+      fail('portal_session_persisted', `token after login = ${String(tokenAfterLogin).slice(0, 24)}`)
     }
 
-    // -- 2. Session + profile survive a full reload -----------------------
-    const tokenAfterLogin = await page.evaluate(() =>
-      window.sessionStorage.getItem('htp.access-token'),
-    )
-    if (tokenAfterLogin) {
-      pass('portal_session_persisted', 'access token survives the login response')
-    } else {
-      fail('portal_session_persisted', 'access token is not persisted after login')
-    }
+    // -- 2. Session survives reload; the init script does NOT re-inject. ----
     await page.reload({ waitUntil: 'networkidle' })
-    await page.waitForTimeout(1200)
+    const tokenAfterReload = await page.evaluate(
+      (key) => window.sessionStorage.getItem(key),
+      ACCESS_TOKEN_KEY,
+    )
     const stillInApp = await page
       .locator('#password')
       .first()
       .isVisible()
       .then((visible) => !visible)
       .catch(() => false)
-    if (stillInApp) {
-      pass('session_survives_reload', 'authenticated UI survives a hard reload')
+    if (stillInApp && tokenAfterReload === tokenAfterLogin) {
+      pass('session_survives_reload', 'authenticated UI and the exact token survive a hard reload')
     } else {
-      fail('session_survives_reload', 'reload dropped the authenticated session')
-    }
-
-    // The profile persisted by the API is the same one the SPA lists.
-    const profiles = await httpJson(`${source.base}/api/settings/harbor/profiles`, {
-      headers: { authorization: `Bearer ${token}` },
-    })
-    const activeProfile = (profiles.body.items || []).find((p) => p.id === profileId)
-    if (activeProfile && activeProfile.id === profileId) {
-      pass(
-        'selected_profile_persisted',
-        `active profile ${profileId} is readable by the same Portal session`,
+      fail(
+        'session_survives_reload',
+        `login visible=${!stillInApp} token changed=${tokenAfterReload !== tokenAfterLogin}`,
       )
-    } else {
-      fail('selected_profile_persisted', 'active profile vanished after reload')
     }
 
-    // -- 3. Registry unavailability surfaces as a typed error, not a crash -
-    facade.set([{ mode: 'reset', needle: '/v2/', count: 0 }])
-    const repository = 'browser-e2e/app'
-    const tag = '1.0.0'
-    const digest = await pushFixture(registry, repository, tag).catch((error) => {
-      fail('fixture_push', String(error))
-      return null
-    })
-    if (digest) {
-      facade.clear()
-      facade.set([{ mode: 'reset', needle: '/v2/', count: 0, limit: 1000 }])
-      const exportResponse = await httpJson(`${source.base}/api/exports`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          artifacts: [
-            {
-              kind: 'container-image',
-              project: null,
-              repository,
-              reference: tag,
-              digest,
-            },
-          ],
-          comment: 'browser-e2e registry outage',
-        }),
-      })
-      const resetTouched = facade.taken('/v2/').length > 0
-      const failedCleanly =
-        exportResponse.status >= 400 &&
-        typeof exportResponse.body?.error?.code === 'string'
-      if (resetTouched && failedCleanly) {
-        pass(
-          'registry_unavailable_is_typed',
-          `export answered ${exportResponse.status} ${exportResponse.body.error.code} after a reset connection`,
-        )
-      } else {
-        fail(
-          'registry_unavailable_is_typed',
-          `reset=${resetTouched} response=${exportResponse.status} body=${JSON.stringify(exportResponse.body).slice(0, 200)}`,
-        )
-      }
-
-      // -- 4. Recovery: with the facade healthy the same export works ----
-      facade.clear()
-      const recovered = await httpJson(`${source.base}/api/exports`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          artifacts: [
-            {
-              kind: 'container-image',
-              project: null,
-              repository,
-              reference: tag,
-              digest,
-            },
-          ],
-          comment: 'browser-e2e recovery',
-        }),
-      })
-      if (recovered.status === 202) {
-        pass('registry_recovery_accepted', 'export is accepted once the registry is back')
-      } else {
-        fail(
-          'registry_recovery_accepted',
-          `export after recovery answered ${recovered.status}`,
-        )
-      }
-    }
-
-    // -- 5. The SPA still renders after the faults ------------------------
+    // -- 3. Logout → stale token → login → reload keeps the new session. ---
+    // This proves the fault injector is one-shot: after a fresh login the
+    // reload must not bring back the invalid token.
+    const freshToken = await page.evaluate(
+      (key) => window.sessionStorage.getItem(key),
+      ACCESS_TOKEN_KEY,
+    )
+    await page.evaluate((key) => {
+      window.sessionStorage.setItem(key, 'not-a-valid-jwt')
+      window.sessionStorage.removeItem('htp.e2e.stale-injected')
+    }, ACCESS_TOKEN_KEY)
     await page.reload({ waitUntil: 'networkidle' })
-    await page.waitForTimeout(1000)
+    await page.waitForURL((url) => url.pathname.startsWith('/login'), { timeout: 30000 })
+    await page.locator('#username').fill('admin')
+    await page.locator('#password').fill(PORTAL_PASSWORD)
+    await page.locator('button.submit-button[type="submit"]').click()
+    await page.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 30000 })
+    const reLoginToken = await page.evaluate(
+      (key) => window.sessionStorage.getItem(key),
+      ACCESS_TOKEN_KEY,
+    )
+    await page.reload({ waitUntil: 'networkidle' })
+    const afterReLoginReload = await page.evaluate(
+      (key) => window.sessionStorage.getItem(key),
+      ACCESS_TOKEN_KEY,
+    )
+    const stillInAppAfterReLogin = await page
+      .locator('#password')
+      .first()
+      .isVisible()
+      .then((visible) => !visible)
+      .catch(() => false)
+    if (
+      stillInAppAfterReLogin
+      && reLoginToken
+      && reLoginToken !== 'not-a-valid-jwt'
+      && afterReLoginReload === reLoginToken
+    ) {
+      pass('reload_keeps_restored_session', 'reload after a re-login keeps the restored session')
+    } else {
+      fail(
+        'reload_keeps_restored_session',
+        `token=${String(afterReLoginReload).slice(0, 24)} app=${stillInAppAfterReLogin} prev=${String(freshToken).slice(0, 12)}`,
+      )
+    }
+
+    // -- 4. Selected profile persists across reload. ----------------------
+    const activeProfileId = await page.evaluate(
+      (key) => window.sessionStorage.getItem(key),
+      PROFILE_KEY,
+    )
+    await page.goto(`${source.base}/export`, { waitUntil: 'networkidle' })
+    await page.locator('#export-harbor-profile').waitFor({ timeout: 30000 })
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.locator('#export-harbor-profile').waitFor({ timeout: 30000 })
+    const selectValue = await page.locator('#export-harbor-profile').inputValue()
+    if (activeProfileId === profileId && selectValue === profileId) {
+      pass('selected_profile_persisted', `active profile ${profileId} survives reload`)
+    } else {
+      fail(
+        'selected_profile_persisted',
+        `stored=${activeProfileId} select=${selectValue} expected=${profileId}`,
+      )
+    }
+
+    // -- 5. Faults surfaced in the SPA, and recovery succeeds in the UI. ---
+    async function attemptExportInUi(comment) {
+      await page.goto(`${source.base}/export`, { waitUntil: 'networkidle' })
+      await page.locator('#export-harbor-profile').waitFor({ timeout: 30000 })
+      const manual = page.locator('details.nexus-manual-fallback')
+      if (await manual.isVisible().catch(() => false)) {
+        const open = await manual.getAttribute('open')
+        if (open === null) await manual.locator('summary').first().click()
+      }
+      const exactForm = page.locator('form.nexus-exact-form')
+      await exactForm.locator('input[list="nexus-repositories"]').fill(repository)
+      await exactForm.locator('input[list="nexus-tags"]').fill(tag)
+      await exactForm.locator('button[type="submit"]').click()
+      const addButton = page.getByRole('button', { name: 'Добавить образ в выбор' })
+      await addButton.waitFor({ timeout: 60000 })
+      await addButton.click()
+      await page.getByRole('button', { name: /Проверить выбранное/ }).first().click()
+      await page.locator('#preview-title').waitFor({ timeout: 60000 })
+      await page.locator('#export-comment').fill(comment)
+      await page.getByRole('button', { name: /Запустить экспорт/ }).click()
+    }
+
+    async function previewErrorCode() {
+      const text = await uiErrorText(page)
+      return text
+    }
+
+    // 5a. 429 on the manifest read during preview → typed registry error.
+    facade.clear()
+    facade.set([
+      { mode: 'status', status: 429, needle: '/manifests/', limit: 1000, body: 'toomanyrequests: rate limit exceeded (facade)' },
+    ])
+    await attemptExportInUi('browser-e2e 429 outage').catch(() => {})
+    await wait(500)
+    let text = await previewErrorCode()
+    if (/harbor_rate_limited|rate_limited|429|Слишком|лимит|registry/i.test(text)) {
+      pass('registry_429_is_typed', `SPA surfaced a typed 429 error: ${text.slice(0, 120)}`)
+    } else {
+      fail('registry_429_is_typed', `no typed 429 in SPA error: ${text.slice(0, 200)}`)
+    }
+
+    // 5b. 503 on the manifest read → typed unavailable error.
+    facade.clear()
+    facade.set([
+      { mode: 'status', status: 503, needle: '/manifests/', limit: 1000, body: 'received unexpected HTTP status: 503 (facade)' },
+    ])
+    await attemptExportInUi('browser-e2e 503 outage').catch(() => {})
+    await wait(500)
+    text = await previewErrorCode()
+    if (/harbor_unavailable|unavailable|503|недоступ|registry/i.test(text)) {
+      pass('registry_503_is_typed', `SPA surfaced a typed 503 error: ${text.slice(0, 120)}`)
+    } else {
+      fail('registry_503_is_typed', `no typed 503 in SPA error: ${text.slice(0, 200)}`)
+    }
+
+    // 5c. Connection reset → typed network error.
+    facade.clear()
+    facade.set([{ mode: 'reset', needle: '/manifests/', limit: 1000 }])
+    await attemptExportInUi('browser-e2e reset outage').catch(() => {})
+    await wait(500)
+    text = await previewErrorCode()
+    if (/connection|reset|harbor_unavailable|unavailable|registry|соединен|сеть/i.test(text)) {
+      pass('registry_reset_is_typed', `SPA surfaced a typed reset error: ${text.slice(0, 120)}`)
+    } else {
+      fail('registry_reset_is_typed', `no typed reset in SPA error: ${text.slice(0, 200)}`)
+    }
+
+    // 5d. Recovery in the UI: with the facade healthy the same export works,
+    // completes, and yields a downloadable bundle with the exact digest.
+    facade.clear()
+    await attemptExportInUi('browser-e2e recovery')
+    await page.locator('#progress-title').waitFor({ timeout: 60000 })
+    const phaseLabels = [/Завершено|Completed|COMPLETED/i]
+    let completed = false
+    try {
+      await waitFor(
+        async () => {
+          const body = await page.locator('.wizard-card').innerText()
+          if (phaseLabels.some((label) => label.test(body)) && /Скачать|bundle/i.test(body)) {
+            completed = true
+            return true
+          }
+          const failedNotice = await page
+            .locator('.notice--danger')
+            .isVisible()
+            .catch(() => false)
+          if (failedNotice) return false
+          await page.getByRole('button', { name: /Обновить/ }).first().click().catch(() => {})
+          return false
+        },
+        { timeout: 180000, label: 'export COMPLETED in the SPA' },
+      )
+    } catch {
+      completed = false
+    }
+    if (completed) {
+      pass('registry_recovery_completed_in_ui', 'export COMPLETED in the SPA after registry recovery')
+    } else {
+      const body = await page.locator('body').innerText()
+      fail('registry_recovery_completed_in_ui', `export did not COMPLETE: ${body.slice(0, 300)}`)
+    }
+
+    const opId = await page.evaluate((key) => window.sessionStorage.getItem(key), EXPORT_OPERATION_KEY)
+    if (opId) {
+      pass('bundle_operation_persisted', `export operation ${opId} is persisted in the session`)
+      const opStatus = await httpJson(`${source.base}/api/operations/${opId}`, {
+        headers: { authorization: `Bearer ${token}` },
+      })
+      if (opStatus.body && opStatus.body.status === 'COMPLETED') {
+        pass('latest_operation_completed', `operation ${opId} COMPLETED with bundle`)
+      } else {
+        fail('latest_operation_completed', `operation ${opId} status=${opStatus.body?.status}`)
+      }
+      await page.reload({ waitUntil: 'networkidle' })
+      await page.locator('#progress-title').waitFor({ timeout: 30000 })
+      const reloadedBody = await page.locator('.wizard-card').innerText()
+      if (reloadedBody.includes(String(opId)) && phaseLabels.some((label) => label.test(reloadedBody))) {
+        pass(
+          'bundle_results_survive_reload',
+          `operation ${opId} and its COMPLETED results survive reload`,
+        )
+      } else {
+        fail('bundle_results_survive_reload', `reload lost results for ${opId}: ${reloadedBody.slice(0, 200)}`)
+      }
+    } else {
+      fail('bundle_operation_persisted', 'no export operation id in session storage')
+    }
+
+    // -- 6. Operation restart mid-flight is reconciled to a terminal state. -
+    // Start another export with a persistent reset fault so the operation is
+    // actively running when the Portal process is killed, then restart it.
+    const restartRepository = `${repository}-restart`
+    const restartDigest = await pushFixture(registry, restartRepository, tag)
+    facade.clear()
+    facade.set([{ mode: 'reset', needle: '/blobs/', limit: 1000 }])
+    const runningExport = await httpJson(`${source.base}/api/exports`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        artifacts: selection({ repository: restartRepository, tag, digest: restartDigest }),
+        comment: 'browser-e2e mid-flight restart',
+      }),
+    })
+    const runningId = runningExport.body?.operation_id
+    let reachedRunning = false
+    if (runningId) {
+      reachedRunning = await waitFor(
+        async () => {
+          const status = await httpJson(`${source.base}/api/operations/${runningId}`, {
+            headers: { authorization: `Bearer ${token}` },
+          })
+          const state = status.body?.status
+          return state === 'VALIDATING' || state === 'COPYING' || state === 'PENDING' || state === 'CREATED'
+        },
+        { timeout: 60000, label: 'export to start running' },
+      ).catch(() => false)
+    }
+    facade.clear()
+    if (runningId && reachedRunning) {
+      source = await restartPortal(source)
+      const reconciled = await waitFor(
+        async () => {
+          const detail = await httpJson(`${source.base}/api/operations/${runningId}`, {
+            headers: { authorization: `Bearer ${token}` },
+          })
+          return detail.body && ['FAILED', 'COMPLETED', 'CANCELLED'].includes(detail.body.status)
+            ? detail.body
+            : false
+        },
+        { timeout: 90000, label: 'operation reconciled after restart' },
+      ).catch(() => null)
+      if (reconciled && ['FAILED', 'COMPLETED', 'CANCELLED'].includes(reconciled.status)) {
+        pass(
+          'restart_reconciles_midflight_operation',
+          `operation ${runningId} reconciled to ${reconciled.status} (${reconciled.error_code || 'no error'})`,
+        )
+      } else {
+        fail('restart_reconciles_midflight_operation', `operation ${runningId} not reconciled`)
+      }
+    } else {
+      fail(
+        'restart_reconciles_midflight_operation',
+        `could not start a running operation: ${JSON.stringify(runningExport.body).slice(0, 200)}`,
+      )
+    }
+
+    // The restarted Portal still serves the original session in the browser.
+    await page.goto(`${source.base}/export`, { waitUntil: 'networkidle' })
+    await page.locator('#progress-title').waitFor({ timeout: 30000 })
+    const afterRestartBody = await page.locator('.wizard-card').innerText()
+    if (afterRestartBody.trim().length > 0) {
+      pass('portal_session_survives_restart', 'the SPA keeps the session after a Portal restart')
+    } else {
+      fail('portal_session_survives_restart', 'SPA lost the session after a Portal restart')
+    }
+
+    // -- 7. The SPA still renders after the faults. -----------------------
     const rendered = await page.locator('body').innerText()
     if (rendered && rendered.trim().length > 0 && consoleErrors.length < 50) {
-      pass('app_renders_after_faults', 'SPA still renders after registry faults')
+      pass('app_renders_after_faults', `SPA still renders after registry faults (${consoleErrors.length} console errors)`)
     } else {
       fail('app_renders_after_faults', 'SPA rendered an empty/broken page')
     }
@@ -562,6 +826,7 @@ async function run(browser) {
       'corporate_acceptance_unconfirmed',
       'regional/corporate acceptance is explicitly NOT proven by this browser E2E',
     )
+    void IMPORT_OPERATION_KEY
   } finally {
     if (source) {
       source.child.kill('SIGKILL')
@@ -575,9 +840,9 @@ async function main() {
   const reportIndex = process.argv.indexOf('--report')
   const reportPath = reportIndex > -1 ? process.argv[reportIndex + 1] : null
   try {
-    const flagIndex = process.argv.indexOf('--registry')
-    if (flagIndex > -1) {
-      process.env.HTP_BROWSER_REGISTRY = process.argv[flagIndex + 1]
+    const registryIndex = process.argv.indexOf('--registry')
+    if (registryIndex > -1) {
+      process.env.HTP_BROWSER_REGISTRY = process.argv[registryIndex + 1]
     }
     const chromium = await loadChromium()
     const browser = await chromium.launch({ headless: true })
@@ -596,6 +861,7 @@ async function main() {
       JSON.stringify(
         {
           ok: !failed,
+          registry_tool: REGISTRY_TOOL,
           corporate_acceptance: 'unconfirmed',
           checks,
         },

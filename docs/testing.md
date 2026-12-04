@@ -110,13 +110,21 @@ node tools/portal_browser_e2e.mjs
 python3 -m unittest tools.test_portal_e2e_workflow
 ```
 
-Workflow `.github/workflows/portal-e2e.yml` (только `workflow_dispatch` и push в
-`main` по путям; self-trigger запрещён) поднимает на `ubuntu-latest` реальный
-`registry:2` как service и два настоящих процесса Portal (SOURCE и TARGET) с
-разными SQLite/staging/портами. Сетевые ошибки инъецируются в **фактический**
-транспорт Portal (`skopeo`/`REGISTRY_TOOL`) через registry facade, а не в тестовый
-клиент: `backend/integration/fault_injection_e2e.py` (retry policy) остаётся
-отдельным и не считается Portal E2E.
+Workflow `.github/workflows/portal-e2e.yml` запускается по `workflow_dispatch`,
+push в `main` и `pull_request` по путям (self-trigger по собственному файлу
+запрещён). `pull_request` регистрируется сразу и проверяет PR head без
+предварительного merge, тогда как `workflow_dispatch` доступен только с default
+branch. Job поднимает на `ubuntu-latest` реальный `registry:2` как service и два
+настоящих процесса Portal (SOURCE и TARGET) с разными SQLite/staging/портами.
+Сетевые ошибки инъецируются в **фактический** транспорт Portal
+(`skopeo`/`REGISTRY_TOOL`) через registry facade, а не в тестовый клиент:
+`backend/integration/fault_injection_e2e.py` (retry policy) остаётся отдельным и
+не считается Portal E2E.
+
+`REGISTRY_TOOL` читается из env (`vars.REGISTRY_TOOL`, default `skopeo`) и
+прокидывается в оба Portal процесса и browser E2E; step установки ставит
+`skopeo` или `regctl` по значению. Матрица `skopeo`/`regctl` добавляется после
+merge PR с поддержкой `REGISTRY_TOOL`, без переписывания workflow.
 
 `portal_e2e.py` проверяет: экспорт 10 артефактов через `POST /api/exports` с
 транзиентным 429 в транспорте (Portal восстанавливается), скачивание Bundle v2,
@@ -125,13 +133,24 @@ Workflow `.github/workflows/portal-e2e.yml` (только `workflow_dispatch` и
 переотправки успешных артефактов (счётчики facade), сохранение состояния в
 реальной SQLite/staging после kill+start процесса, `export_source_changed` при
 изменении source tag, conflict без overwrite и совпадение receipt с реальными
-digest в TARGET registry.
+digest в TARGET registry. Отдельно инъецируются типизированные ошибки
+`401/403/429/5xx`, `connection reset` и `timeout`: Portal обязан вернуть typed
+`harbor_*`/`nexus_*`/`helm_*` ошибку (или завершить операцию `FAILED` с typed
+кодом артефакта), а не ложный успех. Restart SOURCE Portal посреди незавершённого
+экспорта сверяет операцию в durable terminal-состояние, после восстановления
+registry экспорт доводится до `COMPLETED`, а bundle скачивается и сверяется по
+sha256 (не только HTTP 202).
 
-`portal_browser_e2e.mjs` (Playwright Chromium) проверяет SPA против реального
-Portal: возврат к login при протухшем JWT, сохранение сессии и выбранного профиля
-после reload, typed-ошибку при недоступном registry (reset), восстановление после
-возврата registry и то, что страница не ломается. **Корпоративная/региональная
-приёмка этим E2E не подтверждается** и остаётся явно `unconfirmed`.
+`portal_browser_e2e.mjs` (pinned `@playwright/test` devDependency из
+`frontend/package.json`, Chromium) проверяет SPA против реального Portal:
+протухший JWT инъецируется через `page.addInitScript` ровно один раз (по явному
+флагу), поэтому reload не затирает валидный токен; возврат к login при протухшем
+JWT, UI-восстановление сессии, сохранение сессии, выбранного профиля, bundle,
+destination/результатов и текущей операции после reload; typed-ошибки
+`429/503/reset` при недоступном registry, завершение экспорта в UI после
+восстановления registry, сверка со скачиваемым bundle и reconciliation после
+перезапуска Portal. `HTP_BROWSER_REGISTRY` передаётся из job env. **Корпоративная/
+региональная приёмка этим E2E не подтверждается** и остаётся явно `unconfirmed`.
 
 ### Compose/runtime
 

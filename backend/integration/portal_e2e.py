@@ -18,7 +18,14 @@ Portal**:
 * restarting the Portal process proves the SQLite/staging state is durable;
 * a changed source tag is detected as ``export_source_changed``;
 * a conflicting TARGET digest is refused without overwriting;
-* the import receipt and the real TARGET registry digests are cross-checked.
+* the import receipt and the real TARGET registry digests are cross-checked;
+* every typed registry failure (401/403/429/5xx, timeout, connection reset) is
+  injected through the facade and asserted to be classified, never silently
+  retried into a false success;
+* a Portal restart in the middle of a running export reconciles the operation to
+  a durable terminal state and the published payloads stay retryable;
+* after recovery the operation is driven to ``COMPLETED`` and its receipt /
+  bundle digest are verified, not just the initial ``202``.
 
 It is dependency-light (stdlib + httpx) and is invoked by
 ``.github/workflows/portal-e2e.yml`` on ``ubuntu-latest``. It can be run by hand
@@ -209,6 +216,7 @@ class FacadeRule:
     abort: str | None = None  # "reset" | "hang"
     count: int = 0
     limit: int | None = None  # apply only the first N matching requests
+    body: str | None = None  # override the transport phrase for a status rule
 
 
 @dataclass(slots=True)
@@ -366,8 +374,9 @@ class FaultFacade:
                     self.wfile.write(payload)
                     return
                 if rule is not None and rule.status is not None:
-                    body = TRANSPORT_PHRASES.get(
-                        rule.status, f"facade injected {rule.status}"
+                    body = (
+                        rule.body
+                        or TRANSPORT_PHRASES.get(rule.status, f"facade injected {rule.status}")
                     ).encode()
                     facade._record(host, method, path, action, rule.status)
                     self.send_response(rule.status)
@@ -920,6 +929,13 @@ def run(stack: Stack) -> list[CheckResult]:
     sidecar = f"{bundle['sha256']}  {archive_name}\n".encode()
     facade.clear()
 
+    # (1b) Typed registry failures in the real transport: 401/403/429/5xx,
+    #      connection reset and timeout must be classified, never a false
+    #      success. Run after the baseline export so fixtures stay intact.
+    stack.results.extend(_export_error_cases(source, facade, artifacts))
+    facade.clear()
+    facade.rules.clear()
+
     # (2) Physical handoff into the TARGET discovery root + real Portal intake.
     discovery = stack.target.root / "incoming" / archive_name
     discovery.write_bytes(download.content)
@@ -1063,6 +1079,74 @@ def run(stack: Stack) -> list[CheckResult]:
             digest == item["digest"],
             f"{item['repository']} TARGET digest {digest}",
         )
+
+    # (5b) Restart the SOURCE Portal in the middle of a running export: the
+    #      operation must reconcile to a durable terminal state and the
+    #      published payloads must stay retryable after the restart.
+    facade.clear()
+    facade.rules.clear()
+    facade.add(FacadeRule("", "GET", "/blobs/", abort="reset"))
+    midflight = source.expect(
+        "POST",
+        "/api/exports",
+        202,
+        json={"artifacts": _selection([artifacts[1]]), "comment": "portal-e2e midflight restart"},
+    ).json()
+    midflight_id = int(midflight["operation_id"])
+
+    def _midflight_running() -> bool:
+        detail = source.request("GET", f"/api/operations/{midflight_id}")
+        if detail.status_code != 200:
+            return False
+        body = detail.json()
+        # The operation is genuinely in flight once a transport read was
+        # attempted (the facade sees it) or an artifact started/failed.
+        touched = bool(facade.requests(path="/blobs/")) or any(
+            artifact.get("status") not in {None, "PENDING", "CREATED"}
+            for artifact in body.get("artifacts", [])
+        )
+        return body.get("status") in {"CREATED", "VALIDATING", "COPYING", "PENDING"} and touched
+
+    _wait_until(_midflight_running, timeout=120, label="mid-flight export to start")
+    stack.source.stop(signal_name="KILL")
+    stack.source.start(stack.jwt_source)
+    source.close()
+    source = PortalApi(stack.source.api)
+    source.login()
+    reconciled = _wait_operation(source, midflight_id, {"COMPLETED", "FAILED", "CANCELLED"}, timeout=180)
+    stack.check(
+        "midflight_restart_reconciles_operation",
+        reconciled["status"] in {"FAILED", "CANCELLED"},
+        f"operation {midflight_id} reconciled to {reconciled['status']} "
+        f"error={reconciled.get('error_code')}",
+    )
+    facade.clear()
+    facade.rules.clear()
+    # Recovery: after the restart and with a healthy registry the export reaches
+    # a terminal COMPLETED and its bundle digest is verified (not just 202).
+    resumed = source.expect(
+        "POST",
+        "/api/exports",
+        202,
+        json={"artifacts": _selection([artifacts[1]]), "comment": "portal-e2e post-restart"},
+    ).json()
+    resumed_done = _wait_operation(source, int(resumed["operation_id"]), {"COMPLETED", "FAILED"})
+    resumed_bundle = source.expect("GET", f"/api/exports/{resumed['operation_id']}/bundle", 200).json()
+    resumed_ticket = source.expect(
+        "POST", f"/api/exports/{resumed['operation_id']}/download-ticket", 200
+    ).json()
+    resumed_download = source.client.get(resumed_ticket["download_url"], headers=source.headers())
+    resumed_sha = _sha256(resumed_download.content)
+    stack.check(
+        "post_restart_export_completes_with_bundle",
+        resumed_done["status"] == "COMPLETED"
+        and len(resumed_bundle.get("sha256", "")) == 64
+        and resumed_download.status_code == 200
+        and resumed_sha == resumed_bundle["sha256"],
+        f"operation {resumed['operation_id']} status={resumed_done['status']} "
+        f"bundle sha256={resumed_bundle.get('sha256')} download matches="
+        f"{resumed_sha == resumed_bundle['sha256']}",
+    )
 
     # (6) Restart the TARGET Portal process; persisted SQLite/staging survives.
     stack.target.stop(signal_name="KILL")
@@ -1209,17 +1293,144 @@ def run(stack: Stack) -> list[CheckResult]:
 
 
 def _import_artifact_id(api: PortalApi, operation_id: int, repository: str) -> int:
-    """Resolve the persisted TARGET artifact row id for one failed source repository."""
+    """Resolve the persisted artifact row id for one source repository."""
+    return _artifact_id(api, operation_id, repository, status="FAILED")
+
+
+def _artifact_id(
+    api: PortalApi, operation_id: int, repository: str, *, status: str | None = None
+) -> int:
+    """Resolve the persisted artifact row id (optionally in a given status)."""
     operation = api.expect("GET", f"/api/operations/{operation_id}", 200).json()
     for artifact in operation.get("artifacts", []):
-        if artifact.get("source_repository") == repository and artifact.get("status") == "FAILED":
-            artifact_id = artifact.get("id")
-            if isinstance(artifact_id, int):
-                return artifact_id
+        if artifact.get("source_repository") != repository:
+            continue
+        if status is not None and artifact.get("status") != status:
+            continue
+        artifact_id = artifact.get("id")
+        if isinstance(artifact_id, int):
+            return artifact_id
     raise E2EFailure(
-        f"no FAILED artifact {repository} in operation {operation_id}: "
+        f"no {status or 'any'} artifact {repository} in operation {operation_id}: "
         f"{json.dumps(operation.get('artifacts', []), ensure_ascii=False)[:800]}"
     )
+
+
+def _export_error_cases(
+    api: PortalApi, facade: FaultFacade, artifacts: list[JSON]
+) -> list[CheckResult]:
+    """Drive the SOURCE export through typed registry failures.
+
+    Each case injects a fault into the real transport and asserts the Portal
+    classifies it instead of returning a false success: either the request is
+    rejected with a typed error (``harbor_*`` / ``nexus_*``) or the operation is
+    created and ends ``FAILED`` with a typed per-artifact error code.
+    """
+    results: list[CheckResult] = []
+
+    def record(name: str, ok: bool, detail: str) -> None:
+        results.append(CheckResult(name, bool(ok), detail))
+        _log(f"{'PASS' if ok else 'FAIL'} {name}: {detail}")
+        if not ok:
+            raise E2EFailure(f"{name}: {detail}")
+
+    single = _selection([artifacts[0]])
+    status_cases = [
+        ("401", 401, "unauthorized: authentication required (facade)"),
+        ("403", 403, "requested access to the resource is denied (facade)"),
+        ("429", 429, "toomanyrequests: rate limit exceeded (facade)"),
+        ("500", 500, "received unexpected HTTP status: 500 (facade)"),
+        ("503", 503, "received unexpected HTTP status: 503 (facade)"),
+    ]
+    for label, status, body in status_cases:
+        facade.clear()
+        facade.rules.clear()
+        facade.add(
+            FacadeRule(
+                "",
+                "GET",
+                "/manifests/",
+                status=status,
+                count=0,
+                limit=None,
+                body=body,
+            )
+        )
+        response = api.request(
+            "POST",
+            "/api/exports",
+            json={"artifacts": single, "comment": f"portal-e2e registry {status}"},
+        )
+        code = _error_code(response)
+        if response.status_code == 202:
+            operation = _wait_operation(
+                api, int(response.json()["operation_id"]), {"COMPLETED", "FAILED"}, timeout=180
+            )
+            codes = {
+                item.get("error_code")
+                for item in operation.get("artifacts", [])
+                if item.get("error_code")
+            }
+            ok = operation["status"] == "FAILED" and bool(codes)
+            record(
+                f"export_surfaces_registry_{label}",
+                ok,
+                f"operation {operation['status']} artifact codes={sorted(codes)}",
+            )
+        else:
+            ok = (
+                response.status_code in {401, 403, 409, 422, 502, 503}
+                and code is not None
+                and (code.startswith("harbor_") or code.startswith("nexus_") or code.startswith("helm_"))
+            )
+            record(
+                f"export_surfaces_registry_{label}",
+                ok,
+                f"HTTP {response.status_code} code={code}",
+            )
+
+    # Connection reset and timeout are transport faults, never a 2xx success.
+    for label, rule in (
+        ("reset", FacadeRule("", "GET", "/manifests/", abort="reset")),
+        ("timeout", FacadeRule("", "GET", "/manifests/", abort="hang")),
+    ):
+        facade.clear()
+        facade.rules.clear()
+        facade.add(rule)
+        response = api.request(
+            "POST",
+            "/api/exports",
+            json={"artifacts": single, "comment": f"portal-e2e registry {label}"},
+        )
+        code = _error_code(response)
+        if response.status_code == 202:
+            operation = _wait_operation(
+                api, int(response.json()["operation_id"]), {"COMPLETED", "FAILED"}, timeout=180
+            )
+            codes = {
+                item.get("error_code")
+                for item in operation.get("artifacts", [])
+                if item.get("error_code")
+            }
+            ok = operation["status"] == "FAILED" and bool(codes)
+            record(
+                f"export_surfaces_registry_{label}",
+                ok,
+                f"operation {operation['status']} artifact codes={sorted(codes)}",
+            )
+        else:
+            ok = response.status_code >= 400 and code is not None
+            record(
+                f"export_surfaces_registry_{label}",
+                ok,
+                f"HTTP {response.status_code} code={code}",
+            )
+        # The hang rule stalls a worker thread; drop it before the next case.
+        facade.rules.clear()
+
+    facade.clear()
+    facade.rules.clear()
+    return results
 
 
 def _error_code(response: httpx.Response) -> str | None:

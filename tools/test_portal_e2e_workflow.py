@@ -5,16 +5,23 @@ fault facade and a browser. This test keeps it honest even before it can be
 dispatched:
 
 * it runs on ``ubuntu-latest`` and never on a Windows/macOS runner;
-* it is manual-only / push-to-main and never triggers on its own file;
+* it is manual + push-to-main + pull_request (a PR run needs no pre-merge) and
+  never triggers on its own file;
 * the registry fixture is a real ``registry:2`` service, not a stub;
-* Skopeo is installed so the fault is injected in the actual transport;
-* both the API E2E and the browser E2E run as mandatory steps;
+* Skopeo is installed so the fault is injected in the actual transport, and
+  ``REGISTRY_TOOL`` is read from env (default ``skopeo``) so a later regctl
+  matrix needs no workflow rewrite;
+* both the API E2E and the browser E2E run as mandatory steps, and the browser
+  E2E receives the registry fixture via ``HTP_BROWSER_REGISTRY``;
+* the browser E2E uses a pinned ``@playwright/test`` devDependency, not a bare
+  ``npx playwright`` download;
 * no step hides a failure (``continue-on-error`` / ``|| true``);
-* the E2E script itself is checked for the required assertions.
+* the E2E scripts themselves are checked for the required assertions.
 """
 
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 
@@ -46,23 +53,51 @@ class PortalE2EWorkflowTests(unittest.TestCase):
     def test_runs_on_linux_runner(self) -> None:
         self.assertEqual(self._job()["runs-on"], "ubuntu-latest")
 
-    def test_manual_and_push_to_main_only(self) -> None:
+    def _triggers(self) -> dict:
         # PyYAML parses the bare `on:` key as the boolean True.
-        triggers = self.workflow.get("on", self.workflow.get(True))
+        return self.workflow.get("on", self.workflow.get(True))
+
+    def test_manual_push_and_pull_request_triggers(self) -> None:
+        triggers = self._triggers()
         self.assertIn("workflow_dispatch", triggers)
-        self.assertNotIn("pull_request", triggers)
         push = triggers["push"]
         self.assertEqual(push["branches"], ["main"])
         self.assertIn("paths", push)
+        pull_request = triggers["pull_request"]
+        self.assertIn("paths", pull_request)
+
+    def test_pull_request_runs_on_relevant_paths(self) -> None:
+        paths = self._triggers()["pull_request"]["paths"]
+        for required in (
+            "backend/app/**",
+            "backend/integration/portal_e2e.py",
+            "frontend/src/**",
+            "frontend/package.json",
+            "tools/portal_browser_e2e.mjs",
+        ):
+            with self.subTest(path=required):
+                self.assertIn(required, paths)
 
     def test_does_not_trigger_on_its_own_file(self) -> None:
-        paths = self.workflow.get("on", self.workflow.get(True))["push"]["paths"]
-        self.assertNotIn(".github/workflows/portal-e2e.yml", paths)
-        for path in paths:
-            self.assertFalse(
-                path.startswith(".github/workflows/"),
-                f"sibling workflow path {path} is not allowed",
-            )
+        triggers = self._triggers()
+        for trigger in ("push", "pull_request"):
+            paths = triggers[trigger]["paths"]
+            self.assertNotIn(".github/workflows/portal-e2e.yml", paths)
+            for path in paths:
+                self.assertFalse(
+                    path.startswith(".github/workflows/"),
+                    f"sibling workflow path {path} is not allowed in {trigger}",
+                )
+
+    def test_registry_tool_is_configurable(self) -> None:
+        # A later regctl matrix only needs the env value to change; the workflow
+        # must already read REGISTRY_TOOL with a skopeo default.
+        self.assertEqual(self.workflow["env"]["REGISTRY_TOOL"], "${{ vars.REGISTRY_TOOL || 'skopeo' }}")
+        browser_step = next(
+            step for step in self._job()["steps"] if "e2e:browser" in str(step.get("run", ""))
+        )
+        self.assertIn("REGISTRY_TOOL", browser_step["env"])
+        self.assertIn("HTP_BROWSER_REGISTRY", browser_step["env"])
 
     def test_registry_is_a_real_service(self) -> None:
         service = self._job()["services"]["registry"]
@@ -77,8 +112,22 @@ class PortalE2EWorkflowTests(unittest.TestCase):
     def test_runs_api_and_browser_e2e(self) -> None:
         steps = self._steps()
         self.assertIn("backend/integration/portal_e2e.py", steps)
-        self.assertIn("portal_browser_e2e.mjs", steps)
+        self.assertIn("run e2e:browser", steps)
         self.assertIn("playwright install", steps)
+
+    def test_browser_e2e_uses_pinned_playwright_dependency(self) -> None:
+        text = self.text
+        self.assertNotIn("npx playwright", text)
+        self.assertIn("npm --prefix ../frontend run e2e:browser", text)
+        package = json.loads(
+            (REPOSITORY_ROOT / "frontend" / "package.json").read_text(encoding="utf-8")
+        )
+        version = package["devDependencies"]["@playwright/test"]
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+        lock = json.loads(
+            (REPOSITORY_ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(lock["packages"]["node_modules/@playwright/test"]["version"], version)
 
     def test_no_step_hides_a_failure(self) -> None:
         self.assertNotIn("continue-on-error", self.text)
@@ -126,6 +175,18 @@ class PortalApiE2ETests(unittest.TestCase):
         self.assertIn("conflict_blocked_without_overwrite", self.source)
         self.assertIn("import_partial_failure_isolated", self.source)
 
+    def test_typed_registry_failures_are_exercised(self) -> None:
+        for status in (401, 403, 429, 500, 503):
+            with self.subTest(status=status):
+                self.assertIn(f"export_surfaces_registry_{{label}}", self.source)
+        for label in ("reset", "timeout"):
+            with self.subTest(label=label):
+                self.assertIn("export_surfaces_registry_{label}", self.source)
+
+    def test_midflight_restart_and_recovery_are_proven(self) -> None:
+        self.assertIn("midflight_restart_reconciles_operation", self.source)
+        self.assertIn("post_restart_export_completes_with_bundle", self.source)
+
 
 class PortalBrowserE2ETests(unittest.TestCase):
     def test_browser_script_exists(self) -> None:
@@ -136,13 +197,27 @@ class PortalBrowserE2ETests(unittest.TestCase):
         for marker in (
             "stale_jwt_returns_to_login",
             "session_survives_reload",
+            "reload_keeps_restored_session",
             "selected_profile_persisted",
-            "registry_unavailable_is_typed",
-            "registry_recovery_accepted",
+            "registry_429_is_typed",
+            "registry_503_is_typed",
+            "registry_reset_is_typed",
+            "registry_recovery_completed_in_ui",
+            "bundle_results_survive_reload",
+            "restart_reconciles_midflight_operation",
             "corporate_acceptance_unconfirmed",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, source)
+
+    def test_browser_script_injects_stale_jwt_once(self) -> None:
+        source = BROWSER_SCRIPT.read_text(encoding="utf-8")
+        # The init script must be guarded by an explicit one-shot flag so a
+        # reload never clobbers a valid token.
+        self.assertIn("htp.e2e.stale-injected", source)
+        self.assertIn("getItem(flag) === null", source)
+        self.assertIn("HTP_BROWSER_REGISTRY", source)
+        self.assertIn("REGISTRY_TOOL", source)
 
 
 if __name__ == "__main__":
