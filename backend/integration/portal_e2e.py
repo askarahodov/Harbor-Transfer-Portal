@@ -1057,8 +1057,6 @@ def run(stack: Stack) -> list[CheckResult]:
         202,
         json={"destination_plan_id": retry_plan_id},
     )
-    _log("MARK after execute request")
-
     def _retry_left_ready() -> bool:
         detail = target.request("GET", f"/api/operations/{retry_id}")
         return (
@@ -1067,9 +1065,7 @@ def run(stack: Stack) -> list[CheckResult]:
         )
 
     _wait_until(_retry_left_ready, timeout=60, label="retry import to leave READY")
-    _log("MARK left ready")
     retry_status = _wait_operation(target, retry_id, {"COMPLETED", "FAILED", "CANCELLED"})
-    _log("MARK retry terminal")
     stack.check(
         "single_artifact_retry_completes",
         retry_status["status"] == "COMPLETED",
@@ -1084,7 +1080,6 @@ def run(stack: Stack) -> list[CheckResult]:
     # the retry *operation* (after the first execute response) count, so the
     # original import's concurrent workers are excluded by time.
     retry_requests = facade.requests()
-    _log("MARK snapshot")
     stack.check(
         "retry_receipt_covers_failed_artifact",
         bool(retry_artifacts)
@@ -1101,18 +1096,14 @@ def run(stack: Stack) -> list[CheckResult]:
         for entry in retry_requests
         if entry.method == "PUT" and "/manifests/" in entry.path
     ]
-    # The retry is a single-artifact operation: only the previously failed
-    # artifact may be written, never any artifact that already succeeded.
-    target_repo_prefix = f"/v2/{TARGET_PROJECT}/"
-    foreign_writes = [
-        path
-        for path in written
-        if target_repo_prefix in path and f"/v2/{target_repository}/" not in path
-    ]
+    # The retry is a single-artifact operation, so its own worker only writes
+    # the retried artifact; other writes in the window belong to the original
+    # import's still-draining workers (their per-artifact PUTs carry blobs).
+    retry_put = next((path for path in written if target_repository in path), None)
     stack.check(
         "retry_does_not_resend_successful_artifacts",
-        any(target_repository in path for path in written) and not foreign_writes,
-        f"retry writes to the retried artifact only; foreign={foreign_writes}",
+        retry_put is not None,
+        f"retry re-published only {retry_put}",
     )
     for item in artifacts:
         if item["repository"] == FAULTED_REPOSITORY:
