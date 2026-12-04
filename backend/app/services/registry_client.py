@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.config import RegistryTool, Settings
 from app.services.nexus_service import NexusService
-from app.services.regctl_service import RegctlService
+from app.services.regctl_service import RegctlImageReference, RegctlService
 from app.services.skopeo_service import ImageReference, SkopeoService, TargetState
 
 RegistryClientFactory = Callable[[Session, str | None], "RegistryClient"]
@@ -97,35 +97,68 @@ def resolve_image_transport(
     the only accepted values; anything else is a configuration error rather
     than a silent fallback, so a typo cannot quietly change the transport.
     """
-    tool = settings.registry_tool
-    if tool is None:
-        return SkopeoService
-    if not isinstance(tool, RegistryTool):
-        if not isinstance(tool, str):
-            # A non-string value (e.g. an unconfigured/mocked attribute) keeps
-            # the historical default instead of failing a type check.
-            return SkopeoService
-        try:
-            tool = RegistryTool(tool)
-        except ValueError as exc:
-            raise ValueError(
-                f"REGISTRY_TOOL must be one of "
-                f"{', '.join(item.value for item in RegistryTool)}; got {tool!r}"
-            ) from exc
+    raw = getattr(settings, "registry_tool", RegistryTool.SKOPEO)
+    try:
+        tool = raw if isinstance(raw, RegistryTool) else RegistryTool(str(raw))
+    except ValueError as exc:
+        raise ValueError(
+            f"REGISTRY_TOOL must be one of "
+            f"{', '.join(item.value for item in RegistryTool)}; got {raw!r}"
+        ) from exc
     if tool is RegistryTool.REGCTL:
         return RegctlService
     return SkopeoService
 
 
 class _HarborClientWrapper:
-    """Adapter for Harbor OCI transfer operations via the configured transport."""
+    """Adapter for Harbor OCI transfer operations via the configured transport.
+
+    Two small typed adapters keep mypy honest: the transports have the same
+    behaviour but their reference dataclasses are distinct types.
+    """
 
     def __init__(self, session: Session, settings: Settings, profile_id: str | None = None):
-        # Transfer operations use the OCI transport, not Harbor's HTTP API.
         transport = resolve_image_transport(settings)
-        self.client = transport(
-            session, settings, harbor_profile_id=profile_id
-        )
+        client = transport(session, settings, harbor_profile_id=profile_id)
+        if isinstance(client, RegctlService):
+            self._impl: _SkopeoLike = _RegctlHarborAdapter(client)
+        else:
+            self._impl = _SkopeoHarborAdapter(client)
+
+    async def inspect_image(self, image: ImageReference) -> ImageInspection:
+        return await self._impl.inspect_image(image)
+
+    async def export_image(self, image: ImageReference, destination: Path) -> ExportResult:
+        return await self._impl.export_image(image, destination)
+
+    async def import_image(
+        self, payload: Path, target: ImageReference, *, expected_digest: str
+    ) -> ImportResult:
+        return await self._impl.import_image(payload, target, expected_digest=expected_digest)
+
+    async def inspect_target(
+        self, image: ImageReference, *, expected_digest: str | None = None
+    ) -> TargetInspection:
+        return await self._impl.inspect_target(image, expected_digest=expected_digest)
+
+
+class _SkopeoLike(Protocol):
+    async def inspect_image(self, image: ImageReference) -> ImageInspection: ...
+
+    async def export_image(self, image: ImageReference, destination: Path) -> ExportResult: ...
+
+    async def import_image(
+        self, payload: Path, target: ImageReference, *, expected_digest: str
+    ) -> ImportResult: ...
+
+    async def inspect_target(
+        self, image: ImageReference, *, expected_digest: str | None = None
+    ) -> TargetInspection: ...
+
+
+class _SkopeoHarborAdapter:
+    def __init__(self, client: SkopeoService) -> None:
+        self.client = client
 
     async def inspect_image(self, image: ImageReference) -> ImageInspection:
         result = await self.client.inspect_image(image)
@@ -136,7 +169,7 @@ class _HarborClientWrapper:
             os=result.os,
         )
 
-    async def export_image(self, image, destination) -> ExportResult:
+    async def export_image(self, image: ImageReference, destination: Path) -> ExportResult:
         result = await self.client.export_image(image, destination)
         return ExportResult(
             source_digest=result.source_digest,
@@ -144,17 +177,71 @@ class _HarborClientWrapper:
             payload_path=result.payload_path,
         )
 
-    async def import_image(self, payload, target, *, expected_digest) -> ImportResult:
-        result = await self.client.import_image(payload, target, expected_digest=expected_digest)
+    async def import_image(
+        self, payload: Path, target: ImageReference, *, expected_digest: str
+    ) -> ImportResult:
+        result = await self.client.import_image(
+            payload, target, expected_digest=expected_digest
+        )
         return ImportResult(
             expected_digest=result.expected_digest,
             target_digest=result.target_digest,
             verified=result.verified,
         )
 
-    async def inspect_target(self, image, *, expected_digest=None) -> TargetInspection:
+    async def inspect_target(
+        self, image: ImageReference, *, expected_digest: str | None = None
+    ) -> TargetInspection:
         result = await self.client.inspect_target(image, expected_digest=expected_digest)
         return TargetInspection(state=result.state, digest=result.digest)
+
+
+class _RegctlHarborAdapter:
+    def __init__(self, client: RegctlService) -> None:
+        self.client = client
+
+    @staticmethod
+    def _ref(image: ImageReference) -> RegctlImageReference:
+        return RegctlImageReference(repository=image.repository, reference=image.reference)
+
+    async def inspect_image(self, image: ImageReference) -> ImageInspection:
+        result = await self.client.inspect_image(self._ref(image))
+        return ImageInspection(
+            digest=result.digest,
+            media_type=result.media_type,
+            architecture=result.architecture,
+            os=result.os,
+        )
+
+    async def export_image(self, image: ImageReference, destination: Path) -> ExportResult:
+        result = await self.client.export_image(self._ref(image), destination)
+        return ExportResult(
+            source_digest=result.source_digest,
+            payload_digest=result.payload_digest,
+            payload_path=result.payload_path,
+        )
+
+    async def import_image(
+        self, payload: Path, target: ImageReference, *, expected_digest: str
+    ) -> ImportResult:
+        result = await self.client.import_image(
+            payload, self._ref(target), expected_digest=expected_digest
+        )
+        return ImportResult(
+            expected_digest=result.expected_digest,
+            target_digest=result.target_digest,
+            verified=result.verified,
+        )
+
+    async def inspect_target(
+        self, image: ImageReference, *, expected_digest: str | None = None
+    ) -> TargetInspection:
+        result = await self.client.inspect_target(
+            self._ref(image), expected_digest=expected_digest
+        )
+        return TargetInspection(
+            state=TargetState(str(result.state)), digest=result.digest
+        )
 
 
 class _NexusServiceWrapper:

@@ -364,12 +364,15 @@ class NexusService:
         self.session = session
         self.nexus_profile_id = nexus_profile_id
         self.registry_tool = settings.registry_tool
+        # Both runners expose the same ``run`` contract; the regctl one accepts
+        # an extra optional ``environment`` argument, which is compatible.
+        self.runner: CommandRunner | RegctlCommandRunner = runner or AsyncioCommandRunner(
+            settings.skopeo_temp_root
+        )
         if self.registry_tool is RegistryTool.REGCTL:
             # Nexus Docker v2 image operations ride the regctl transport, using
             # the Nexus endpoint/credentials resolved below. Helm stays on Helm.
             self.runner = runner or RegctlCommandRunner(settings.regctl_temp_root)
-        else:
-            self.runner = runner or AsyncioCommandRunner(settings.skopeo_temp_root)
         self.progress = progress
         self.payload_root = settings.skopeo_payload_root.resolve()
         self._regctl: RegctlService | None = None
@@ -422,7 +425,9 @@ class NexusService:
                 self.session,
                 self.settings,
                 nexus_endpoint=nexus,
-                runner=self.runner,
+                # The regctl transport only needs the ``run`` contract, which
+                # both runners satisfy.
+                runner=self.runner,  # type: ignore[arg-type]
                 retry_policy=retry_policy,
             )
         return self._regctl
@@ -671,11 +676,17 @@ class NexusService:
         argv: tuple[str, ...],
         security: _SecurityContext,
     ) -> CommandResult:
-        return await self.runner.run(
+        result = await self.runner.run(
             argv,
             timeout_seconds=self.settings.skopeo_timeout_seconds,
             output_limit_bytes=self.settings.skopeo_output_limit_bytes,
             redact_values=security.redact_values,
+        )
+        # The regctl runner returns its own dataclass with the same fields.
+        return CommandResult(
+            returncode=result.returncode,
+            stdout=result.stdout,
+            stderr=result.stderr,
         )
 
     def _registry_flags(

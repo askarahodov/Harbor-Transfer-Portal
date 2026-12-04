@@ -80,13 +80,13 @@ def test_harbor_factory_returns_regctl_client_for_regctl_tool(tmp_path: Path) ->
     settings = _settings(tmp_path, registry_tool=RegistryTool.REGCTL)
     client = create_registry_client("harbor", _Session(), settings)  # type: ignore[arg-type]
     assert isinstance(client, _HarborClientWrapper)
-    assert isinstance(client.client, RegctlService)
+    assert isinstance(client._impl.client, RegctlService)
 
 
 def test_harbor_factory_returns_skopeo_client_by_default(tmp_path: Path) -> None:
     client = create_registry_client("harbor", _Session(), _settings(tmp_path))  # type: ignore[arg-type]
     assert isinstance(client, _HarborClientWrapper)
-    assert isinstance(client.client, SkopeoService)
+    assert isinstance(client._impl.client, SkopeoService)
 
 
 def test_unknown_registry_tool_is_a_configuration_error(tmp_path: Path) -> None:
