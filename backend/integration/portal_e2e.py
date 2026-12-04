@@ -360,15 +360,22 @@ class FaultFacade:
                     else:
                         length = int(self.headers.get("Content-Length") or 0)
                         body = self.rfile.read(length) if length > 0 else b""
-                headers = {
-                    name: value
-                    for name, value in self.headers.items()
-                    if name.lower() not in {"host", "connection", "content-length"}
-                }
+                # Keep every repeated header (notably ``Accept``): registry:2
+                # rejects a Docker manifest when the client's Accept list is
+                # collapsed to its last value, so a dict would silently break
+                # the real transport under test. Repeated headers are joined
+                # with commas, which is equivalent for Accept and safe for the
+                # rest.
+                merged: dict[str, str] = {}
+                for name, value in self.headers.items():
+                    lowered = name.lower()
+                    if lowered in {"host", "connection", "content-length"}:
+                        continue
+                    merged[name] = f"{merged[name]}, {value}" if name in merged else value
                 # Forward with stdlib urllib so the relay never depends on the
                 # host proxy environment or httpx client state.
                 upstream_url = urllib.request.Request(
-                    facade.upstream + path, data=body or None, method=method, headers=headers
+                    facade.upstream + path, data=body or None, method=method, headers=merged
                 )
                 try:
                     with urllib.request.urlopen(upstream_url, timeout=60) as upstream:
