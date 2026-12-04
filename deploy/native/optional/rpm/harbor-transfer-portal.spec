@@ -16,6 +16,10 @@
 # The payload is a prebuilt portable tree; there is nothing to strip.
 %global __os_install_post %{nil}
 %global debug_package %{nil}
+# The bundle is a portable tree copied into /usr/lib; rpm must not derive
+# runtime dependencies from it (the embedded Python and its libs are private,
+# and a Python venv records absolute interpreter paths as file deps).
+%global __requires_exclude_from ^%{_prefix}/lib/harbor-transfer-portal/.*$
 # Service unit template ships alongside the bundle (see deploy/native/optional/deb).
 %{!?service_unit:%global service_unit %{_bundle_dir}/../deb/systemd/harbor-transfer-portal.service}
 
