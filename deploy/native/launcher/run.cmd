@@ -46,8 +46,8 @@ exit /b 2
 
 :resolve_python
 set "PY="
-if exist "%~dp0python\venv\Scripts\python.exe" set "PY=%~dp0python\venv\Scripts\python.exe"
-if not defined PY if exist "%~dp0python\python.exe" set "PY=%~dp0python\python.exe"
+if exist "%~dp0python\runtime\Scripts\python.exe" set "PY=%~dp0python\runtime\Scripts\python.exe"
+if not defined PY if exist "%~dp0python\runtime\python.exe" set "PY=%~dp0python\runtime\python.exe"
 if not defined PY (
   echo ERROR: embedded Python runtime not found under python\ ^(bundle built with --skip-runtime?^)
   exit /b 2
@@ -59,17 +59,43 @@ call :resolve_python || exit /b 2
 "%PY%" "%~dp0bundle_manifest.py" --verify --root "%~dp0."
 exit /b %ERRORLEVEL%
 
-:status
+:sethealth
 set "HOST=127.0.0.1"
 if defined HTP_BIND_HOST set "HOST=%HTP_BIND_HOST%"
 set "PORT=8000"
 if defined HTP_PORT set "PORT=%HTP_PORT%"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 'http://%HOST%:%PORT%/api/health'; exit 0 } catch { exit 1 }"
-if errorlevel 1 (
-  echo portal not responding at http://%HOST%:%PORT%/api/health
+set "HEALTH_URL=http://%HOST%:%PORT%/api/health"
+exit /b 0
+
+:health
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 '%HEALTH_URL%'; exit 0 } catch { exit 1 }"
+exit /b %ERRORLEVEL%
+
+:wait_health
+rem Poll the real API instead of sleeping a fixed amount of time.
+set /a WAITED=0
+:wait_health_loop
+call :health >nul 2>&1
+if not errorlevel 1 (
+  echo portal healthy: %HEALTH_URL%
+  exit /b 0
+)
+if %WAITED% GEQ 120 (
+  echo ERROR: portal did not become healthy at %HEALTH_URL% ^(see data\logs^)
   exit /b 1
 )
-echo portal healthy: http://%HOST%:%PORT%/api/health
+set /a WAITED+=1
+powershell -NoProfile -Command "Start-Sleep -Milliseconds 1000" >nul 2>&1
+goto wait_health_loop
+
+:status
+call :sethealth
+call :health
+if errorlevel 1 (
+  echo portal not responding at %HEALTH_URL%
+  exit /b 1
+)
+echo portal healthy: %HEALTH_URL%
 exit /b 0
 
 :stop
@@ -78,8 +104,27 @@ if not exist "%~dp0data\run\portal.pid" (
   exit /b 0
 )
 set /p PID=<"%~dp0data\run\portal.pid"
+rem Graceful first (SIGINT-equivalent via a clean console close is not reliable
+rem on Windows, so we ask politely, wait, then force within a bounded timeout).
+taskkill /PID %PID% /T >nul 2>&1
+set /a WAITED=0
+:stop_wait
+tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul 2>&1
+if errorlevel 1 goto stop_done
+if %WAITED% GEQ 15 goto stop_force
+set /a WAITED+=1
+powershell -NoProfile -Command "Start-Sleep -Milliseconds 1000" >nul 2>&1
+goto stop_wait
+:stop_force
 taskkill /PID %PID% /T /F >nul 2>&1
+:stop_done
 del /q "%~dp0data\run\portal.pid" >nul 2>&1
+call :sethealth
+call :health >nul 2>&1
+if not errorlevel 1 (
+  echo WARNING: portal still answers at %HEALTH_URL% after stop
+  exit /b 1
+)
 echo stopped portal pid %PID%
 exit /b 0
 
@@ -105,6 +150,8 @@ if not defined SKOPEO_PAYLOAD_ROOT set "SKOPEO_PAYLOAD_ROOT=%~dp0data"
 if not defined SKOPEO_TEMP_ROOT set "SKOPEO_TEMP_ROOT=%~dp0data\tmp"
 if not defined BUNDLE_PAYLOAD_ROOT set "BUNDLE_PAYLOAD_ROOT=%~dp0data"
 set "PATH=%~dp0bin;%PATH%"
+set "BUNDLE_ROOT=%~dp0."
+set "PORTAL_HTTP_PORT=%PORT%"
 exit /b 0
 
 :start
@@ -114,9 +161,18 @@ pushd "%~dp0app"
 "%PY%" -m alembic -c alembic.ini upgrade head
 popd
 if errorlevel 1 exit /b 1
-start "Harbor Transfer Portal" /min cmd /c ""%~dp0run.cmd" foreground"
-timeout /t 3 /nobreak >nul
-start "" "http://127.0.0.1:8000/"
+if not exist "%~dp0data\run" mkdir "%~dp0data\run"
+rem Resolve the interpreter and the health URL in this scope so the child can
+rem inherit them; start it hidden and record its PID for a bounded stop.
+set "HTP_NO_BROWSER=1"
+call :sethealth
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$p = Start-Process -FilePath $env:PY -ArgumentList '-m','uvicorn','portal_main:app','--host','127.0.0.1','--port',('%PORT%'),'--app-dir',($env:BUNDLE_ROOT + '\app'),'--no-access-log' -WorkingDirectory ($env:BUNDLE_ROOT + '\app') -WindowStyle Hidden -PassThru; $p.Id | Out-File -Encoding ascii ($env:BUNDLE_ROOT + '\data\run\portal.pid')"
+if errorlevel 1 (
+  echo ERROR: failed to start the portal process
+  exit /b 1
+)
+call :wait_health || exit /b 1
+if not defined HTP_NO_BROWSER start "" "http://127.0.0.1:%PORT%/"
 exit /b 0
 
 :foreground

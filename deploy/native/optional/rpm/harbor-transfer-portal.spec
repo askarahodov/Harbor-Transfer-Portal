@@ -11,6 +11,15 @@
 
 %global _bundle_dir %{?_bundle_dir:%{_bundle_dir}%{!?_bundle_dir:%{_sourcedir}/harbor-transfer-portal-native-linux-x86_64}}
 %{!?portal_version:%global portal_version 1.1.4}
+# Some build hosts do not load systemd-rpm-macros; provide the unit dir.
+%{!?_unitdir:%global _unitdir /usr/lib/systemd/system}
+# The payload is a prebuilt portable tree; there is nothing to strip.
+%global __os_install_post %{nil}
+%global debug_package %{nil}
+# The bundle is a portable tree copied into /usr/lib; rpm must not derive
+# runtime dependencies from it (the embedded Python and its libs are private,
+# and a Python venv records absolute interpreter paths as file deps).
+%global __requires_exclude_from ^%{_prefix}/lib/harbor-transfer-portal/.*$
 # Service unit template ships alongside the bundle (see deploy/native/optional/deb).
 %{!?service_unit:%global service_unit %{_bundle_dir}/../deb/systemd/harbor-transfer-portal.service}
 
@@ -20,7 +29,7 @@ Release:        1%{?dist}
 Summary:        Offline container image and Helm chart transfer portal (Native Edition)
 License:        Proprietary
 URL:            https://github.com/askarahodov/Harbor-Transfer-Portal
-Source0:        %{name}-native-bundle.tar.gz
+Source0:        harbor-transfer-portal-native.tar.gz
 BuildArch:      x86_64
 Requires(pre):  shadow-utils
 Requires:       systemd

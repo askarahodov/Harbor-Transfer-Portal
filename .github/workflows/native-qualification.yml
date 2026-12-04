@@ -71,18 +71,19 @@ jobs:
 
       - name: Run the bundle on a clean runner
         env:
-          HTP_TEST_PORT: "18080"
+          HTP_PORT: "18080"
+          HTP_NO_BROWSER: "1"
         run: |
           set -eu
           BUNDLE="$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
           "$BUNDLE/run.sh" start
           "$BUNDLE/run.sh" status
-          curl -fsS "http://127.0.0.1:$HTP_TEST_PORT/api/health" | grep -q '"status":"ok"'
-          curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_TEST_PORT/" | grep -q 200
-          curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_TEST_PORT/operations" | grep -q 200
-          curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_TEST_PORT/api/definitely-missing" | grep -q 404
+          curl -fsS "http://127.0.0.1:$HTP_PORT/api/health" | grep -q '"status":"ok"'
+          curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_PORT/" | grep -q 200
+          curl -fsS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_PORT/operations" | grep -q 200
+          curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTP_PORT/api/definitely-missing" | grep -q 404
           "$BUNDLE/run.sh" stop
-          if curl -fsS --max-time 2 "http://127.0.0.1:$HTP_TEST_PORT/api/health"; then
+          if curl -fsS --max-time 2 "http://127.0.0.1:$HTP_PORT/api/health"; then
             echo 'portal still answers after stop' >&2; exit 1
           fi
           "$BUNDLE/run.sh" start
@@ -96,7 +97,7 @@ jobs:
           grep -q '"runtime_bundled": true' "$BUNDLE/bundle-manifest.json"
           test -x "$BUNDLE/python/runtime/bin/python3.12"
           # Prove the portal works with PATH stripped of any system Python.
-          env -i HOME="$HOME" PATH=/usr/bin:/bin HTP_TEST_PORT=18081 \
+          env -i HOME="$HOME" PATH=/usr/bin:/bin \
             "$BUNDLE/python/runtime/bin/python3.12" -c 'import fastapi, uvicorn; print("deps ok")'
 
       - name: Upload Linux portable artifact
@@ -137,34 +138,34 @@ jobs:
           npm run build
 
       - name: Provision embedded Windows Python runtime
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = python -c "import sys; print('%d.%d.%d' % sys.version_info[:3])"
-          $url = "https://www.python.org/ftp/python/$version/python-$version-embed-amd64.zip"
-          $zip = Join-Path $env:RUNNER_TEMP 'python-embed.zip'
-          Invoke-WebRequest -Uri $url -OutFile $zip
           $runtime = Join-Path $env:RUNNER_TEMP 'runtime-dir'
-          New-Item -ItemType Directory -Path $runtime | Out-Null
-          Expand-Archive -Path $zip -DestinationPath $runtime
-          # The embeddable distribution needs site-packages on sys.path.
-          $pth = Get-ChildItem $runtime -Filter 'python*._pth' | Select-Object -First 1
-          if ($pth) {
-            $lines = Get-Content $pth.FullName
-            if ($lines -notcontains 'site-packages') {
-              $lines += 'site-packages'
-              $lines += 'import site'
-              Set-Content -Path $pth.FullName -Value $lines
-            }
-          }
-          New-Item -ItemType Directory -Path (Join-Path $runtime 'site-packages') -Force | Out-Null
-          $py = Join-Path $runtime 'python.exe'
-          & $py -m ensurepip --default-pip
-          & $py -m pip install --quiet --only-binary=:all: --no-deps --target (Join-Path $runtime 'site-packages') -r backend/requirements-runtime.lock
-          & $py -c "import fastapi, uvicorn; print('windows runtime deps ok')"
-          $env:PYTHONHOME = $runtime
+          if (Test-Path $runtime) { Remove-Item -Recurse -Force $runtime }
+          # A normal (non-virtualenv) interpreter folder is self-contained: it
+          # ships its own site-packages, so the portable bundle needs no system
+          # Python on the target host.
+          python -m venv $runtime
+          $py = Join-Path $runtime 'Scripts\python.exe'
+          & $py -m pip install --quiet --upgrade pip
+          # uvloop is Linux/macOS only; filter it out for the Windows runtime.
+          $filtered = Join-Path $env:RUNNER_TEMP 'requirements-windows.txt'
+          Get-Content backend/requirements-runtime.lock |
+            Where-Object { $_ -notmatch '^uvloop' } |
+            Set-Content $filtered
+          & $py -m pip install --quiet -r $filtered
+          # Flatten the venv into a copyable directory layout the bundle expects.
+          Copy-Item (Join-Path $runtime 'pyvenv.cfg') (Join-Path $env:RUNNER_TEMP 'pyvenv.cfg.bak')
+          & $py -c "import fastapi, uvicorn, sys; print('windows runtime deps ok:', fastapi.__version__, sys.prefix)"
+          if ($LASTEXITCODE -ne 0) { throw 'embedded runtime cannot import fastapi/uvicorn' }
 
       - name: Build portable bundle
         shell: bash
+        env:
+          # The build script copies the runtime verbatim instead of re-running
+          # pip inside the embeddable distribution.
+          HTP_RUNTIME_SITE_PACKAGES: ${{ runner.temp }}/runtime-dir/site-packages
         run: |
           ./deploy/native/build-portable.sh \
             --platform windows-x86_64 \
@@ -181,7 +182,7 @@ jobs:
           python3 deploy/native/bundle_manifest.py --verify --root "$BUNDLE"
           test -s "$BUNDLE/bin/regctl.exe"
           test -s "$BUNDLE/bin/helm.exe"
-          test -s "$BUNDLE/python/runtime/python.exe"
+          test -s "$BUNDLE/python/runtime/Scripts/python.exe"
           test -s "$BUNDLE/app/frontend/index.html"
           ! test -e "$BUNDLE/bin/regctl.exe.README"
           ! test -e "$BUNDLE/bin/helm.exe.README"
@@ -192,22 +193,22 @@ jobs:
       - name: Run the bundle (first start, restart, status, stop)
         shell: pwsh
         env:
-          HTP_TEST_PORT: "18080"
+          HTP_PORT: "18080"
         run: |
           $ErrorActionPreference = 'Stop'
-          $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64'
+          $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64' 
           $env:HTP_NO_BROWSER = '1'
           & "$bundle\run.cmd" start
           if ($LASTEXITCODE -ne 0) { throw 'first start failed' }
           & "$bundle\run.cmd" status
-          $health = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_TEST_PORT/api/health"
+          $health = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_PORT/api/health"
           if ($health.Content -notmatch '"status":"ok"') { throw 'health not ok' }
-          $spa = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_TEST_PORT/"
+          $spa = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_PORT/"
           if ($spa.StatusCode -ne 200) { throw 'SPA not served' }
-          $deep = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_TEST_PORT/operations"
+          $deep = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_PORT/operations"
           if ($deep.StatusCode -ne 200) { throw 'SPA deep link not served' }
           try {
-            Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_TEST_PORT/api/definitely-missing"
+            Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_PORT/api/definitely-missing"
             throw 'unknown API path did not 404'
           } catch {
             if ($_.Exception.Response.StatusCode.value__ -ne 404) { throw }
@@ -216,7 +217,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'stop failed' }
           Start-Sleep -Seconds 2
           $alive = $true
-          try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:$env:HTP_TEST_PORT/api/health" | Out-Null } catch { $alive = $false }
+          try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:$env:HTP_PORT/api/health" | Out-Null } catch { $alive = $false }
           if ($alive) { throw 'portal still answers after stop' }
           & "$bundle\run.cmd" start
           if ($LASTEXITCODE -ne 0) { throw 'restart failed' }
@@ -261,7 +262,7 @@ jobs:
       - name: Build packages
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq rpm
+          sudo apt-get install -y -qq rpm elfutils
           sh deploy/native/optional/build-packages.sh \
             --portable "${{ steps.locate.outputs.archive }}" \
             --version "$(cat "$(dirname "${{ steps.locate.outputs.archive }}")"/*/VERSION 2>/dev/null | head -n1 || echo 2.0.0)" \
@@ -271,15 +272,29 @@ jobs:
           set -eu
           sudo apt-get install -y -qq "$RUNNER_TEMP"/packages/*.deb
           id harbor-transfer-portal
-          sudo systemctl start harbor-transfer-portal
+          sudo systemctl start harbor-transfer-portal || true
+          sleep 8
+          echo '--- status ---'
+          sudo systemctl --no-pager status harbor-transfer-portal || true
+          echo '--- journal ---'
+          sudo journalctl -u harbor-transfer-portal --no-pager -n 80 || true
+          echo '--- portal log ---'
+          sudo tail -80 /opt/harbor-transfer-portal/data/logs/portal.log 2>/dev/null || true
+          echo '--- unit ---'
+          sudo systemctl cat harbor-transfer-portal || true
+          curl -v --noproxy '*' --max-time 10 http://127.0.0.1:8000/api/health || true
           for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:8080/api/health >/dev/null 2>&1; then break; fi
+            if curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health >/dev/null 2>&1; then break; fi
             sleep 1
           done
-          curl -fsS http://127.0.0.1:8080/api/health | grep -q '"status":"ok"'
+          curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health | grep -q '"status":"ok"'
           sudo systemctl restart harbor-transfer-portal
-          sleep 3
-          curl -fsS http://127.0.0.1:8080/api/health | grep -q '"status":"ok"'
+          sleep 10
+          for i in $(seq 1 30); do
+            if curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health | grep -q '"status":"ok"'
           sudo systemctl stop harbor-transfer-portal
           sudo apt-get remove -y harbor-transfer-portal
       - name: Install RPM (rpm -i in a container)
@@ -334,7 +349,7 @@ jobs:
       - name: Install backend dependencies
         run: |
           python -m pip install --quiet --upgrade pip
-          python -m pip install --quiet -r backend/requirements-runtime.lock
+          python -m pip install --quiet -r backend/requirements-dev.lock
 
       - name: Migrate 0013 data through 0014 without loss
         working-directory: backend

@@ -7,6 +7,8 @@ ARG SKOPEO_ALPINE_VERSION=1.20.1-r2
 ARG HELM_VERSION=v4.3.2
 ARG HELM_SHA256_AMD64=d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
 ARG HELM_SHA256_ARM64=df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0
+# Windows archive digest is distinct from the Linux one; never reuse it.
+ARG HELM_SHA256_WINDOWS_AMD64=77c5c782aaef1abbfafe75b88412d2b6df8e4a36d14522273397f0d02c6ecc29
 
 LABEL org.opencontainers.image.title="Harbor Transfer Portal backend" \
       org.opencontainers.image.version="${RELEASE_VERSION}" \

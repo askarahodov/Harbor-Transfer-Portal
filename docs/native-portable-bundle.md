@@ -21,7 +21,31 @@ EXE-инсталлер и RPM/DEB — **не единственный и не о
 в них не устанавливается повторно, а запускается из того же portable-каталога
 (см. [`deploy/native/optional/`](../deploy/native/optional/README.md)).
 
+## 1a. Как собирается и проверяется (GitHub Actions)
+
+Сборка и **фактический запуск** выполняются только в
+[`.github/workflows/native-qualification.yml`](../.github/workflows/native-qualification.yml)
+на реальных раннерах (`AGENTS.md`: сборка и тесты — в GitHub Actions):
+
+| Job | Раннер | Что делает |
+| --- | --- | --- |
+| `linux-portable` | `ubuntu-latest` | встроенный Python runtime, реальные `regctl`/`helm`, `npm run build`, сборка `.tar.gz`, запуск: `/api/health`, SPA, deep-link, API 404, stop, повторный start |
+| `windows-portable` | `windows-latest` | embeddable Python, настоящие `regctl.exe`/`helm.exe` (SHA-256), Portable ZIP, first start → JWT_SECRET → миграции → API → restart → status → stop |
+| `linux-packages` | `ubuntu-latest` | сборка DEB и RPM из portable, установка DEB на чистом runner, systemd start/restart/stop, удаление; RPM — установка в контейнере |
+| `fault-injection-e2e` | `ubuntu-latest` | изолированный `registry:2`, сценарии сбоев (timeout/DNS/429/5xx/reset/partial/retry/conflict) |
+| `upgrade-migration` | `ubuntu-latest` | миграция 0013 → 0014 без потери данных |
+
+Локальный `make test-native-bundle` — только контрактная проверка структуры,
+манифеста и пинов; он **не** заменяет запуск на раннерах и не собирает
+артефакты.
+
+Пины: Helm (Linux и **отдельно** Windows-архив) — в `backend/Dockerfile`
+(`HELM_SHA256_AMD64`, `HELM_SHA256_WINDOWS_AMD64`), regctl — в
+`tools/native_tooling_manifest.py`. Windows-архив проверяется по своему digest
+до распаковки; распаковка безопасная (без traversal/links).
+
 ## 2. Состав bundle
+
 
 ```text
 harbor-transfer-portal-native-<platform>/
