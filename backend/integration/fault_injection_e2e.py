@@ -245,16 +245,12 @@ def main() -> int:
         _check(f"digest preserved for {tag}", registry.head_manifest(tag) == digest)
 
     print("== 2. transient faults are classified and retried ==")
-    for fault, expected_code in (
-        ("timeout", "timeout"),
-        ("dns", "dns"),
-        ("reset", "connection_reset"),
-        ("status:429", "http_429"),
-        ("status:503", "http_5xx"),
-    ):
+    for fault in ("timeout", "dns", "reset", "status:429", "status:503"):
         target_tag = published[0][0]
         registry.faults = [fault]
-        ok, detail = _with_retry(lambda: registry.head_manifest(target_tag), label=fault)
+        ok, detail = _with_retry(
+            lambda tag=target_tag: registry.head_manifest(tag), label=fault
+        )
         _check(f"{fault} retried and recovered", ok, detail)
 
     print("== 3. retry budget is bounded ==")
@@ -274,7 +270,7 @@ def main() -> int:
 
     print("== 5. partial failure keeps successful artifacts ==")
     results: dict[str, bool] = {}
-    for index, (tag, digest) in enumerate(published):
+    for index, (tag, _digest) in enumerate(published):
         registry.faults = ["timeout"] if index == 2 else []
         ok, _ = _with_retry(lambda tag=tag: registry.head_manifest(tag), label=f"artifact-{index}")
         results[tag] = ok
