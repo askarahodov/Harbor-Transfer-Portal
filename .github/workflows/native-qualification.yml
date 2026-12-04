@@ -149,7 +149,12 @@ jobs:
           python -m venv $runtime
           $py = Join-Path $runtime 'Scripts\python.exe'
           & $py -m pip install --quiet --upgrade pip
-          & $py -m pip install --quiet -r backend/requirements-runtime.lock
+          # uvloop is Linux/macOS only; filter it out for the Windows runtime.
+          $filtered = Join-Path $env:RUNNER_TEMP 'requirements-windows.txt'
+          Get-Content backend/requirements-runtime.lock |
+            Where-Object { $_ -notmatch '^uvloop' } |
+            Set-Content $filtered
+          & $py -m pip install --quiet -r $filtered
           # Flatten the venv into a copyable directory layout the bundle expects.
           Copy-Item (Join-Path $runtime 'pyvenv.cfg') (Join-Path $env:RUNNER_TEMP 'pyvenv.cfg.bak')
           & $py -c "import fastapi, uvicorn, sys; print('windows runtime deps ok:', fastapi.__version__, sys.prefix)"

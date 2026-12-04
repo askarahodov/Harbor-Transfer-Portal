@@ -113,8 +113,16 @@ class Registry:
             if mode.startswith("status:"):
                 raise _HttpStatus(int(mode.split(":", 1)[1]))
         self.requests.append(f"{method} {path}")
+        request_headers = dict(headers or {})
+        if "/manifests/" in path:
+            # Registries reject OCI manifests unless the client advertises the
+            # OCI media type in Accept.
+            request_headers.setdefault(
+                "Accept",
+                f"{MANIFEST_MEDIA_TYPE}, application/vnd.docker.distribution.manifest.v2+json",
+            )
         request = urllib.request.Request(
-            self._url(path), data=body, method=method, headers=headers or {}
+            self._url(path), data=body, method=method, headers=request_headers
         )
         try:
             with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310

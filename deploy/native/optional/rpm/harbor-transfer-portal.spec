@@ -11,6 +11,8 @@
 
 %global _bundle_dir %{?_bundle_dir:%{_bundle_dir}%{!?_bundle_dir:%{_sourcedir}/harbor-transfer-portal-native-linux-x86_64}}
 %{!?portal_version:%global portal_version 1.1.4}
+# Some build hosts do not load systemd-rpm-macros; provide the unit dir.
+%{!?_unitdir:%global _unitdir /usr/lib/systemd/system}
 # Service unit template ships alongside the bundle (see deploy/native/optional/deb).
 %{!?service_unit:%global service_unit %{_bundle_dir}/../deb/systemd/harbor-transfer-portal.service}
 
