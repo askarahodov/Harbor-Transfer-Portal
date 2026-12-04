@@ -370,18 +370,21 @@ async function pushFixture(registry, repository, tag) {
   const digest = `sha256:${crypto.createHash('sha256').update(blob).digest('hex')}`
   const config = Buffer.from(JSON.stringify({ architecture: 'amd64', os: 'linux' }))
   const configDigest = `sha256:${crypto.createHash('sha256').update(config).digest('hex')}`
+  // Docker schema-2 manifest: registry:2 answers OCI manifests with
+  // "manifest unknown" unless the client explicitly accepts OCI media types.
+  const manifestMediaType = 'application/vnd.docker.distribution.manifest.v2+json'
   const manifest = Buffer.from(
     JSON.stringify({
       schemaVersion: 2,
-      mediaType: 'application/vnd.oci.image.manifest.v1+json',
+      mediaType: manifestMediaType,
       config: {
-        mediaType: 'application/vnd.oci.image.config.v1+json',
+        mediaType: 'application/vnd.docker.container.image.v1+json',
         digest: configDigest,
         size: config.length,
       },
       layers: [
         {
-          mediaType: 'application/vnd.oci.image.layer.v1.tar+gzip',
+          mediaType: 'application/vnd.docker.image.rootfs.diff.tar.gzip',
           digest,
           size: blob.length,
         },
@@ -406,7 +409,7 @@ async function pushFixture(registry, repository, tag) {
   }
   const pushed = await fetch(`${registry}/v2/${repository}/manifests/${tag}`, {
     method: 'PUT',
-    headers: { 'content-type': 'application/vnd.oci.image.manifest.v1+json' },
+    headers: { 'content-type': manifestMediaType },
     body: manifest,
   })
   if (!pushed.ok) throw new Error(`manifest push failed: ${pushed.status}`)

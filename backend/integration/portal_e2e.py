@@ -78,10 +78,14 @@ SOURCE_NAMESPACE = "portal-e2e"
 LOADER_NAMESPACE = "portal-e2e-loader"
 CONFLICT_NAMESPACE = "portal-e2e-conflict"
 TARGET_PROJECT = "portal-e2e-target"
+# The fixture is a Docker schema-2 manifest, not OCI: the registry:2 fixture
+# rejects OCI manifests with "accept header does not support OCI manifests"
+# unless the client asks for them, and skopeo's digest inspection does not.
+DOCKER_MANIFEST_MEDIA_TYPE = "application/vnd.docker.distribution.manifest.v2+json"
 OCI_MANIFEST_MEDIA_TYPE = "application/vnd.oci.image.manifest.v1+json"
 OCI_INDEX_MEDIA_TYPE = "application/vnd.oci.image.index.v1+json"
-OCI_CONFIG_MEDIA_TYPE = "application/vnd.oci.image.config.v1+json"
-OCI_LAYER_MEDIA_TYPE = "application/vnd.oci.image.layer.v1.tar+gzip"
+DOCKER_CONFIG_MEDIA_TYPE = "application/vnd.docker.container.image.v1+json"
+DOCKER_LAYER_MEDIA_TYPE = "application/vnd.docker.image.rootfs.diff.tar.gzip"
 
 # Phrases skopeo emits across the versions packaged by the project; the facade
 # rewrites status/connection failures to these so both the SOURCE resolution
@@ -143,13 +147,15 @@ def _image_payload(index: int, tag: str) -> tuple[list[tuple[str, bytes]], bytes
     layer_digest, layer = _blob(f"portal-e2e-payload-{index}-{tag}".encode() * 32)
     manifest = {
         "schemaVersion": 2,
-        "mediaType": OCI_MANIFEST_MEDIA_TYPE,
+        "mediaType": DOCKER_MANIFEST_MEDIA_TYPE,
         "config": {
-            "mediaType": OCI_CONFIG_MEDIA_TYPE,
+            "mediaType": DOCKER_CONFIG_MEDIA_TYPE,
             "digest": config_digest,
             "size": len(config),
         },
-        "layers": [{"mediaType": OCI_LAYER_MEDIA_TYPE, "digest": layer_digest, "size": len(layer)}],
+        "layers": [
+            {"mediaType": DOCKER_LAYER_MEDIA_TYPE, "digest": layer_digest, "size": len(layer)}
+        ],
     }
     raw = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
     return [(config_digest, config), (layer_digest, layer)], raw, _sha256(raw)
@@ -178,7 +184,7 @@ def _push_image(
         pushed = client.put(
             f"/v2/{repository}/manifests/{tag}",
             content=manifest,
-            headers={"Content-Type": OCI_MANIFEST_MEDIA_TYPE},
+            headers={"Content-Type": DOCKER_MANIFEST_MEDIA_TYPE},
         )
         pushed.raise_for_status()
         return str(pushed.headers.get("Docker-Content-Digest", "sha256:" + digest))
@@ -195,7 +201,11 @@ def _inspect_registry(registry: str, repository: str, reference: str) -> str:
     with httpx.Client(base_url=registry, timeout=30.0, trust_env=False) as client:
         response = client.get(
             f"/v2/{repository}/manifests/{reference}",
-            headers={"Accept": OCI_MANIFEST_MEDIA_TYPE + ", " + OCI_INDEX_MEDIA_TYPE},
+            headers={
+                "Accept": ", ".join(
+                    (DOCKER_MANIFEST_MEDIA_TYPE, OCI_MANIFEST_MEDIA_TYPE, OCI_INDEX_MEDIA_TYPE)
+                )
+            },
         )
         if response.status_code != 200:
             raise E2EFailure(
