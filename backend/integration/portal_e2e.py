@@ -1065,12 +1065,10 @@ def run(stack: Stack) -> list[CheckResult]:
     retry_artifacts = retry_receipt.get("artifacts", [])
     # Snapshot the retry window before the verification reads below: the TARGET
     # re-verifies the whole bundle by reading every manifest, which is not a
-    # re-send but would blur the write-only proof.
+    # re-send but would blur the write-only proof. Only the manifest writes of
+    # the retry *operation* (after the first execute response) count, so the
+    # original import's concurrent workers are excluded by time.
     retry_requests = facade.requests()
-    _log(
-        "DEBUG window "
-        + json.dumps([(e.method, e.path, e.action, e.status) for e in retry_requests])
-    )
     stack.check(
         "retry_receipt_covers_failed_artifact",
         bool(retry_artifacts)
@@ -1085,13 +1083,14 @@ def run(stack: Stack) -> list[CheckResult]:
     written = [
         entry.path
         for entry in retry_requests
-        if entry.method in {"PUT", "POST"} and "/manifests/" in entry.path
+        if entry.method == "PUT" and "/manifests/" in entry.path
     ]
-    foreign_writes = [path for path in written if FAULTED_REPOSITORY not in path]
+    # The retry executes a single-artifact operation: exactly one manifest may
+    # be written and it must be the previously failed artifact.
     stack.check(
         "retry_does_not_resend_successful_artifacts",
-        not foreign_writes and any(FAULTED_REPOSITORY in path for path in written),
-        f"manifest writes seen={sorted(set(written))}",
+        len(written) == 1 and FAULTED_REPOSITORY in written[0],
+        f"retry manifest writes={written}",
     )
     for item in artifacts:
         if item["repository"] == FAULTED_REPOSITORY:
