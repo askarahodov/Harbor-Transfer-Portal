@@ -99,7 +99,10 @@ for required in run.sh VERSION bundle-manifest.json bundle_manifest.py \
   [ -e "$LINUX/$required" ] || fail "linux bundle missing $required"
 done
 [ -x "$LINUX/run.sh" ] || fail 'run.sh is not executable'
-pass 'linux layout complete'
+# The packaged (RPM/DEB) install points the launcher at /var/lib via
+# HTP_DATA_DIR; the portable default must stay <bundle>/data.
+grep -q 'HTP_DATA_DIR' "$LINUX/run.sh" || fail 'run.sh does not support HTP_DATA_DIR'
+pass 'linux layout complete (run.sh supports HTP_DATA_DIR)'
 
 python3 "$MANIFEST" --verify --root "$LINUX" >/dev/null || fail 'linux manifest did not verify'
 pass 'linux manifest verifies (SHA-256 of every file)'

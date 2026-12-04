@@ -31,7 +31,7 @@ EXE-инсталлер и RPM/DEB — **не единственный и не о
 | --- | --- | --- |
 | `linux-portable` | `ubuntu-latest` | встроенный Python runtime, реальные `regctl`/`helm`, `npm run build`, сборка `.tar.gz`, запуск: `/api/health`, SPA, deep-link, API 404, stop, повторный start |
 | `windows-portable` | `windows-latest` | embeddable Python, настоящие `regctl.exe`/`helm.exe` (SHA-256), Portable ZIP, first start → JWT_SECRET → миграции → API → restart → status → stop |
-| `linux-packages` | `ubuntu-latest` | сборка DEB и RPM из portable, установка DEB на чистом runner, systemd start/restart/stop, удаление; RPM — установка в контейнере |
+| `linux-packages` | `ubuntu-latest` | сборка DEB и RPM (версии N и N+1 из одного bundle), единый layout, для **каждого** пакета: systemd start/status/restart/stop, `/api/health` + SPA, upgrade с сохранением данных, backup/restore, uninstall без потери `/var/lib`; RPM — в контейнере `rockylinux:9` + systemd (§8) |
 | `fault-injection-e2e` | `ubuntu-latest` | изолированный `registry:2`, сценарии сбоев (timeout/DNS/429/5xx/reset/partial/retry/conflict) |
 | `upgrade-migration` | `ubuntu-latest` | миграция 0013 → 0014 без потери данных |
 
@@ -169,3 +169,83 @@ Windows (см. [native-transfer-tooling](native-transfer-tooling.md), §7 «Чт
   frontend + wheels). Точные цифры зависят от версии runtime.
 - **Обновление** portable-каталога поверх работающей установки не автоматизировано:
   сохраните `data/` и замените остальные файлы (backup перед обновлением).
+
+## 8. Пакеты RPM/DEB: единый layout и полный lifecycle (#673/#674)
+
+Пакеты — опциональный способ поставки поверх того же portable-bundle. Их
+сборка, установка и проверка выполняются в GitHub Actions
+(job `linux-packages` в `native-qualification.yml` — для каждого пакета
+одинаковый набор проверок; `release-native.yml` — публикация артефактов).
+
+### 8.1 Единый файловый layout (DEB и RPM)
+
+| Что | Путь | Пакет обязан |
+| --- | --- | --- |
+| Приложение | `/opt/harbor-transfer-portal` | заменяется при upgrade |
+| Постоянные данные | `/var/lib/harbor-transfer-portal` | **сохраняются** при upgrade и uninstall |
+| Конфиг (env) | `/etc/harbor-transfer-portal/harbor-transfer-portal.env` | conffile / `%config(noreplace)` |
+| systemd unit | `/usr/lib/systemd/system/harbor-transfer-portal.service` | одинаковый в обоих |
+
+`run.sh` поддерживает `HTP_DATA_DIR` (по умолчанию `<bundle>/data`), а unit
+задаёт `HTP_DATA_DIR=/var/lib/harbor-transfer-portal`, `HTP_BIND_HOST`,
+`HTP_PORT` и читает `EnvironmentFile` из `/etc/harbor-transfer-portal`. Поэтому
+SQLite (`database/harbor-transfer-portal.db`), `secrets/`, `incoming/`,
+`outgoing/`, `receipts/`, `tmp/`, `logs/` живут в `/var/lib`, а не в
+заменяемом `/opt`. DEB `postrm` удаляет `/var/lib` только при `purge`
+(`apt purge`), обычный `apt remove`/`rpm -e` данные **не трогает** (RPM
+объявляет каталог `%ghost`).
+
+### 8.2 Что проверяет CI для DEB и для RPM (идентичный набор)
+
+1. **install** — `apt-get install` (DEB на `ubuntu-latest`) / `dnf install`
+   внутри контейнера `rockylinux:9` с systemd как PID 1 и `--privileged`
+   (RPM); проверяется, что systemd реально запущен (`systemctl is-system-running`).
+2. **системный пользователь** `harbor-transfer-portal` с домашним каталогом
+   `/var/lib/harbor-transfer-portal`.
+3. **systemd** `start` → `is-active` → `restart` → `stop`;
+   после `stop` портал не отвечает.
+4. **реальный `/api/health`** (`"status":"ok"`), **SPA** (`/` и `/operations`
+   отдают 200), неизвестный API-путь — 404.
+5. **upgrade**: ставятся **два** пакета из одного bundle с разными
+   `PORTAL_VERSION` (`X.Y.Z` → `X.Y.(Z+1)`); перед upgrade через API
+   создаётся пользователь и Harbor-профиль, после установки новой версии профиль
+   и SQLite на месте, JWT-секрет не изменился.
+6. **backup/restore** — `deploy/native/optional/backup-restore.sh backup` →
+   `restore --force` (со сверкой `SHA256SUMS` внутри архива) → данные на месте.
+7. **uninstall без потери данных** — `apt remove` / `dnf remove`; SQLite и
+   JWT-секрет остаются в `/var/lib/harbor-transfer-portal`.
+
+Если systemd в контейнере с `rockylinux:9` не поднимется (ограничение раннера),
+шаг падает явно; fallback «ручной `run.sh` в контейнере + проверка
+консистентности unit-файла» описан как допустимый, но не заменяет проверку
+systemd без явной фиксации причины в job.
+
+### 8.3 Release packaging (`release-native.yml`)
+
+`workflow_dispatch` с inputs `version` (X.Y.Z) и `publish` (default `false`):
+
+- `publish=false` — только workflow-artifacts (ZIP, TAR.GZ, RPM, DEB, EXE,
+  `SHA256SUMS`, `manifest.json`), никаких тегов/релизов.
+- `publish=true` — прикрепляет файлы к **уже существующему** GitHub Release
+  тега `v<version>` (`gh release view` обязателен; при отсутствии релиза шаг
+  падает). Тег workflow **не создаёт и не перемещает**.
+- Проверка версии: `backend/app/__init__.py` и тег `v<version>` должны
+  совпадать с input, тег — предок собранного commit; версии внутри ZIP/TAR.GZ/
+  DEB/RPM/EXE сверяются с `version`, `manifest.json` фиксирует `tag` и
+  `commit` SHA.
+- Docker Edition здесь **не собирается** (это `publish-images.yml`).
+- **Windows EXE** собирается Inno Setup (`deploy/native/optional/windows/
+  installer-inno.iss`) на `windows-latest`, ставится silent в
+  `%LOCALAPPDATA%` и проверяется (`run.cmd start` → `/api/health` → `stop`).
+  Это **работающий** installer 2.0.x, а не пустышка.
+
+### 8.4 Ограничения пакетов
+
+- **Подпись пакетов и репозиториев** (RPM GPG / DEB `Release`) не выполняются:
+  нужен ключ владельца.
+- **Astra Linux** и отличные от Rocky/Ubuntu glibc-дистрибутивы не проверялись;
+  SELinux-политики (Rocky enforcing) не выставлялись — установка проверяется в
+  контейнере, а не на сертифицированном хосте.
+- Запуск **RPM с systemd** в контейнере требует `--privileged`; это раннерная
+  эмуляция, а не производственная приёмка.
+

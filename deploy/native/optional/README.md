@@ -1,6 +1,4 @@
-# Optional native packaging recipes (NOT the primary delivery)
-
-**Status: templates only — not built, not tested, not shipped by CI.**
+# Optional native packaging (RPM / DEB / Windows installer)
 
 The primary Native Edition artifact is the **portable bundle** produced by
 [`../build-portable.sh`](../build-portable.sh): a self-contained directory or
@@ -8,37 +6,54 @@ archive that runs without installation, Docker, WSL, admin rights or a system
 Python. On Windows, where domain policy forbids installing software, the
 portable directory/ZIP is the delivery method (ADR-010 §4).
 
-The recipes in this directory exist **only** for organisations that explicitly
-prefer a package-manager or service-manager install. They are **optional** and
-must not be treated as the supported path:
+The recipes in this directory add package-managed / installer delivery on top
+of the **same** bundle. They are built and exercised in GitHub Actions
+(`native-qualification.yml` job `linux-packages`; `release-native.yml`), not on
+the local host.
 
 | File | Purpose | Status |
 | --- | --- | --- |
 | `windows/nssm-service.cmd` | Register the portable bundle as a Windows service via [NSSM](https://nssm.cc) | template, untested |
-| `windows/installer-inno.iss` | Inno Setup script that wraps the portable bundle into a `setup.exe` | template, untested |
+| `windows/installer-inno.iss` | Inno Setup installer (`setup.exe`) wrapping the portable bundle | built + smoke-tested on `windows-latest` in `release-native.yml` |
 | `windows/wix/Product.wxs` | WiX v4 MSI authoring for the same bundle | template, untested |
-| `rpm/harbor-transfer-portal.spec` | RPM spec that installs the bundle under `/opt` + systemd unit | template, untested |
-| `deb/control` | Debian `control` file for the same layout | template, untested |
-| `deb/build-deb.sh` | Assembles a `.deb` from an already-built portable bundle | template, untested |
-| `deb/systemd/harbor-transfer-portal.service` | systemd unit used by both RPM and DEB | template, untested |
+| `build-packages.sh` | Build DEB and RPM from an already-built portable bundle | used by CI |
+| `backup-restore.sh` | Offline backup/restore of the packaged data dir with SHA256SUMS | used by CI |
+| `package-lifecycle-smoke.sh` | Full install → health/SPA → restart → upgrade → backup/restore → uninstall smoke | used by CI (DEB and RPM) |
+| `rpm/harbor-transfer-portal.spec` | RPM spec (`/opt` + `/var/lib` + `/etc` layout, systemd) | used by CI |
+| `deb/control` | Debian `control` for the same layout | used by CI |
+| `deb/build-deb.sh` | Standalone `.deb` builder (legacy; CI uses `build-packages.sh`) | template |
+| `deb/systemd/harbor-transfer-portal.service` | systemd unit shared by RPM and DEB | used by CI |
 
-## Why these are not built here
+## Unified layout
 
-- The build host and CI runner are Linux without Wine; the Windows EXE/MSI and
-  service registration cannot be produced or exercised.
-- RPM/DEB packaging depends on distribution-specific policies (FHS layout, user
-  creation, SELinux/AppArmor, signed repositories) that require a target
-  distribution and a signing key. Those are out of scope for an unattended
-  agent run (see `AGENTS.md`).
+| What | Path |
+| --- | --- |
+| Application | `/opt/harbor-transfer-portal` (replaced on upgrade) |
+| Persistent data | `/var/lib/harbor-transfer-portal` (SQLite, secrets, staging, receipts, logs) |
+| Config (env) | `/etc/harbor-transfer-portal/harbor-transfer-portal.env` |
+| systemd unit | `/usr/lib/systemd/system/harbor-transfer-portal.service` |
 
-## If you use a template
+The launcher honours `HTP_DATA_DIR`; the systemd unit sets it to
+`/var/lib/harbor-transfer-portal`, so data never lives inside the replaceable
+`/opt` tree and survives upgrades and uninstall (`apt remove` / `rpm -e`).
+`apt purge` is the only operation that deletes `/var/lib`.
 
-1. Build the portable bundle first:
-   `deploy/native/build-portable.sh --out dist/native`.
-2. Point the recipe at that bundle directory. Every recipe assumes the bundle
-   is self-contained (embedded Python, `bin/regctl`, `bin/helm`, `app/frontend`).
-3. For services, the process is the bundle launcher in foreground mode
-   (`run.sh foreground` / `run.cmd foreground`) — the package manager starts
-   and supervises it; it does not install a second copy of the runtime.
-4. Test on the real target OS and record the result. Do not claim a recipe is
-   supported until it has been verified on that OS.
+## Build locally (opt-in)
+
+```sh
+deploy/native/build-portable.sh --platform linux-x86_64 \
+  --python-runtime <runtime-dir> --archive tar.gz --out dist/native
+deploy/native/optional/build-packages.sh \
+  --portable dist/native/harbor-transfer-portal-native-linux-x86_64.tar.gz \
+  --version 2.0.1 --out dist/packages --deb --rpm
+```
+
+A local build is a developer convenience, not authoritative: the release gate is
+the GitHub Actions run (see `docs/native-portable-bundle.md` §8).
+
+## Why some recipes stay templates
+
+- RPM/DEB signing, repository metadata and SELinux policy require a signing key
+  and a target distribution; those are owner decisions (see `AGENTS.md`).
+- The WiX MSI and the NSSM service helper are alternatives to the shipped EXE
+  installer and are not exercised by CI.

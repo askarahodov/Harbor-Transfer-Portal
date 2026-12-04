@@ -243,7 +243,7 @@ jobs:
           if-no-files-found: error
 
   linux-packages:
-    name: Linux RPM/DEB — build and install on a clean runner
+    name: Linux RPM/DEB — install, lifecycle, upgrade, backup/restore
     runs-on: ubuntu-latest
     needs: linux-portable
     steps:
@@ -259,54 +259,114 @@ jobs:
           archive=$(find "$RUNNER_TEMP/artifact" -maxdepth 2 -name '*.tar.gz' | head -n1)
           test -n "$archive"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
-      - name: Build packages
+          version_dir=$(dirname "$archive")
+          version=$(find "$version_dir" -maxdepth 2 -name VERSION -exec cat {} \; | head -n1)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # --- Build two package sets: current (N) and upgrade target (N+1) -----
+      - name: Repack the SAME bundle twice with distinct PORTAL_VERSION
+        id: packages
+        env:
+          BASE_VERSION: ${{ steps.locate.outputs.version }}
         run: |
+          set -eu
+          WORK="$RUNNER_TEMP/pkgbuild"
+          rm -rf "$WORK"
+          mkdir -p "$WORK/base"
+          tar -xzf "${{ steps.locate.outputs.archive }}" -C "$WORK/base"
+          SRC=$(find "$WORK/base" -maxdepth 1 -mindepth 1 -type d | head -n1)
+          test -f "$SRC/run.sh"
+          # A package version is X.Y.Z; bump the patch for the upgrade build.
+          MAJOR=$(printf '%s' "$BASE_VERSION" | cut -d. -f1)
+          MINOR=$(printf '%s' "$BASE_VERSION" | cut -d. -f2)
+          PATCH=$(printf '%s' "$BASE_VERSION" | cut -d. -f3)
+          NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          echo "base=$BASE_VERSION upgrade=$NEW_VERSION"
+          echo "base=$BASE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "upgrade=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+          mkdir -p "$WORK/v$BASE_VERSION" "$WORK/v$NEW_VERSION"
+          cp -a "$SRC" "$WORK/v$BASE_VERSION/harbor-transfer-portal-native-linux-x86_64"
+          cp -a "$SRC" "$WORK/v$NEW_VERSION/harbor-transfer-portal-native-linux-x86_64"
+          printf '%s\n' "$BASE_VERSION" > "$WORK/v$BASE_VERSION/harbor-transfer-portal-native-linux-x86_64/VERSION"
+          printf '%s\n' "$NEW_VERSION" > "$WORK/v$NEW_VERSION/harbor-transfer-portal-native-linux-x86_64/VERSION"
+          tar -C "$WORK/v$BASE_VERSION" -czf "$WORK/base.tar.gz" harbor-transfer-portal-native-linux-x86_64
+          tar -C "$WORK/v$NEW_VERSION" -czf "$WORK/next.tar.gz" harbor-transfer-portal-native-linux-x86_64
           sudo apt-get update -qq
-          sudo apt-get install -y -qq rpm elfutils
-          sh deploy/native/optional/build-packages.sh \
-            --portable "${{ steps.locate.outputs.archive }}" \
-            --version "$(cat "$(dirname "${{ steps.locate.outputs.archive }}")"/*/VERSION 2>/dev/null | head -n1 || echo 2.0.0)" \
-            --out "$RUNNER_TEMP/packages"
-      - name: Install DEB on a clean runner and run the service
+          sudo apt-get install -y -qq rpm elfutils python3 curl adduser
+          mkdir -p "$RUNNER_TEMP/packages/base" "$RUNNER_TEMP/packages/next"
+          sh deploy/native/optional/build-packages.sh --portable "$WORK/base.tar.gz" \
+            --version "$BASE_VERSION" --out "$RUNNER_TEMP/packages/base" --deb --rpm
+          sh deploy/native/optional/build-packages.sh --portable "$WORK/next.tar.gz" \
+            --version "$NEW_VERSION" --out "$RUNNER_TEMP/packages/next" --deb --rpm
+          find "$RUNNER_TEMP/packages" -type f
+
+      - name: Assert unified layout inside both packages
         run: |
           set -eu
-          sudo apt-get install -y -qq "$RUNNER_TEMP"/packages/*.deb
-          id harbor-transfer-portal
-          sudo systemctl start harbor-transfer-portal || true
-          sleep 8
-          echo '--- status ---'
-          sudo systemctl --no-pager status harbor-transfer-portal || true
-          echo '--- journal ---'
-          sudo journalctl -u harbor-transfer-portal --no-pager -n 80 || true
-          echo '--- portal log ---'
-          sudo tail -80 /opt/harbor-transfer-portal/data/logs/portal.log 2>/dev/null || true
-          echo '--- unit ---'
-          sudo systemctl cat harbor-transfer-portal || true
-          curl -v --noproxy '*' --max-time 10 http://127.0.0.1:8000/api/health || true
-          for i in $(seq 1 60); do
-            if curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health >/dev/null 2>&1; then break; fi
-            sleep 1
-          done
-          curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health | grep -q '"status":"ok"'
-          sudo systemctl restart harbor-transfer-portal
-          sleep 10
+          base_deb=$(find "$RUNNER_TEMP/packages/base" -name '*.deb' | head -n1)
+          base_rpm=$(find "$RUNNER_TEMP/packages/base" -name '*.rpm' | head -n1)
+          # DEB tree
+          dpkg-deb -c "$base_deb" | grep -q './opt/harbor-transfer-portal/run.sh'
+          dpkg-deb -c "$base_deb" | grep -q './etc/harbor-transfer-portal/harbor-transfer-portal.env'
+          dpkg-deb -c "$base_deb" | grep -q './lib/systemd/system/harbor-transfer-portal.service'
+          # RPM tree
+          rpm -qlp "$base_rpm" | grep -q '^/opt/harbor-transfer-portal/run.sh$'
+          rpm -qlp "$base_rpm" | grep -q '^/etc/harbor-transfer-portal/harbor-transfer-portal.env$'
+          rpm -qlp "$base_rpm" | grep -q '^/usr/lib/systemd/system/harbor-transfer-portal.service$'
+          # The systemd unit must point the service at the persistent data dir.
+          rpm -qp --qf '%{VERSION}' "$base_rpm" | grep -qx "${{ steps.packages.outputs.base }}"
+          unit=$(rpm -qlp "$base_rpm" | grep 'harbor-transfer-portal.service$')
+          rpm2cpio "$base_rpm" | cpio -i --to-stdout "${unit#/}" | grep -q '/var/lib/harbor-transfer-portal'
+
+      - name: Install DEB on the runner and run the full lifecycle
+        env:
+          HTP_PKG_FORMAT: deb
+          HTP_PKG_UPGRADE: ${{ runner.temp }}/packages/next/harbor-transfer-portal_{{ steps.packages.outputs.upgrade }}_amd64.deb
+          HTP_PKG_REMOVE: "1"
+        run: |
+          set -eu
+          sudo -E apt-get install -y -qq "$RUNNER_TEMP"/packages/base/*.deb
+          sudo -E env HTP_PORT=8000 HTP_PKG_FORMAT=deb \
+            HTP_PKG_UPGRADE="$HTP_PKG_UPGRADE" HTP_PKG_REMOVE=1 \
+            sh deploy/native/optional/package-lifecycle-smoke.sh
+
+      - name: Install RPM in a rockylinux:9 + systemd container and run the full lifecycle
+        env:
+          HTP_PKG_FORMAT: rpm
+        run: |
+          set -eu
+          base_rpm=$(basename "$(find "$RUNNER_TEMP/packages/base" -name '*.rpm' | head -n1)")
+          next_rpm=$(basename "$(find "$RUNNER_TEMP/packages/next" -name '*.rpm' | head -n1)")
+          echo "base=$base_rpm next=$next_rpm"
+          # A systemd-enabled container: boot systemd as PID 1 and wait for it.
+          docker run -d --name htp-rpm --privileged --cgroupns=host \
+            -v "$RUNNER_TEMP/packages:/pkgs:ro" \
+            -v "$(pwd)/deploy/native/optional:/opt/htp-optional:ro" \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
+            rockylinux:9 /usr/sbin/init
+          trap 'docker rm -f htp-rpm >/dev/null 2>&1 || :' EXIT
           for i in $(seq 1 30); do
-            if curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health >/dev/null 2>&1; then break; fi
+            if docker exec htp-rpm systemctl is-system-running >/dev/null 2>&1; then break; fi
             sleep 1
           done
-          curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health | grep -q '"status":"ok"'
-          sudo systemctl stop harbor-transfer-portal
-          sudo apt-get remove -y harbor-transfer-portal
-      - name: Install RPM (rpm -i in a container)
-        run: |
-          set -eu
-          docker run --rm -v "$RUNNER_TEMP/packages:/pkgs:ro" rockylinux:9 \
-            bash -lc 'dnf -y -q install /pkgs/*.rpm && ls -l /usr/lib/harbor-transfer-portal/run.sh && rpm -q harbor-transfer-portal'
+          docker exec htp-rpm bash -lc "rpm -q systemd && dnf -y -q install curl python3"
+          docker exec htp-rpm bash -lc "dnf -y -q install /pkgs/base/$base_rpm"
+          docker exec htp-rpm bash -lc "rpm -q harbor-transfer-portal"
+          docker exec htp-rpm systemctl is-active harbor-transfer-portal \
+            || (docker exec htp-rpm journalctl -u harbor-transfer-portal --no-pager -n 120; exit 1)
+          docker exec -e HTP_PORT=8000 -e HTP_PKG_FORMAT=rpm \
+            -e HTP_PKG_UPGRADE="/pkgs/next/$next_rpm" -e HTP_PKG_REMOVE=1 \
+            -e HTP_RESTORE_SCRIPT=/opt/htp-optional/backup-restore.sh \
+            htp-rpm bash /opt/htp-optional/package-lifecycle-smoke.sh
+
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
           name: native-linux-packages
-          path: ${{ runner.temp }}/packages/*
+          path: |
+            ${{ runner.temp }}/packages/base/*
+            ${{ runner.temp }}/packages/next/*
           if-no-files-found: error
 
   fault-injection-e2e:

@@ -1,0 +1,410 @@
+name: Release native artifacts
+
+# Builds the Native Edition deliverables (Windows Portable ZIP, Linux Portable
+# TAR.GZ, RPM, DEB) and, only when `publish=true`, attaches them to an EXISTING
+# GitHub Release tag. The Docker Edition is published by publish-images.yml and
+# is intentionally NOT rebuilt here.
+#
+# This workflow NEVER creates or moves a tag: the owner creates/qualifies the
+# tag first; this job only uploads assets to that existing release.
+#
+# Manual-only. See docs/native-portable-bundle.md §"Release packaging".
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Canonical product version (X.Y.Z, without the leading v)
+        required: true
+        type: string
+      publish:
+        description: Attach artifacts to the existing GitHub Release tag
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-native-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  validate:
+    name: Validate version, tag and commit
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Version input matches the repository and the tag exists
+        id: check
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+          PUBLISH: ${{ inputs.publish }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$VERSION_INPUT"
+          # X.Y.Z only; no build metadata, no leading v.
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: $version" >&2; exit 2; }
+          repo_version=$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' backend/app/__init__.py)
+          if [ "$repo_version" != "$version" ]; then
+            echo "ERROR: input version $version != backend/app/__init__.py $repo_version" >&2
+            echo "Version bumps are an owner step; refusing to mislabel artifacts." >&2
+            exit 1
+          fi
+          tag="v$version"
+          # The tag must already exist on a commit reachable from this build and
+          # must point at a commit that is an ancestor of the built SHA.
+          git fetch --tags origin "refs/tags/$tag:refs/tags/$tag"
+          tag_sha=$(git rev-parse "refs/tags/$tag^{commit}")
+          if ! git merge-base --is-ancestor "$tag_sha" "$GITHUB_SHA"; then
+            echo "ERROR: tag $tag ($tag_sha) is not an ancestor of $GITHUB_SHA" >&2
+            exit 1
+          fi
+          echo "tag $tag -> $tag_sha (build $GITHUB_SHA)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux Portable TAR.GZ + RPM + DEB
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Tool pins are consistent
+        run: python3 tools/native_tooling_manifest.py
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Provision embedded Linux Python runtime
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/pyruntime"
+          "$RUNNER_TEMP/pyruntime/bin/python" -m pip install --upgrade --quiet pip
+          cp -RL "$RUNNER_TEMP/pyruntime" "$RUNNER_TEMP/runtime-dir"
+          "$RUNNER_TEMP/runtime-dir/bin/python" -m pip install --quiet \
+            --only-binary=:all: --no-deps -r backend/requirements-runtime.lock
+
+      - name: Build Linux portable TAR.GZ
+        run: |
+          ./deploy/native/build-portable.sh \
+            --platform linux-x86_64 \
+            --python-runtime "$RUNNER_TEMP/runtime-dir" \
+            --download --allow-network \
+            --archive tar.gz \
+            --out "$RUNNER_TEMP/out"
+
+      - name: Verify portable manifest
+        run: |
+          python3 deploy/native/bundle_manifest.py --verify \
+            --root "$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
+
+      - name: Build RPM and DEB
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rpm elfutils
+          archive=$(find "$RUNNER_TEMP/out" -maxdepth 1 -name '*.tar.gz' | head -n1)
+          sh deploy/native/optional/build-packages.sh \
+            --portable "$archive" \
+            --version "${{ needs.validate.outputs.version }}" \
+            --out "$RUNNER_TEMP/linux" --deb --rpm
+
+      - name: Collect Linux assets
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/assets"
+          cp "$RUNNER_TEMP"/out/*.tar.gz "$RUNNER_TEMP/assets/"
+          cp "$RUNNER_TEMP"/linux/*.deb "$RUNNER_TEMP/assets/"
+          cp "$RUNNER_TEMP"/linux/*.rpm "$RUNNER_TEMP/assets/"
+          ls -l "$RUNNER_TEMP/assets"
+
+      - name: Upload Linux assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-native-linux
+          path: ${{ runner.temp }}/assets/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows Portable ZIP + EXE installer
+    needs: validate
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          architecture: x64
+
+      - name: Tool pins are consistent
+        run: python tools/native_tooling_manifest.py
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Provision embedded Windows Python runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runtime = Join-Path $env:RUNNER_TEMP 'runtime-dir'
+          if (Test-Path $runtime) { Remove-Item -Recurse -Force $runtime }
+          python -m venv $runtime
+          $py = Join-Path $runtime 'Scripts\python.exe'
+          & $py -m pip install --quiet --upgrade pip
+          $filtered = Join-Path $env:RUNNER_TEMP 'requirements-windows.txt'
+          Get-Content backend/requirements-runtime.lock |
+            Where-Object { $_ -notmatch '^uvloop' } |
+            Set-Content $filtered
+          & $py -m pip install --quiet -r $filtered
+          & $py -c "import fastapi, uvicorn; print('windows runtime deps ok')"
+          if ($LASTEXITCODE -ne 0) { throw 'embedded runtime cannot import fastapi/uvicorn' }
+
+      - name: Build Windows portable ZIP
+        shell: bash
+        env:
+          HTP_RUNTIME_SITE_PACKAGES: ${{ runner.temp }}/runtime-dir/site-packages
+        run: |
+          ./deploy/native/build-portable.sh \
+            --platform windows-x86_64 \
+            --python-runtime "$RUNNER_TEMP/runtime-dir" \
+            --download --allow-network \
+            --archive zip \
+            --out "$RUNNER_TEMP/out"
+
+      - name: Verify Windows manifest and executables
+        shell: bash
+        run: |
+          set -eu
+          BUNDLE="$RUNNER_TEMP/out/harbor-transfer-portal-native-windows-x86_64"
+          python3 deploy/native/bundle_manifest.py --verify --root "$BUNDLE"
+          test -s "$BUNDLE/bin/regctl.exe"
+          test -s "$BUNDLE/bin/helm.exe"
+          test -s "$BUNDLE/python/runtime/Scripts/python.exe"
+          test -s "$BUNDLE/app/frontend/index.html"
+
+      - name: Smoke-run the Windows bundle
+        shell: pwsh
+        env:
+          HTP_PORT: "18080"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64'
+          $env:HTP_NO_BROWSER = '1'
+          & "$bundle\run.cmd" start
+          if ($LASTEXITCODE -ne 0) { throw 'start failed' }
+          $health = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_PORT/api/health"
+          if ($health.Content -notmatch '"status":"ok"') { throw 'health not ok' }
+          & "$bundle\run.cmd" stop
+
+      - name: Build EXE installer with Inno Setup
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          choco install -y --no-progress innosetup
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw 'ISCC.exe not found after install' }
+          $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64'
+          $outDir = Join-Path $env:RUNNER_TEMP 'out'
+          & $iscc "/DBundleDir=$bundle" "/DAppVersion=$env:APP_VERSION" `
+            "/DOutputDir=$outDir" `
+            "deploy\native\optional\windows\installer-inno.iss"
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compile failed' }
+          $exe = Get-ChildItem "$outDir\harbor-transfer-portal-native-setup-*.exe" |
+            Select-Object -First 1
+          if (-not $exe) { throw 'setup.exe was not produced' }
+          Write-Host "built $($exe.FullName)"
+
+      - name: Install and run the EXE (silent) then verify health
+        shell: pwsh
+        env:
+          HTP_PORT: "18081"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\out\harbor-transfer-portal-native-setup-*.exe" |
+            Select-Object -First 1
+          $installDir = Join-Path $env:LOCALAPPDATA 'HarborTransferPortal'
+          Start-Process -FilePath $exe.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait
+          if (-not (Test-Path (Join-Path $installDir 'run.cmd'))) { throw 'EXE did not install run.cmd' }
+          $env:HTP_NO_BROWSER = '1'
+          & (Join-Path $installDir 'run.cmd') start
+          if ($LASTEXITCODE -ne 0) { throw 'installed portal failed to start' }
+          $health = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_PORT/api/health"
+          if ($health.Content -notmatch '"status":"ok"') { throw 'installed health not ok' }
+          & (Join-Path $installDir 'run.cmd') stop
+          $uninst = Join-Path $installDir 'unins000.exe'
+          if (Test-Path $uninst) { Start-Process $uninst -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait }
+
+      - name: Collect Windows assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $assets = Join-Path $env:RUNNER_TEMP 'assets'
+          New-Item -ItemType Directory -Force -Path $assets | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\out\*.zip" $assets
+          Copy-Item "$env:RUNNER_TEMP\out\harbor-transfer-portal-native-setup-*.exe" $assets
+          Get-ChildItem $assets | Format-Table Name, Length
+      - name: Upload Windows assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-native-windows
+          path: ${{ runner.temp }}/assets/*
+          if-no-files-found: error
+
+  manifest:
+    name: SHA256SUMS + manifest.json + publish gate
+    needs: [validate, linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-native-*
+          path: ${{ runner.temp }}/dist
+          merge-multiple: true
+
+      - name: Verify each artifact reports the requested version
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dist"
+          ls -l
+          python3 - "$VERSION" <<'PY'
+          import sys, zipfile, tarfile, pathlib, json
+          version = sys.argv[1]
+          root = pathlib.Path(".")
+          def bundle_version_from_zip(path):
+              with zipfile.ZipFile(path) as z:
+                  for name in z.namelist():
+                      if name.endswith("/VERSION"):
+                          return z.read(name).decode().strip()
+          def bundle_version_from_tgz(path):
+              with tarfile.open(path) as t:
+                  for m in t.getmembers():
+                      if m.name.endswith("/VERSION"):
+                          return t.extractfile(m).read().decode().strip()
+          for path in root.glob("*.zip"):
+              got = bundle_version_from_zip(path)
+              if got != version:
+                  raise SystemExit(f"{path.name}: bundle VERSION {got!r} != {version!r}")
+          for path in root.glob("*.tar.gz"):
+              got = bundle_version_from_tgz(path)
+              if got != version:
+                  raise SystemExit(f"{path.name}: bundle VERSION {got!r} != {version!r}")
+          print("portable bundle versions match", version)
+          PY
+          # DEB/RPM package versions.
+          for deb in *.deb; do
+            [ -e "$deb" ] || continue
+            dpkg-deb -f "$deb" Version | grep -qx "$VERSION"
+          done
+          if ls *.rpm >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq rpm
+            for rpmfile in *.rpm; do
+              rpm -qp --qf '%{VERSION}' "$rpmfile" | grep -qx "$VERSION"
+            done
+          fi
+          # The EXE filename embeds the version.
+          ls harbor-transfer-portal-native-setup-"$VERSION".exe
+
+      - name: Write SHA256SUMS and manifest.json
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          BUILD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dist"
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          python3 - "$VERSION" "$TAG" "$BUILD_SHA" <<'PY'
+          import hashlib, json, pathlib, sys
+          version, tag, build_sha = sys.argv[1], sys.argv[2], sys.argv[3]
+          root = pathlib.Path(".")
+          components = []
+          for path in sorted(root.iterdir()):
+              if path.name in {"SHA256SUMS", "manifest.json"} or not path.is_file():
+                  continue
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              components.append({"name": path.name, "sha256": digest, "size": path.stat().st_size})
+          manifest = {
+              "product": "harbor-transfer-portal",
+              "edition": "native",
+              "version": version,
+              "tag": tag,
+              "commit": build_sha,
+              "components": components,
+          }
+          (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print((root / "manifest.json").read_text())
+          PY
+
+      - name: Re-verify SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dist"
+          sha256sum -c SHA256SUMS
+
+      - name: Publish to the existing GitHub Release (only when publish=true)
+        if: ${{ inputs.publish }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dist"
+          # The release MUST already exist; this never creates a tag or a release.
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --clobber=false SHA256SUMS manifest.json ./*.zip ./*.tar.gz ./*.deb ./*.rpm ./*.exe
+
+      - name: Publish skipped (publish=false)
+        if: ${{ !inputs.publish }}
+        run: |
+          echo "publish=false: artifacts and checksums are available as workflow artifacts only;"
+          echo "no tag, release or asset was created or modified."
+
+      - name: Upload release bundle (SHA256SUMS + manifest + artifacts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-native
+          path: |
+            ${{ runner.temp }}/dist/*
+          if-no-files-found: error
