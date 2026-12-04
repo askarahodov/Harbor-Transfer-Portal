@@ -275,7 +275,7 @@ jobs:
           sudo apt-get install -y -qq "$RUNNER_TEMP"/packages/*.deb
           id harbor-transfer-portal
           sudo systemctl start harbor-transfer-portal || true
-          sleep 3
+          sleep 8
           echo '--- status ---'
           sudo systemctl --no-pager status harbor-transfer-portal || true
           echo '--- journal ---'
@@ -284,14 +284,19 @@ jobs:
           sudo tail -80 /opt/harbor-transfer-portal/data/logs/portal.log 2>/dev/null || true
           echo '--- unit ---'
           sudo systemctl cat harbor-transfer-portal || true
+          curl -v --noproxy '*' --max-time 10 http://127.0.0.1:8000/api/health || true
           for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1; then break; fi
+            if curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health >/dev/null 2>&1; then break; fi
             sleep 1
           done
-          curl -fsS http://127.0.0.1:8000/api/health | grep -q '"status":"ok"'
+          curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health | grep -q '"status":"ok"'
           sudo systemctl restart harbor-transfer-portal
-          sleep 3
-          curl -fsS http://127.0.0.1:8000/api/health | grep -q '"status":"ok"'
+          sleep 10
+          for i in $(seq 1 30); do
+            if curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health | grep -q '"status":"ok"'
           sudo systemctl stop harbor-transfer-portal
           sudo apt-get remove -y harbor-transfer-portal
       - name: Install RPM (rpm -i in a container)
