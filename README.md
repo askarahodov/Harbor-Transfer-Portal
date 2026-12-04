@@ -8,7 +8,7 @@
 
 Портал используется, когда SOURCE и TARGET не имеют прямого сетевого соединения: пакет формируется на SOURCE, переносится разрешённым физическим способом и проверяется перед импортом на TARGET.
 
-> **Статус:** **v2.0.0 (Native & Simple Edition)** — portable Windows ZIP и Linux TAR.GZ без установки, Bundle v2 без подписи, per-artifact retry. Криптографическая подпись bundle и управление trust-ключами удалены (ADR-010). Региональная приёмка Gate A/B/C не подтверждена; production deployment не выполнялся.
+> **Статус:** **v1.1.4 опубликован 2026-12-01** ([GitHub Release](https://github.com/askarahodov/Harbor-Transfer-Portal/releases/tag/v1.1.4)). Релиз включает Harbor и Nexus (Docker v2 + classic Helm HTTP) SOURCE/TARGET; release tag указывает на `bdf4306ba0d962974667f1be44e407381fe65378`. Инженерная квалификация linux/amd64 пройдена. Независимые Gate A/B/C для v1.1.4 пока не подтверждены; исторический owner-attested прогон v1.1.0 не заменяет актуальные evidence/sign-offs. Production deployment не выполнялся. См. [статус production acceptance](docs/production-acceptance-v1.1.4.md) и [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575).
 
 ## Интерфейс
 
@@ -69,14 +69,14 @@ cd Harbor-Transfer-Portal
 Для проверяемого релиза клонируйте точный тег, а не `main`:
 
 ```bash
-git clone --branch v2.0.0 --depth 1 https://github.com/askarahodov/Harbor-Transfer-Portal.git
+git clone --branch v1.1.4 --depth 1 https://github.com/askarahodov/Harbor-Transfer-Portal.git
 cd Harbor-Transfer-Portal
 ./run.sh          # Linux
 run.cmd           # Windows CMD
 ```
 
 Если `PORTAL_VERSION` в `.env` остаётся шаблонным `dev`, launcher автоматически
-берёт версию из точного Git-тега (`v2.0.0` → `2.0.0`) и пишет об этом. Поэтому
+берёт версию из точного Git-тега (`v1.1.4` → `1.1.4`) и пишет об этом. Поэтому
 образы и `/api/health` получают релизную идентичность без ручной правки `.env`.
 Не используйте `docker compose build --pull never` — у `build` нет такого флага;
 штатная сборка выполняется через `./run.sh` / `run.cmd`.
@@ -189,7 +189,7 @@ Harbor TARGET
 | Runtime SOURCE/TARGET | [Runtime mode](docs/runtime-mode.md) |
 | Архитектура и разработка | [Windows/Linux development](docs/development.md), [карта документации](docs/README.md), [Architecture](docs/architecture.md), [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Тестирование и CI | [Testing](docs/testing.md) |
-| Релиз | [Release notes v2.0.0](docs/release-notes-v2.0.0.md), [Release notes v1.1.4](docs/release-notes-v1.1.4.md), [Release notes v1.1.3](docs/release-notes-v1.1.3.md), [Release notes v1.1.2](docs/release-notes-v1.1.2.md), [Release notes v1.1.1](docs/release-notes-v1.1.1.md), [Release notes v1.1.0](docs/release-notes-v1.1.0.md), [Release notes v1.0.0](docs/release-notes-v1.0.0.md), [шаблоны приёмки](docs/acceptance-evidence-templates.md), [CHANGELOG.md](CHANGELOG.md) |
+| Релиз | [Release notes v1.1.4 (опубликован)](docs/release-notes-v1.1.4.md), [Release notes v1.1.3](docs/release-notes-v1.1.3.md), [Release notes v1.1.2](docs/release-notes-v1.1.2.md), [Release notes v1.1.1](docs/release-notes-v1.1.1.md), [Release notes v1.1.0](docs/release-notes-v1.1.0.md), [Release notes v1.0.0](docs/release-notes-v1.0.0.md), [шаблоны приёмки](docs/acceptance-evidence-templates.md), [CHANGELOG.md](CHANGELOG.md) |
 
 Исторический `docs/harbor-transfer-portal.md` не определяет текущее runtime, protocol или security behavior.
 
