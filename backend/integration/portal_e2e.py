@@ -1068,6 +1068,9 @@ def run(stack: Stack) -> list[CheckResult]:
 
     # (5) Successful artifacts are never re-sent: the facade saw only the single
     #     faulted artifact written during the retry, nothing else.
+    _log("DEBUG retry window methods=" + json.dumps(
+        sorted({f"{entry.method} {entry.path}" for entry in retry_requests})
+    ))
     written = [
         entry.path
         for entry in retry_requests
