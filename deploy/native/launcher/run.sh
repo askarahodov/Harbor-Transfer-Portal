@@ -20,6 +20,10 @@
 #
 # Portable semantics: everything is relative to this directory. Copy the whole
 # folder (or unzip the portable archive) anywhere, then run ./run.sh.
+#
+# HTP_DATA_DIR overrides the data directory (default: <bundle>/data). The
+# packaged install sets it to /var/lib/harbor-transfer-portal so persistent
+# data never lives inside the (replaceable) application tree under /opt.
 set -eu
 
 BASE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -27,7 +31,15 @@ cd "$BASE"
 
 HOST=${HTP_BIND_HOST:-127.0.0.1}
 PORT=${HTP_PORT:-8000}
-DATA_DIR="$BASE/data"
+# Persistent data lives next to the launcher by default (portable semantics).
+# Packages (RPM/DEB) set HTP_DATA_DIR=/var/lib/harbor-transfer-portal so the
+# SQLite DB, secrets, staging, receipts and logs survive upgrades and removal.
+# A relative HTP_DATA_DIR is resolved against the bundle directory.
+DATA_DIR=${HTP_DATA_DIR:-$BASE/data}
+case "$DATA_DIR" in
+  /*) ;;
+  *) DATA_DIR="$BASE/$DATA_DIR" ;;
+esac
 LOG_DIR="$DATA_DIR/logs"
 RUN_DIR="$DATA_DIR/run"
 PID_FILE="$RUN_DIR/portal.pid"
@@ -40,7 +52,7 @@ fail() {
 }
 
 usage() {
-  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 health_ok() {
