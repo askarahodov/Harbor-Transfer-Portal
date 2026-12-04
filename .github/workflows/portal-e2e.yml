@@ -1,0 +1,133 @@
+name: Portal fault-injection E2E
+
+# Real Portal E2E (#671, #640): two live Portal processes (SOURCE and TARGET,
+# separate SQLite/staging/ports) exported, physically handed off and imported
+# through the public HTTP API against a managed registry:2 fixture. Registry
+# faults are injected in the transport the Portal actually uses (skopeo /
+# REGISTRY_TOOL) through a registry facade, so a transient 429, a reset
+# connection and a recovery are exercised on the real transfer path.
+#
+# Manual + push-to-main only on purpose: it is an integration qualification,
+# not a per-PR job, and it must never trigger on its own file.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "backend/app/**"
+      - "backend/integration/portal_e2e.py"
+      - "backend/alembic/versions/**"
+      - "backend/requirements-runtime.lock"
+      - "frontend/src/**"
+      - "tools/test_portal_e2e_workflow.py"
+      - "tools/portal_browser_e2e.mjs"
+      - "docs/testing.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portal-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+  REGISTRY_TOOL: "skopeo"
+
+jobs:
+  portal-api-e2e:
+    name: Portal API fault-injection E2E (SOURCE → TARGET)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      registry:
+        image: registry:2
+        ports:
+          - 5000:5000
+        env:
+          REGISTRY_STORAGE_DELETE_ENABLED: "true"
+        options: >-
+          --health-cmd "wget -q -O /dev/null http://127.0.0.1:5000/v2/ || exit 1"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - name: Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements-runtime.lock
+
+      - name: Node ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install runtime dependencies and skopeo
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check -r backend/requirements-runtime.lock
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+          skopeo --version
+
+      - name: E2E contract test
+        run: python -m unittest tools.test_portal_e2e_workflow
+
+      - name: Direct-through registry fixture is healthy
+        shell: bash
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 60); do
+            if curl --fail --silent --show-error http://127.0.0.1:5000/v2/ >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "registry fixture is not answering /v2/" >&2
+          exit 1
+
+      - name: Build frontend (served by Portal in browser E2E)
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+
+      - name: Portal API fault-injection E2E
+        run: |
+          set -euo pipefail
+          python backend/integration/portal_e2e.py \
+            --registry http://127.0.0.1:5000 \
+            --report portal-e2e-report.json
+
+      - name: Portal browser E2E (#640)
+        env:
+          HTP_STATIC_DIR: ${{ github.workspace }}/frontend/dist
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          npx playwright install --with-deps chromium
+          node ../tools/portal_browser_e2e.mjs --report ../portal-browser-e2e-report.json
+
+      - name: Upload E2E reports and Portal logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: portal-e2e-reports
+          path: |
+            portal-e2e-report.json
+            portal-browser-e2e-report.json
+          if-no-files-found: warn
+          retention-days: 14
