@@ -157,16 +157,20 @@ jobs:
               Set-Content -Path $pth.FullName -Value $lines
             }
           }
-          New-Item -ItemType Directory -Path (Join-Path $runtime 'site-packages') -Force | Out-Null
+          $site = Join-Path $runtime 'site-packages'
+          New-Item -ItemType Directory -Path $site -Force | Out-Null
           $py = Join-Path $runtime 'python.exe'
           # The embeddable distribution ships without ensurepip; bootstrap pip
           # with the official get-pip.py instead.
           $getPip = Join-Path $env:RUNNER_TEMP 'get-pip.py'
           Invoke-WebRequest -Uri 'https://bootstrap.pypa.io/get-pip.py' -OutFile $getPip
           & $py $getPip --no-warn-script-location
-          & $py -m pip install --quiet --only-binary=:all: --no-deps --target (Join-Path $runtime 'site-packages') -r backend/requirements-runtime.lock
-          & $py -c "import fastapi, uvicorn; print('windows runtime deps ok')"
-          $env:PYTHONHOME = $runtime
+          & $py -m pip install --quiet --only-binary=:all: --no-deps --target $site -r backend/requirements-runtime.lock
+          # Prove the embedded runtime really has the dependencies on sys.path.
+          & $py -c "import fastapi, uvicorn; print('windows runtime deps ok:', fastapi.__version__)"
+          if ($LASTEXITCODE -ne 0) { throw 'embedded runtime cannot import fastapi/uvicorn' }
+          # Record the site-packages path so the bundle picks it up verbatim.
+          Set-Content -Path (Join-Path $runtime 'SITE_PACKAGES') -Value $site
 
       - name: Build portable bundle
         shell: bash

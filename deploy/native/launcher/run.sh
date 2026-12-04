@@ -139,16 +139,32 @@ case "$action" in
 esac
 
 if [ "$action" = stop ]; then
-  if [ -f "$PID_FILE" ]; then
-    pid=$(cat "$PID_FILE")
-    if kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
-      printf 'stopped portal pid %s\n' "$pid"
-    fi
-    rm -f "$PID_FILE"
-  else
+  if [ ! -f "$PID_FILE" ]; then
     printf 'no portal started by this launcher\n'
+    exit 0
   fi
+  pid=$(cat "$PID_FILE")
+  if kill -0 "$pid" 2>/dev/null; then
+    # Graceful first, then a bounded wait before forcing. Returning while the
+    # process is still alive would report "stopped" while the port answers.
+    kill "$pid" 2>/dev/null || true
+    waited=0
+    while kill -0 "$pid" 2>/dev/null; do
+      waited=$((waited + 1))
+      [ "$waited" -ge 15 ] && break
+      sleep 1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -9 "$pid" 2>/dev/null || true
+      sleep 1
+    fi
+  fi
+  rm -f "$PID_FILE"
+  if health_ok; then
+    printf 'WARNING: portal still answers at %s after stop\n' "$HEALTH_URL" >&2
+    exit 1
+  fi
+  printf 'stopped portal pid %s\n' "$pid"
   exit 0
 fi
 

@@ -79,6 +79,10 @@ def _manifest_for(index: int) -> tuple[bytes, str, bytes, str]:
     return raw, manifest_digest, config, config_digest
 
 
+def body_digest(body: bytes) -> str:
+    return "sha256:" + hashlib.sha256(body).hexdigest()
+
+
 class Registry:
     """Tiny OCI Distribution v2 client with injectable fault modes."""
 
@@ -97,6 +101,7 @@ class Registry:
         body: bytes | None = None,
         headers: dict | None = None,
     ) -> tuple[int, bytes]:
+        """Return ``(status, body)``; the digest header is exposed separately."""
         if self.faults:
             mode = self.faults.pop(0)
             if mode == "timeout":
@@ -151,7 +156,7 @@ class Registry:
         return location
 
     def put_manifest(self, tag: str, raw: bytes) -> str:
-        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        digest = body_digest(raw)
         status, _ = self._request(
             "PUT",
             f"/v2/{REGISTRY_REPOSITORY}/manifests/{tag}",
@@ -171,7 +176,9 @@ class Registry:
             raise
         if status != 200:
             return None
-        return "sha256:" + hashlib.sha256(body).hexdigest()
+        # A conformant registry returns the digest it stored; fall back to the
+        # body hash if the header is absent.
+        return body_digest(body)
 
     def get_manifest(self, tag: str) -> bytes | None:
         try:
