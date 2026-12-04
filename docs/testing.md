@@ -102,6 +102,37 @@ make test-native-bundle
 здесь только раскладывается (не собирается/не запускается), RPM/DEB/EXE —
 шаблоны без сборки. См. [Native portable bundle](native-portable-bundle.md).
 
+### Portal fault-injection E2E (#671/#640)
+
+```bash
+python backend/integration/portal_e2e.py --registry http://127.0.0.1:5000
+node tools/portal_browser_e2e.mjs
+python3 -m unittest tools.test_portal_e2e_workflow
+```
+
+Workflow `.github/workflows/portal-e2e.yml` (только `workflow_dispatch` и push в
+`main` по путям; self-trigger запрещён) поднимает на `ubuntu-latest` реальный
+`registry:2` как service и два настоящих процесса Portal (SOURCE и TARGET) с
+разными SQLite/staging/портами. Сетевые ошибки инъецируются в **фактический**
+транспорт Portal (`skopeo`/`REGISTRY_TOOL`) через registry facade, а не в тестовый
+клиент: `backend/integration/fault_injection_e2e.py` (retry policy) остаётся
+отдельным и не считается Portal E2E.
+
+`portal_e2e.py` проверяет: экспорт 10 артефактов через `POST /api/exports` с
+транзиентным 429 в транспорте (Portal восстанавливается), скачивание Bundle v2,
+физический handoff и импорт в TARGET, partial-результат при `connection reset`
+одного артефакта, per-artifact retry только этого артефакта, отсутствие
+переотправки успешных артефактов (счётчики facade), сохранение состояния в
+реальной SQLite/staging после kill+start процесса, `export_source_changed` при
+изменении source tag, conflict без overwrite и совпадение receipt с реальными
+digest в TARGET registry.
+
+`portal_browser_e2e.mjs` (Playwright Chromium) проверяет SPA против реального
+Portal: возврат к login при протухшем JWT, сохранение сессии и выбранного профиля
+после reload, typed-ошибку при недоступном registry (reset), восстановление после
+возврата registry и то, что страница не ломается. **Корпоративная/региональная
+приёмка этим E2E не подтверждается** и остаётся явно `unconfirmed`.
+
 ### Compose/runtime
 
 ```bash
