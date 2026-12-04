@@ -1122,13 +1122,16 @@ def run(stack: Stack) -> list[CheckResult]:
     #      published payloads must stay retryable after the restart.
     facade.clear()
     facade.rules.clear()
-    facade.add(FacadeRule("", "GET", "/blobs/", abort="reset"))
+    # Healthy registry for the create/preview call, then a reset only on the
+    # retry: preview inspects the manifest and must not fail before the
+    # operation exists.
     midflight = source.expect(
         "POST",
         "/api/exports",
         202,
         json={"artifacts": _selection([artifacts[1]]), "comment": "portal-e2e midflight restart"},
     ).json()
+    facade.add(FacadeRule("", "GET", "/blobs/", abort="reset", skip=1))
     midflight_id = int(midflight["operation_id"])
 
     def _midflight_running() -> bool:
