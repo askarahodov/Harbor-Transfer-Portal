@@ -994,11 +994,17 @@ def run(stack: Stack) -> list[CheckResult]:
         f"failed={partial_failed} verified={partial_verified} "
         f"writes={sorted({e.path for e in facade.requests() if e.method == 'PUT'})}",
     )
+    # ``requests(path=...)`` is an exact match, but the logged path carries the
+    # reference suffix, so filter with a substring instead.
     reset_hits = [
-        entry for entry in facade.requests(path=target_fault_path) if entry.action == "reset"
+        entry
+        for entry in facade.requests()
+        if target_fault_path in entry.path and entry.action == "reset"
     ]
     faulted_writes = [
-        entry for entry in facade.requests(path=target_fault_path) if entry.method == "PUT"
+        entry
+        for entry in facade.requests()
+        if target_fault_path in entry.path and entry.method == "PUT"
     ]
     stack.check(
         "import_fault_injected_via_facade",
