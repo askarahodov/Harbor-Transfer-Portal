@@ -90,7 +90,13 @@ class Registry:
     def _url(self, path: str) -> str:
         return f"{self.base_url}{path}"
 
-    def _request(self, method: str, path: str, body: bytes | None = None, headers: dict | None = None) -> tuple[int, bytes]:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        headers: dict | None = None,
+    ) -> tuple[int, bytes]:
         if self.faults:
             mode = self.faults.pop(0)
             if mode == "timeout":
@@ -102,7 +108,9 @@ class Registry:
             if mode.startswith("status:"):
                 raise _HttpStatus(int(mode.split(":", 1)[1]))
         self.requests.append(f"{method} {path}")
-        request = urllib.request.Request(self._url(path), data=body, method=method, headers=headers or {})
+        request = urllib.request.Request(
+            self._url(path), data=body, method=method, headers=headers or {}
+        )
         with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - local registry
             return response.status, response.read()
 
@@ -244,7 +252,7 @@ def main() -> int:
         ("status:429", "http_429"),
         ("status:503", "http_5xx"),
     ):
-        target_tag, target_digest = published[0]
+        target_tag = published[0][0]
         registry.faults = [fault]
         ok, detail = _with_retry(lambda: registry.head_manifest(target_tag), label=fault)
         _check(f"{fault} retried and recovered", ok, detail)
@@ -253,7 +261,11 @@ def main() -> int:
     registry.faults = ["timeout"] * 20
     ok, detail = _with_retry(lambda: registry.head_manifest(published[0][0]), label="exhaust")
     registry.faults = []
-    _check("exhausted retry budget reports the original failure", not ok and "timeout" in detail, detail)
+    _check(
+        "exhausted retry budget reports the original failure",
+        not ok and "timeout" in detail,
+        detail,
+    )
 
     print("== 4. registry recovery after outage ==")
     registry.faults = ["status:503", "status:503"]
