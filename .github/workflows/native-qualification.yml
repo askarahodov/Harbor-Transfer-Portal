@@ -264,7 +264,7 @@ jobs:
       - name: Build packages
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq rpm
+          sudo apt-get install -y -qq rpm elfutils
           sh deploy/native/optional/build-packages.sh \
             --portable "${{ steps.locate.outputs.archive }}" \
             --version "$(cat "$(dirname "${{ steps.locate.outputs.archive }}")"/*/VERSION 2>/dev/null | head -n1 || echo 2.0.0)" \

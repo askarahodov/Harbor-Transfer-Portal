@@ -309,8 +309,12 @@ def main() -> int:
     print("== 5. partial failure keeps successful artifacts ==")
     results: dict[str, bool] = {}
     for index, (tag, _digest) in enumerate(published):
-        registry.faults = ["timeout"] if index == 2 else []
+        # The retry budget is 4 attempts, so inject more timeouts than that to
+        # make this artifact fail for good while its siblings succeed.
+        registry.faults = ["timeout"] * 8 if index == 2 else []
         ok, _ = _with_retry(lambda tag=tag: registry.head_manifest(tag), label=f"artifact-{index}")
+        # Clear any leftover faults so the next artifact starts clean.
+        registry.faults = []
         results[tag] = ok
     successful = [tag for tag, ok in results.items() if ok]
     failed = [tag for tag, ok in results.items() if not ok]
