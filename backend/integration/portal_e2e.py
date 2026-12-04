@@ -1039,6 +1039,7 @@ def run(stack: Stack) -> list[CheckResult]:
     # The retry endpoint creates a READY operation with its own plan; execute it
     # like any other import so the recovery is proven end to end.
     retry_plan_id = retry["destination_plan"]["plan_id"]
+    facade.clear()
     target.expect(
         "POST",
         f"/api/imports/{retry_id}/execute",
