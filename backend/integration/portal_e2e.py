@@ -880,20 +880,17 @@ def run(stack: Stack) -> list[CheckResult]:
     facade = stack.facade
     artifacts, drift, conflict = _load_fixtures(stack.registry)
 
-    # (1b) Typed registry failures in the real transport: 401/403/429/5xx,
-    #     connection reset and timeout must be classified, never a false
-    #     success. Runs before the baseline export so its first ``202`` is
-    #     reused as the baseline operation (no extra upstream operation).
-    error_cases, baseline_exports = _export_error_cases(source, facade, artifacts)
-    stack.results.extend(error_cases)
-    if not baseline_exports:
-        raise E2EFailure("no baseline export was accepted after the fault cases")
-    started = baseline_exports[0]
+    # (1) Baseline export of all 10 artifacts through the SOURCE Portal API
+    #     against a healthy registry, so the rest of the flow has a real bundle.
+    facade.clear()
+    facade.rules.clear()
+    started = source.expect(
+        "POST",
+        "/api/exports",
+        202,
+        json={"artifacts": _selection(artifacts), "comment": "portal-e2e baseline"},
+    ).json()
     export_id = int(started["operation_id"])
-
-    # (2) Baseline export of all 10 artifacts through the SOURCE Portal API.
-    #     The SOURCE Portal inspects every digest through the transport at
-    #     export time, so the export still completes with all 10.
     export = _wait_operation(source, export_id, {"COMPLETED", "FAILED"})
     stack.check(
         "export_completes_all_artifacts",
@@ -914,6 +911,14 @@ def run(stack: Stack) -> list[CheckResult]:
     archive_name = bundle["archive_name"]
     sidecar = f"{bundle['sha256']}  {archive_name}\n".encode()
     facade.clear()
+
+    # (1b) Typed registry failures in the real transport: 401/403/429/5xx,
+    #      connection reset and timeout must be classified, never a false
+    #      success. Runs after the baseline so fixtures and bundle stay intact.
+    error_cases, _ = _export_error_cases(source, facade, artifacts)
+    stack.results.extend(error_cases)
+    facade.clear()
+    facade.rules.clear()
 
     # (2) Physical handoff into the TARGET discovery root + real Portal intake.
     discovery = stack.target.root / "incoming" / archive_name
@@ -1310,12 +1315,10 @@ def _export_error_cases(
     starts on the transport *retry* (``skip=1``), so the first request creates
     the operation and the retry proves the classification on the real path.
 
-    Returns the check results and the baseline export operation (the first one
-    whose ``202`` was actually reached), so the caller reuses it instead of
-    creating an extra upstream operation.
+    Returns the check results (the second element is kept empty for a stable
+    call signature and future fixtures).
     """
     results: list[CheckResult] = []
-    successful: list[JSON] = []
 
     def record(name: str, ok: bool, detail: str) -> None:
         results.append(CheckResult(name, bool(ok), detail))
@@ -1389,11 +1392,6 @@ def _export_error_cases(
                 ok,
                 f"operation {operation['status']} artifact codes={sorted(codes)}",
             )
-            # Only a fully successful baseline export (every artifact COMPLETED)
-            # may stand in for the 10-artifact baseline below.
-            progress = operation.get("progress") or {}
-            if not successful and progress.get("successful_artifacts") == ARTIFACT_COUNT:
-                successful.append(started)
         else:
             # Any explicit 4xx/5xx with a typed registry code is a correct
             # classification; the exact status is the Portal's mapping choice.
@@ -1419,7 +1417,7 @@ def _export_error_cases(
 
     facade.clear()
     facade.rules.clear()
-    return results, successful
+    return results, []
 
 
 def _error_code(response: httpx.Response) -> str | None:
