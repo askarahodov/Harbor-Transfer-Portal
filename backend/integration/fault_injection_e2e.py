@@ -268,7 +268,8 @@ def main() -> int:
 
     print("== 1. successful transfer of several artifacts ==")
     for tag, digest in published:
-        _check(f"digest preserved for {tag}", registry.head_manifest(tag) == digest)
+        actual = registry.head_manifest(tag)
+        _check(f"digest preserved for {tag}", actual == digest, f"stored={actual} expected={digest}")
 
     print("== 2. transient faults are classified and retried ==")
     for fault in ("timeout", "dns", "reset", "status:429", "status:503"):

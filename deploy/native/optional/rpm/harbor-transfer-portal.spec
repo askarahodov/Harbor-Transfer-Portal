@@ -20,7 +20,7 @@ Release:        1%{?dist}
 Summary:        Offline container image and Helm chart transfer portal (Native Edition)
 License:        Proprietary
 URL:            https://github.com/askarahodov/Harbor-Transfer-Portal
-Source0:        %{name}-native-bundle.tar.gz
+Source0:        harbor-transfer-portal-native.tar.gz
 BuildArch:      x86_64
 Requires(pre):  shadow-utils
 Requires:       systemd

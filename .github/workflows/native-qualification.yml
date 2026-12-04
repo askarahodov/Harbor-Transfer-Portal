@@ -168,6 +168,9 @@ jobs:
           & $py -m pip install --quiet --only-binary=:all: --no-deps --target $site -r backend/requirements-runtime.lock
           # Prove the embedded runtime really has the dependencies on sys.path.
           $env:PYTHONPATH = $site
+          Write-Host "runtime=$py site=$site"
+          Get-ChildItem $site -ErrorAction SilentlyContinue | Select-Object -First 5 -ExpandProperty Name
+          & $py -c "import sys; print(sys.version); print(sys.path)"
           & $py -c "import fastapi, uvicorn; print('windows runtime deps ok:', fastapi.__version__)"
           if ($LASTEXITCODE -ne 0) { throw 'embedded runtime cannot import fastapi/uvicorn' }
           # Record the site-packages path so the bundle picks it up verbatim.
