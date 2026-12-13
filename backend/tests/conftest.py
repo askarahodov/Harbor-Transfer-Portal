@@ -43,6 +43,10 @@ def pytest_runtest_protocol(item, nextitem):
             f"\n[watchdog] test exceeded {timeout:.0f}s and was aborted: {item.nodeid}\n"
         ).encode()
         try:
+            # fd 1 (stdout) is what the runner captures as the pytest progress
+            # stream, so the hung test id is always visible even when the raw
+            # stderr dump is dropped on a hard exit.
+            os.write(1, header)
             os.write(2, header)
             faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
             sys.stderr.flush()
