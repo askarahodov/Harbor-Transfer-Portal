@@ -1341,14 +1341,27 @@ def run(stack: Stack) -> list[CheckResult]:
     )
 
     # (9) Receipt subject: real TARGET digests recorded by the Portal.
+    # final_reference is the display form "<host>/<repository>:<reference>" (or
+    # "<host>/<repository>@sha256:..." for digest refs); the registry manifest
+    # API needs the repository and reference separately.
+    def _receipt_repository_reference(final_reference: str) -> tuple[str, str]:
+        without_host = final_reference.split("/", 1)[1]
+        if "@" in without_host:
+            repository, reference = without_host.split("@", 1)
+        else:
+            repository, reference = without_host.rsplit(":", 1)
+        return repository, reference
+
     final_receipt = target.expect("GET", f"/api/imports/{import_id}/receipt", 200).json()
     mismatched = [
         item["target_repository"]
         for item in final_receipt.get("artifacts", [])
         if item.get("status") == "VERIFIED"
         and item.get("target_digest")
+        and item.get("final_reference")
         and _inspect_registry(
-            stack.registry, item["target_repository"], item.get("final_reference") or ""
+            stack.registry,
+            *_receipt_repository_reference(item["final_reference"]),
         )
         != item["target_digest"]
     ]
