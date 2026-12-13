@@ -282,6 +282,13 @@ async function startPortal({ contour, port, root, facadePort, staticDir }) {
   const base = `http://127.0.0.1:${port}`
   await waitFor(
     async () => {
+      // Fail fast if the child process already exited instead of waiting the
+      // full timeout on a dead port; surface its captured output.
+      if (child.exitCode !== null) {
+        throw new Error(
+          `${contour} portal exited with code ${child.exitCode}: ${logLines.join('').slice(-2000)}`,
+        )
+      }
       const health = await httpJson(`${base}/api/health`)
       return health.status === 200
     },
