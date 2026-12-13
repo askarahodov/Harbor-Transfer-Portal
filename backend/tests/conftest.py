@@ -9,7 +9,6 @@ import pytest
 
 from app.config import Settings
 
-
 # Per-test watchdog: a hung test must fail fast (with a stack dump) instead of
 # blocking the whole CI job until the runner is cancelled. pytest-timeout is not
 # a dependency here, so this is a dependency-free equivalent. Set
@@ -36,16 +35,19 @@ def pytest_runtest_protocol(item, nextitem):
     def _watchdog() -> None:
         if finished.wait(timeout):
             return
-        # Dump every thread's stack so the hung frame is visible in CI logs, then
-        # hard-exit: a hung worker thread cannot be unwound safely from here, and
-        # pytest would otherwise wait on it forever.
-        faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
-        sys.stderr.write(
-            f"\n[watchdog] test exceeded {timeout:.0f}s and was aborted: "
-            f"{item.nodeid}\n"
-        )
-        sys.stderr.flush()
-        os._exit(3)
+        # A hung test must not block the CI job until the runner is cancelled.
+        # Write the hung test id and a full thread dump straight to fd 2 (the raw
+        # stderr fd, independent of pytest capture) so it always reaches the CI
+        # log, then hard-exit (a stuck worker thread cannot be unwound safely).
+        header = (
+            f"\n[watchdog] test exceeded {timeout:.0f}s and was aborted: {item.nodeid}\n"
+        ).encode()
+        try:
+            os.write(2, header)
+            faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+            sys.stderr.flush()
+        finally:
+            os._exit(3)
 
     thread = threading.Thread(target=_watchdog, name="htp-test-watchdog", daemon=True)
     thread.start()
