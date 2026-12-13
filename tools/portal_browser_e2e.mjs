@@ -423,6 +423,14 @@ function selection({ repository, tag, digest }) {
 // ---------------------------------------------------------------------------
 // Browser assertions
 // ---------------------------------------------------------------------------
+// Playwright is CommonJS: depending on how Node interop surfaces it, `chromium`
+// may be a named export or nested under the CJS `default` export.
+function chromiumFrom(mod) {
+  if (mod && mod.chromium) return mod.chromium
+  if (mod && mod.default && mod.default.chromium) return mod.default.chromium
+  return null
+}
+
 async function loadChromium() {
   // `playwright` is a pinned devDependency of `frontend/package.json`. This file
   // lives under tools/, so a bare `import('playwright')` resolves from tools/
@@ -430,22 +438,28 @@ async function loadChromium() {
   // import its real entry file; fall back to the bare specifier only if that
   // fails (e.g. when tools/ is itself nested under an installed node_modules).
   const packageRoot = process.env.PORTAL_E2E_PACKAGE_ROOT || join(REPO_ROOT, 'frontend')
+  const candidates = []
   try {
     const { createRequire } = await import('node:module')
     const requireFromFrontend = createRequire(join(packageRoot, 'package.json'))
     const entry = requireFromFrontend.resolve('playwright')
-    const mod = await import(pathToFileURL(entry).href)
-    return mod.chromium
-  } catch (error) {
-    try {
-      const mod = await import('playwright')
-      return mod.chromium
-    } catch {
-      throw new Error(
-        `Playwright must be installed (frontend devDependency @playwright/test): ${error.message}`,
-      )
-    }
+    candidates.push(await import(pathToFileURL(entry).href))
+  } catch {
+    // fall through to the bare specifier below
   }
+  try {
+    candidates.push(await import('playwright'))
+  } catch {
+    // ignore; reported below if nothing resolved
+  }
+  for (const mod of candidates) {
+    const chromium = chromiumFrom(mod)
+    if (chromium) return chromium
+  }
+  throw new Error(
+    'Playwright must be installed (frontend devDependency @playwright/test): ' +
+      'could not resolve a chromium export from frontend/node_modules',
+  )
 }
 
 async function uiErrorText(page) {
