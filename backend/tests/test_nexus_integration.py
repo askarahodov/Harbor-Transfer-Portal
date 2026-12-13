@@ -160,6 +160,7 @@ class TestHarborClientWrapper:
     async def test_wraps_harbor_client(self):
         mock_session = MagicMock()
         mock_settings = MagicMock()
+        mock_settings.registry_tool = "skopeo"
         mock_settings.harbor_connect_timeout_seconds = 5.0
         mock_settings.harbor_read_timeout_seconds = 20.0
 
@@ -176,13 +177,13 @@ class TestHarborClientWrapper:
             mock_profile_service.resolve_profile.return_value = mock_resolved
 
             wrapper = _HarborClientWrapper(mock_session, mock_settings, "profile-1")
-            wrapper.client = AsyncMock()
+            wrapper._impl.client = AsyncMock()
 
             mock_image = MagicMock()
             mock_image.repository = "test/repo"
             mock_image.reference = "latest"
 
-            wrapper.client.inspect_image.return_value = MagicMock(
+            wrapper._impl.client.inspect_image.return_value = MagicMock(
                 digest="sha256:abc",
                 media_type="application/vnd.docker.distribution.manifest.v2+json",
                 architecture="amd64",

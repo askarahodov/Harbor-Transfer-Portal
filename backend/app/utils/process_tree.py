@@ -56,6 +56,13 @@ def terminate_process_tree(
     """
     pid = getattr(process, "pid", None)
     if pid is None:
+        # No process group/tree to signal (e.g. a test double without a pid).
+        # Fall back to killing the process object itself so teardown still
+        # terminates it instead of leaving a caller blocked on ``process.wait()``.
+        kill = getattr(process, "kill", None)
+        if callable(kill):
+            kill()
+            return True
         return False
     if sys.platform == "win32":
         return _windows_taskkill_tree(pid)
