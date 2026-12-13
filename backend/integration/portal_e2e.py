@@ -59,7 +59,7 @@ import urllib.error
 import urllib.request
 from collections import Counter
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -1142,11 +1142,15 @@ def run(stack: Stack) -> list[CheckResult]:
         # The operation is genuinely in flight once its worker claimed it and a
         # transport read was attempted (the facade sees the hanging request).
         touched = bool(facade.requests(path="/blobs/")) or any(
-            artifact.get("status") not in {None, "PENDING", "CREATED"}
+            artifact.get("status") not in {None, "PENDING"}
             for artifact in body.get("artifacts", [])
         )
+        # The export lifecycle is CREATED -> VALIDATING -> RUNNING (transport
+        # copy) -> PACKAGING -> ...; there is no COPYING status. A worker that
+        # has claimed the operation and attempted a transport read proves it is
+        # genuinely mid-flight, which is exactly the window we want to restart.
         return (
-            body.get("status") in {"VALIDATING", "COPYING"}
+            body.get("status") in {"VALIDATING", "RUNNING"}
             and bool(body.get("started_at") or body.get("worker_token") or touched)
         )
 
@@ -1585,7 +1589,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         report = {
             "ok": exit_code == 0,
-            "checks": [result.__dict__ for result in (stack.results if stack else [])],
+            "checks": [asdict(result) for result in (stack.results if stack else [])],
         }
         if arguments.report is not None:
             arguments.report.write_text(
