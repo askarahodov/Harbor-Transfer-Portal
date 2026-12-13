@@ -682,11 +682,16 @@ async function run(browser) {
       return text
     }
 
-    // 5a. 429 on the manifest read during preview → typed registry error.
+    // The SPA exact-ref "Проверить" step reads /v2/<repo>/tags/list, while the
+    // preview reads /manifests/; inject the fault on both so the operator sees a
+    // typed registry error whichever request the flow reaches first.
+    const fault = (rule) => [{ ...rule, needle: '/tags/list' }, { ...rule, needle: '/manifests/' }]
+
+    // 5a. 429 on the registry read during inspect/preview → typed registry error.
     facade.clear()
-    facade.set([
-      { mode: 'status', status: 429, needle: '/manifests/', limit: 1000, body: 'toomanyrequests: rate limit exceeded (facade)' },
-    ])
+    facade.set(
+      fault({ mode: 'status', status: 429, limit: 1000, body: 'toomanyrequests: rate limit exceeded (facade)' }),
+    )
     await attemptExportInUi('browser-e2e 429 outage').catch(() => {})
     await wait(500)
     let text = await previewErrorCode()
@@ -696,11 +701,11 @@ async function run(browser) {
       fail('registry_429_is_typed', `no typed 429 in SPA error: ${text.slice(0, 200)}`)
     }
 
-    // 5b. 503 on the manifest read → typed unavailable error.
+    // 5b. 503 on the registry read → typed unavailable error.
     facade.clear()
-    facade.set([
-      { mode: 'status', status: 503, needle: '/manifests/', limit: 1000, body: 'received unexpected HTTP status: 503 (facade)' },
-    ])
+    facade.set(
+      fault({ mode: 'status', status: 503, limit: 1000, body: 'received unexpected HTTP status: 503 (facade)' }),
+    )
     await attemptExportInUi('browser-e2e 503 outage').catch(() => {})
     await wait(500)
     text = await previewErrorCode()
@@ -712,7 +717,7 @@ async function run(browser) {
 
     // 5c. Connection reset → typed network error.
     facade.clear()
-    facade.set([{ mode: 'reset', needle: '/manifests/', limit: 1000 }])
+    facade.set(fault({ mode: 'reset', limit: 1000 }))
     await attemptExportInUi('browser-e2e reset outage').catch(() => {})
     await wait(500)
     text = await previewErrorCode()
