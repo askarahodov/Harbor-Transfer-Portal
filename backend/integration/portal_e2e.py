@@ -669,6 +669,23 @@ class PortalApi:
             )
             self._authenticate(E2E_PASSWORD)
 
+    def login_after_restart(self) -> None:
+        # The Portal database is durable across a process restart, so the
+        # bootstrap "admin" password has already been rotated to E2E_PASSWORD by
+        # the first login. Try the rotated password first; only a fresh/empty
+        # database (must_change_password) needs the bootstrap flow. A transient
+        # login-throttle window during the chaos run is retried with a short
+        # backoff instead of being treated as a hard failure.
+        for attempt in range(6):
+            response = self.client.post(
+                "/api/auth/login", json={"username": "admin", "password": E2E_PASSWORD}
+            )
+            if response.status_code == 200:
+                self.token = str(response.json()["access_token"])
+                return
+            time.sleep(min(1.0 + attempt, 5.0))
+        self.login()
+
     def _authenticate(self, password: str) -> None:
         response = self.client.post(
             "/api/auth/login", json={"username": "admin", "password": password}
@@ -1160,7 +1177,7 @@ def run(stack: Stack) -> list[CheckResult]:
     stack.source.start(stack.jwt_source)
     source.close()
     source = PortalApi(stack.source.api)
-    source.login()
+    source.login_after_restart()
     reconciled = _wait_operation(
         source, midflight_id, {"COMPLETED", "FAILED", "CANCELLED"}, timeout=180
     )
@@ -1204,7 +1221,7 @@ def run(stack: Stack) -> list[CheckResult]:
     stack.target.start(stack.jwt_target)
     target.close()
     target = PortalApi(stack.target.api)
-    target.login()
+    target.login_after_restart()
     replay_plan = target.expect(
         "PUT",
         f"/api/imports/{import_id}/destination-plan",
@@ -1221,7 +1238,7 @@ def run(stack: Stack) -> list[CheckResult]:
     source.start(stack.jwt_source)
     source.close()
     source = PortalApi(stack.source.api)
-    source.login()
+    source.login_after_restart()
     after_restart = source.expect("GET", f"/api/exports/{export_id}/bundle", 200).json()
     stack.check(
         "restart_preserves_export_bundle",
