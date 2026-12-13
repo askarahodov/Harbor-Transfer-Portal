@@ -47,7 +47,7 @@ import { createServer } from 'node:net'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import http from 'node:http'
 import process from 'node:process'
 
@@ -424,16 +424,21 @@ function selection({ repository, tag, digest }) {
 // Browser assertions
 // ---------------------------------------------------------------------------
 async function loadChromium() {
+  // `playwright` is a pinned devDependency of `frontend/package.json`. This file
+  // lives under tools/, so a bare `import('playwright')` resolves from tools/
+  // and fails. Resolve the package directory through frontend/package.json and
+  // import its real entry file; fall back to the bare specifier only if that
+  // fails (e.g. when tools/ is itself nested under an installed node_modules).
+  const packageRoot = process.env.PORTAL_E2E_PACKAGE_ROOT || join(REPO_ROOT, 'frontend')
   try {
-    // `playwright` is a pinned devDependency of `frontend/package.json`. It is
-    // resolved relative to that package root (see PORTAL_E2E_PACKAGE_ROOT), not
-    // through this file's own node_modules lookup chain.
-    const mod = await import('playwright')
+    const { createRequire } = await import('node:module')
+    const requireFromFrontend = createRequire(join(packageRoot, 'package.json'))
+    const entry = requireFromFrontend.resolve('playwright')
+    const mod = await import(pathToFileURL(entry).href)
     return mod.chromium
   } catch (error) {
     try {
-      const packageRoot = process.env.PORTAL_E2E_PACKAGE_ROOT || join(REPO_ROOT, 'frontend')
-      const mod = await import(new URL('playwright', new URL(`file://${join(packageRoot, 'package.json')}`)).href)
+      const mod = await import('playwright')
       return mod.chromium
     } catch {
       throw new Error(
