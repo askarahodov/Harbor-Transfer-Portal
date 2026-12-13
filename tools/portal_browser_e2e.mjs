@@ -634,14 +634,17 @@ async function run(browser) {
     }
 
     // -- 4. Selected profile persists across reload. ----------------------
-    const activeProfileId = await page.evaluate(
-      (key) => window.sessionStorage.getItem(key),
-      PROFILE_KEY,
-    )
     await page.goto(`${source.base}/export`, { waitUntil: 'networkidle' })
     await page.locator('#export-harbor-profile').waitFor({ timeout: 30000 })
     await page.reload({ waitUntil: 'networkidle' })
     await page.locator('#export-harbor-profile').waitFor({ timeout: 30000 })
+    // Read the stored active profile and the selected option AFTER the reload so
+    // the persistence assertion reflects the post-reload state, not a value read
+    // before the export page had a chance to initialise the selector.
+    const activeProfileId = await page.evaluate(
+      (key) => window.sessionStorage.getItem(key),
+      PROFILE_KEY,
+    )
     const selectValue = await page.locator('#export-harbor-profile').inputValue()
     if (activeProfileId === profileId && selectValue === profileId) {
       pass('selected_profile_persisted', `active profile ${profileId} survives reload`)
