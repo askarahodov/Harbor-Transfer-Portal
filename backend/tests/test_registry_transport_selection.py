@@ -311,6 +311,29 @@ async def test_stop_process_tree_is_bounded_on_timeout(tmp_path: Path) -> None:
     assert process.returncode is not None
 
 
+@pytest.mark.asyncio
+async def test_stop_process_tree_escalates_when_child_ignores_graceful_signal(
+    tmp_path: Path,
+) -> None:
+    # Regression: a child that ignores the graceful signal must still be killed
+    # once the escalation window elapses. Previously the hard kill only ran when
+    # the group signal was "delivered", so the process survived and the awaiting
+    # caller blocked forever (the whole pytest run hung).
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import signal,time; signal.signal(signal.SIGINT, signal.SIG_IGN); time.sleep(60)",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
+    )
+    await asyncio.wait_for(
+        stop_process_tree(process, sig=signal.SIGINT, escalate_after=0.2),
+        timeout=20,
+    )
+    assert process.returncode is not None
+
+
 def test_terminate_process_tree_is_noop_without_pid() -> None:
     class _NoPid:
         pid = None

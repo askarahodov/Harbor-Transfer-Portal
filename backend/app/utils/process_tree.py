@@ -73,17 +73,24 @@ async def stop_process_tree(
 
     ``escalate_after`` > 0 first delivers ``sig`` (e.g. ``SIGINT`` for a clean
     regctl abort), waits up to that many seconds, then force-kills the tree.
-    The wait is bounded so cancellation of the caller cannot hang here.
+    The hard kill always runs when the graceful wait does not finish, even if
+    the group signal could not be delivered, so the child can never survive the
+    teardown (and the awaiting caller can never hang). Cancelling the caller is
+    honoured: the tree is force-killed and the cancellation is re-raised.
     """
     if escalate_after > 0 and sys.platform != "win32":
-        delivered = terminate_process_tree(process, sig)
+        terminate_process_tree(process, sig)
         try:
             await asyncio.wait_for(process.wait(), escalate_after)
             return
-        except (TimeoutError, asyncio.CancelledError):
+        except TimeoutError:
             pass
-        if delivered:
+        except asyncio.CancelledError:
             terminate_process_tree(process, hard_sig)
+            with contextlib.suppress(ProcessLookupError):
+                await process.wait()
+            raise
+        terminate_process_tree(process, hard_sig)
     else:
         terminate_process_tree(process, hard_sig)
     with contextlib.suppress(ProcessLookupError):
