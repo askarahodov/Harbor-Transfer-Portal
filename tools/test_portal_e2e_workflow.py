@@ -173,7 +173,7 @@ class PortalApiE2ETests(unittest.TestCase):
         self.assertIn("retry_does_not_resend_successful_artifacts", self.source)
 
     def test_restart_and_drift_and_conflict(self) -> None:
-        self.assertIn("restart_preserves_plan_and_staging", self.source)
+        self.assertIn("restart_preserves_verified_preview", self.source)
         self.assertIn("export_source_changed", self.source)
         self.assertIn("conflict_blocked_without_overwrite", self.source)
         self.assertIn("import_partial_failure_isolated", self.source)
