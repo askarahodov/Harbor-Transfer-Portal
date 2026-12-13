@@ -1236,8 +1236,8 @@ def run(stack: Stack) -> list[CheckResult]:
         f"preview status stable={replay_preview['status'] == preview['status']} "
         f"bundle_sha256 stable={replay_preview['bundle_sha256'] == plan['bundle_sha256']}",
     )
-    source.stop(signal_name="KILL")
-    source.start(stack.jwt_source)
+    stack.source.stop(signal_name="KILL")
+    stack.source.start(stack.jwt_source)
     source.close()
     source = PortalApi(stack.source.api)
     source.login_after_restart()
