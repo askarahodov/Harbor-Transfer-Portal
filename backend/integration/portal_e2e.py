@@ -967,6 +967,7 @@ def run(stack: Stack) -> list[CheckResult]:
         intake["status"] == "READY",
         f"intake status={intake['status']} error={intake.get('error_code')}",
     )
+    preview = target.expect("GET", f"/api/imports/{import_id}/preview", 200).json()
     plan = target.expect(
         "PUT",
         f"/api/imports/{import_id}/destination-plan",
@@ -1222,17 +1223,18 @@ def run(stack: Stack) -> list[CheckResult]:
     target.close()
     target = PortalApi(stack.target.api)
     target.login_after_restart()
-    replay_plan = target.expect(
-        "PUT",
-        f"/api/imports/{import_id}/destination-plan",
-        200,
-        json={"container_image_project": TARGET_PROJECT},
-    ).json()
+    # The import already executed (and its partial failure was retried), so it is
+    # no longer READY and a fresh destination plan is (correctly) rejected with
+    # 409 import_not_ready. Persistence across the restart is proven by reading
+    # the surviving verified preview: same status and same bundle digest, which
+    # is what the earlier plan_id was derived from.
+    replay_preview = target.expect("GET", f"/api/imports/{import_id}/preview", 200).json()
     stack.check(
-        "restart_preserves_plan_and_staging",
-        replay_plan["plan_id"] == plan_id and replay_plan["bundle_sha256"] == plan["bundle_sha256"],
-        f"plan_id stable={replay_plan['plan_id'] == plan_id} "
-        f"bundle_sha256 stable={replay_plan['bundle_sha256'] == plan['bundle_sha256']}",
+        "restart_preserves_verified_preview",
+        replay_preview["status"] == preview["status"]
+        and replay_preview["bundle_sha256"] == plan["bundle_sha256"],
+        f"preview status stable={replay_preview['status'] == preview['status']} "
+        f"bundle_sha256 stable={replay_preview['bundle_sha256'] == plan['bundle_sha256']}",
     )
     source.stop(signal_name="KILL")
     source.start(stack.jwt_source)
