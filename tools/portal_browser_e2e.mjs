@@ -46,13 +46,14 @@ import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, resolve, delimiter } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import http from 'node:http'
 import process from 'node:process'
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const BACKEND = join(REPO_ROOT, 'backend')
+const NATIVE_ENTRY = join(REPO_ROOT, 'deploy', 'native')
 const PYTHON = process.env.PYTHON || 'python3'
 const REGISTRY_TOOL = process.env.REGISTRY_TOOL || 'skopeo'
 const PORTAL_PASSWORD = 'Portal-E2E-2026!rotate'
@@ -263,7 +264,7 @@ async function startPortal({ contour, port, root, facadePort, staticDir }) {
       'uvicorn',
       'portal_main:app',
       '--app-dir',
-      BACKEND,
+      NATIVE_ENTRY,
       '--host',
       '127.0.0.1',
       '--port',
@@ -271,10 +272,15 @@ async function startPortal({ contour, port, root, facadePort, staticDir }) {
       '--log-level',
       'warning',
     ],
-    // Run from the Portal data root (not the backend source tree) so the app
-    // resolves only through --app-dir + PYTHONPATH, exactly like the packaged
-    // launcher starts it from the install directory.
-    { cwd: root, env: { ...env, PYTHONPATH: BACKEND }, stdio: ['ignore', 'pipe', 'pipe'] },
+    // portal_main.py lives in deploy/native/ (copied next to app/ in the portable
+    // bundle), so both the entrypoint dir and the backend source tree must be
+    // importable. Run from the Portal data root (not the backend source tree)
+    // exactly like the packaged launcher starts it from the install directory.
+    {
+      cwd: root,
+      env: { ...env, PYTHONPATH: [NATIVE_ENTRY, BACKEND].join(delimiter) },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
   )
   const logLines = []
   child.stdout.on('data', (d) => logLines.push(String(d)))
