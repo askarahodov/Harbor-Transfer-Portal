@@ -107,6 +107,7 @@ if [ "$DOWNLOAD" = 1 ]; then
   command -v curl >/dev/null 2>&1 || fail 'curl is required for --download'
   printf '==> downloading %s (release %s)\n' "$ASSET" "$RELEASE"
   curl -fL --retry 3 --retry-delay 2 -o "$ARCHIVE.part" "$URL"
+  [ -s "$ARCHIVE.part" ] || fail "download failed or empty: $URL"
   mv "$ARCHIVE.part" "$ARCHIVE"
 elif [ ! -f "$ARCHIVE" ]; then
   fail "runtime archive not found: $ARCHIVE (pass --download or pre-seed --cache-dir)"
@@ -168,15 +169,18 @@ if [ "$PLATFORM" != windows-x86_64 ]; then
   chmod 0755 "$RUNTIME_PY"
 fi
 
-# Prove the interpreter runs without the build host's Python on PATH.
+# Prove the interpreter runs on the build host (each job provisions the runtime
+# for its own OS, so the interpreter is executable here).
 printf '==> interpreter: '
-"$RUNTIME_PY" -c 'import sys; print(sys.executable, sys.version.split()[0])'
+"$RUNTIME_PY" -c 'import sys; print(sys.executable, sys.version.split()[0])' \
+  || fail "provisioned interpreter does not run: $RUNTIME_PY"
 
 if [ -n "$REQUIREMENTS" ]; then
   [ -f "$REQUIREMENTS" ] || fail "requirements file not found: $REQUIREMENTS"
   SITE_TARGET=$("$RUNTIME_PY" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
   "$RUNTIME_PY" -m pip install --quiet --no-cache-dir --target "$SITE_TARGET" \
-    --only-binary=:all: --no-deps -r "$REQUIREMENTS" >/dev/null
+    --only-binary=:all: --no-deps -r "$REQUIREMENTS" \
+    || fail "pip install of runtime requirements failed for $PLATFORM"
   "$RUNTIME_PY" -c 'import fastapi, uvicorn' >/dev/null \
     || fail 'embedded runtime cannot import fastapi/uvicorn after installing requirements'
   printf '==> installed runtime requirements into %s\n' "$SITE_TARGET"
