@@ -237,7 +237,10 @@ function portalEnv({ contour, root, facadePort, staticDir }) {
     REGISTRY_RETRY_BASE_DELAY_SECONDS: '0.2',
     REGISTRY_RETRY_MAX_DELAY_SECONDS: '0.5',
     REGISTRY_RETRY_BUDGET_SECONDS: '5',
-    SKOPEO_TIMEOUT_SECONDS: '20',
+    // Keep a registry fault classified well within the SPA's 15s axios
+    // timeout, so the preview returns a typed error instead of the browser
+    // aborting the request and surfacing a generic request_failed.
+    SKOPEO_TIMEOUT_SECONDS: '8',
     OPERATION_DISK_RESERVE_BYTES: '0',
     STORAGE_CLEANUP_INTERVAL_SECONDS: '3600',
     HTP_STATIC_DIR: staticDir,
@@ -942,7 +945,7 @@ async function run(browser) {
           })
           const state = status.body?.status
           if (state && seenStates[seenStates.length - 1] !== state) seenStates.push(state)
-          return state === 'VALIDATING' || state === 'COPYING' || state === 'PENDING' || state === 'CREATED'
+          return ['CREATED', 'PENDING', 'VALIDATING', 'RUNNING', 'COPYING'].includes(state)
         },
         { timeout: 60000, label: 'export to start running' },
       ).catch(() => false)
