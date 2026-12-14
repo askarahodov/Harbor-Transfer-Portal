@@ -25,6 +25,23 @@ set -eu
 PORT=${HTP_PORT:-8000}
 FORMAT=${HTP_PKG_FORMAT:?HTP_PKG_FORMAT must be deb or rpm}
 UPGRADE_PKG=${HTP_PKG_UPGRADE:?HTP_PKG_UPGRADE is required}
+# The caller may pass a glob (the file name embeds the version); resolve it to
+# exactly one file and fail loudly if it is ambiguous or missing.
+case "$UPGRADE_PKG" in
+  *'*'*)
+    # shellcheck disable=SC2086 # intentional glob expansion
+    set -- $UPGRADE_PKG
+    [ "$#" -eq 1 ] || {
+      echo "HTP_PKG_UPGRADE matched $# files, expected exactly 1: $UPGRADE_PKG" >&2
+      exit 1
+    }
+    UPGRADE_PKG=$1
+    ;;
+esac
+[ -f "$UPGRADE_PKG" ] || {
+  echo "HTP_PKG_UPGRADE does not exist: $UPGRADE_PKG" >&2
+  exit 1
+}
 REMOVE=${HTP_PKG_REMOVE:-1}
 DATA_DIR=${HTP_DATA_DIR:-/var/lib/harbor-transfer-portal}
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

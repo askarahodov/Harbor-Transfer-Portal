@@ -118,7 +118,8 @@ def test_native_bundle_moves_image_and_helm_chart(tmp_path: Path) -> None:
         headers = _auth(client)
         preview = client.post("/api/exports/preview", json=selection, headers=headers)
         assert preview.status_code == 200, preview.text
-        assert {row["kind"]: row["source_digest"] for row in preview.json()["artifacts"]} == expected
+        observed = {row["kind"]: row["source_digest"] for row in preview.json()["artifacts"]}
+        assert observed == expected
 
         started = client.post("/api/exports", json=selection, headers=headers)
         assert started.status_code == 202, started.text

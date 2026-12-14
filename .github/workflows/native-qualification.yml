@@ -628,7 +628,10 @@ jobs:
       - name: Install DEB on the runner and run the full lifecycle
         env:
           HTP_PKG_FORMAT: deb
-          HTP_PKG_UPGRADE: ${{ runner.temp }}/packages/next/harbor-transfer-portal_{{ steps.packages.outputs.upgrade }}_amd64.deb
+          # Resolve the next-version package by glob: GitHub does not expand
+          # `${{ }}` inside a partially quoted YAML scalar the way it looks, and
+          # the file name embeds the version, so a glob is exact and robust.
+          HTP_PKG_UPGRADE: ${{ runner.temp }}/packages/next/harbor-transfer-portal_*_amd64.deb
           HTP_PKG_REMOVE: "1"
         run: |
           set -eu
