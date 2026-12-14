@@ -5,7 +5,7 @@
 # no system Python, no Nginx, no admin rights. Everything the portal needs is
 # embedded next to this script:
 #
-#   python/venv/bin/python   embedded runtime + backend dependencies
+#   python/runtime/bin/python3.12   embedded CPython (python-build-standalone)
 #   app/                     backend + static frontend
 #   bin/regctl, bin/helm     transfer tooling (pinned, verified by manifest)
 #   data/                    SQLite, bundles, logs, secrets (created on first run)
@@ -70,7 +70,7 @@ PY
 }
 
 find_python() {
-  for candidate in "$BASE/python/runtime/bin/python3" "$BASE/python/venv/bin/python" "$BASE/python/bin/python3"; do
+  for candidate in "$BASE/python/runtime/bin/python3.12" "$BASE/python/runtime/bin/python3" "$BASE/python/runtime/bin/python"; do
     if [ -x "$candidate" ]; then
       printf '%s\n' "$candidate"
       return 0
@@ -180,7 +180,7 @@ if [ "$action" = stop ]; then
   exit 0
 fi
 
-PY=$(find_python) || fail 'embedded Python runtime not found under python/ (bundle built with --skip-runtime?)'
+PY=$(find_python) || fail 'embedded Python runtime not found under python/runtime (invalid bundle)'
 export PY
 export PYTHONDONTWRITEBYTECODE=1
 

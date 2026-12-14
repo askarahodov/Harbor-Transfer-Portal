@@ -31,8 +31,8 @@
 %global __os_install_post %{nil}
 %global debug_package %{nil}
 # The bundle is a portable tree copied into /opt; rpm must not derive runtime
-# dependencies from it (the embedded Python and its libs are private, and a
-# Python venv records absolute interpreter paths as file deps).
+# dependencies from it (the embedded python-build-standalone CPython and its
+# private libs are self-contained and must never be satisfied by system RPMs).
 %global __requires_exclude_from ^%{app_root}/.*$
 # Service unit template ships alongside the bundle (see deploy/native/optional/deb).
 %{!?service_unit:%global service_unit %{_bundle_dir}/../deb/systemd/harbor-transfer-portal.service}

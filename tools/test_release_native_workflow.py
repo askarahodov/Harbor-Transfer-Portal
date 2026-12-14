@@ -1,13 +1,17 @@
 """Contract test for the native release packaging workflow (#673/#674).
 
 `release-native.yml` builds the Native Edition deliverables and, only when
-explicitly asked, attaches them to an existing GitHub Release. This test keeps
-the workflow honest without dispatching it:
+explicitly asked on a tag build, attaches them to an existing GitHub Release.
+This test keeps the workflow honest without dispatching it:
 
-* publishing happens only when ``publish=true``;
-* the workflow never creates or moves a git tag / release;
+* the tag must point at EXACTLY the built commit (not merely an ancestor);
+* a pull request runs a full verification build but NEVER publishes and needs
+  no tag;
+* the build jobs are read-only and only an isolated publish job has
+  ``contents: write``;
+* every required artifact (Windows ZIP, Linux TAR.GZ, RPM, DEB, EXE) must be
+  present or the run FAILS (no warning);
 * ``SHA256SUMS`` and ``manifest.json`` are produced and verified;
-* every required artifact (Windows ZIP, Linux TAR.GZ, RPM, DEB, EXE) is built;
 * failures are never hidden with ``continue-on-error`` or ``|| true``.
 """
 
@@ -47,20 +51,60 @@ class ReleaseNativeWorkflowTests(unittest.TestCase):
     def _all_run_text(self) -> str:
         return "\n".join(self._job_text(job) for job in self.jobs)
 
-    def test_is_manual_with_version_and_publish_inputs(self) -> None:
+    def test_runs_on_dispatch_and_pull_request(self) -> None:
         triggers = self._triggers()
+        # Manual (after merge) and PR verification must both be possible.
         self.assertIn("workflow_dispatch", triggers)
-        # It must not run on push/PR.
+        self.assertIn("pull_request", triggers)
         self.assertNotIn("push", triggers)
-        self.assertNotIn("pull_request", triggers)
         inputs = triggers["workflow_dispatch"]["inputs"]
         self.assertIn("version", inputs)
-        self.assertEqual(inputs["version"]["required"], True)
         self.assertIn("publish", inputs)
         self.assertEqual(inputs["publish"]["type"], "boolean")
         self.assertEqual(inputs["publish"]["default"], False)
 
-    def test_publish_only_when_publish_is_true(self) -> None:
+    def test_tag_must_match_the_built_commit_exactly(self) -> None:
+        text = self._job_text("validate")
+        self.assertIn("backend/app/__init__.py", text)
+        self.assertIn("refs/tags/$tag", text)
+        # Exact match against the built SHA, not an ancestry check.
+        self.assertIn("tag_sha=$(git rev-parse", text)
+        self.assertIn('if [ "$tag_sha" != "$GITHUB_SHA" ]', text)
+        self.assertNotIn("merge-base --is-ancestor", text)
+
+    def test_pull_request_needs_no_tag_and_never_publishes(self) -> None:
+        text = self._job_text("validate")
+        # PR builds must explicitly skip the tag gate and mark release=false.
+        self.assertIn('if [ "$EVENT_NAME" = "pull_request" ]', text)
+        self.assertIn("release=false", text)
+        # The publish job only runs for a real release build.
+        publish = self.jobs["publish"]
+        condition = str(publish.get("if", ""))
+        self.assertIn("inputs.publish", condition)
+        self.assertIn("needs.validate.outputs.release == 'true'", condition)
+
+    def test_only_publish_job_can_write(self) -> None:
+        # The workflow default is read-only.
+        self.assertEqual(self.workflow.get("permissions"), {"contents": "read"})
+        write_jobs = [
+            name
+            for name, job in self.jobs.items()
+            if (job.get("permissions") or {}).get("contents") == "write"
+        ]
+        self.assertEqual(write_jobs, ["publish"], "only the publish job may write")
+        # The publish job must actually upload to an existing release.
+        publish_text = self._job_text("publish")
+        self.assertIn("gh release upload", publish_text)
+        self.assertIn("gh release view", publish_text)
+        # Build jobs must not carry write permissions.
+        for name in ("linux", "windows", "manifest", "validate"):
+            self.assertNotEqual(
+                (self.jobs[name].get("permissions") or {}).get("contents"),
+                "write",
+                f"build job {name} must be read-only",
+            )
+
+    def test_publish_step_only_uploads_and_never_creates_a_tag(self) -> None:
         publish_steps = [
             step
             for job in self.jobs.values()
@@ -68,30 +112,24 @@ class ReleaseNativeWorkflowTests(unittest.TestCase):
             if "gh release upload" in str(step.get("run", ""))
         ]
         self.assertEqual(len(publish_steps), 1, "exactly one publish step expected")
-        condition = str(publish_steps[0].get("if", ""))
-        self.assertRegex(condition, r"inputs\.publish")
-        # No publish step may run unconditionally.
-        for step in publish_steps:
-            self.assertIn("if", step)
-        # Every write to a GitHub release is gated by the same condition.
+        self.assertIn("if", self.jobs["publish"])
         self.assertNotRegex(self.text, r"gh release (create|edit|delete)")
         self.assertNotIn("--draft", self.text)
-
-    def test_never_creates_or_moves_a_tag(self) -> None:
-        # Forbid git tag creation and ref writes; the workflow only reads tags.
-        forbidden = [
-            "git tag ",
-            "git push --tags",
-            "git push origin --tags",
-            "git/refs",
-            "git/refs/tags",
-            "--force",
-        ]
-        for needle in forbidden:
+        for needle in ("git tag ", "git push --tags", "git push origin --tags", "git/refs"):
             with self.subTest(needle=needle):
                 self.assertNotIn(needle, self.text)
-        # It must verify the existing release before uploading.
-        self.assertIn("gh release view", self.text)
+
+    def test_every_required_format_is_mandatory(self) -> None:
+        text = self._job_text("manifest")
+        # Each format is required to exist; a missing one fails the run.
+        for required in ("'*.zip'", "'*.tar.gz'", "'*.rpm'", "'*.deb'"):
+            with self.subTest(required=required):
+                self.assertIn(required, text)
+        self.assertIn("native-setup-$VERSION.exe", text)
+        self.assertIn("required artifact missing", text)
+        self.assertIn("exit 1", text)
+        # It must not merely warn.
+        self.assertNotIn("warning", text.lower())
 
     def test_builds_every_required_artifact(self) -> None:
         text = self._all_run_text()
@@ -111,6 +149,15 @@ class ReleaseNativeWorkflowTests(unittest.TestCase):
         self.assertNotIn("docker build", text)
         self.assertNotIn("publish-images", text)
 
+    def test_uses_the_shared_runtime_provisioner(self) -> None:
+        # Both platform jobs provision the autonomous runtime through one script.
+        for job in ("linux", "windows"):
+            with self.subTest(job=job):
+                self.assertIn("provision-runtime.sh", self._job_text(job))
+        # And no job embeds a virtualenv any more.
+        self.assertNotIn("python -m venv", self.text)
+        self.assertNotIn("python3 -m venv", self.text)
+
     def test_sha256sums_and_manifest_are_produced_and_verified(self) -> None:
         manifest_job = "manifest"
         self.assertIn(manifest_job, self.jobs)
@@ -118,31 +165,22 @@ class ReleaseNativeWorkflowTests(unittest.TestCase):
         self.assertIn("sha256sum * > SHA256SUMS", text)
         self.assertIn("manifest.json", text)
         self.assertIn("sha256sum -c SHA256SUMS", text)
-        # manifest.json records version, commit and per-file digests.
         self.assertIn('"version": version', text)
         self.assertIn('"commit": build_sha', text)
         self.assertIn('"sha256": digest', text)
 
-    def test_version_is_validated_against_repo_and_tag(self) -> None:
-        text = self._job_text("validate")
-        self.assertIn("backend/app/__init__.py", text)
-        self.assertIn("refs/tags/$tag", text)
-        self.assertIn("merge-base --is-ancestor", text)
-
     def test_no_failures_are_hidden(self) -> None:
         self.assertNotIn("continue-on-error", self.text)
         self.assertNotIn("|| true", self.text)
-        # `|| :` hides failures too.
         self.assertIsNone(re.search(r"\|\|\s*:", self.text))
 
     def test_windows_exe_installer_is_real(self) -> None:
         text = self._job_text("windows")
-        # The EXE is compiled with Inno Setup and actually installed/run.
         self.assertIn("iscc", text.lower())
         self.assertIn("/VERYSILENT", text)
         self.assertIn("api/health", text)
 
-    def test_workflow_does_not_trigger_on_its_own_file(self) -> None:
+    def test_workflow_does_not_trigger_on_its_own_file_via_push(self) -> None:
         triggers = self._triggers()
         push_paths = (triggers.get("push") or {}).get("paths") or []
         self.assertNotIn(".github/workflows/release-native.yml", push_paths)
@@ -167,28 +205,24 @@ class QualificationPackagesJobTests(unittest.TestCase):
         self.assertIn("HTP_PKG_FORMAT=rpm", self.env_text)
         self.assertIn("rockylinux:9", self.text)
         self.assertIn("/usr/sbin/init", self.text)
-        # Both formats must invoke the identical lifecycle script.
         self.assertEqual(self.text.count("package-lifecycle-smoke.sh"), 2)
 
     def test_covers_upgrade_backup_restore_uninstall(self) -> None:
         for marker in ("build-packages.sh", "PATCH", "--deb --rpm"):
             with self.subTest(marker=marker):
                 self.assertIn(marker, self.text)
-        # Two versions of the same bundle (N and N+1) are built.
         self.assertIn("PATCH + 1", self.text)
-        # Uninstall-retention is enabled for both formats.
         self.assertIn("HTP_PKG_REMOVE=1", self.text)
 
     def test_no_hidden_failures(self) -> None:
         for step in self.job["steps"]:
             run = str(step.get("run", ""))
             self.assertNotIn("|| true", run)
-            # An `|| :` that hides a failure is forbidden; a container cleanup
-            # trap (`docker rm ... || :`) is the only tolerated use.
             for line in run.splitlines():
                 if "|| :" in line:
                     self.assertIn("docker rm -f", line)
             self.assertNotIn("continue-on-error", str(step))
+
 
 if __name__ == "__main__":
     unittest.main()

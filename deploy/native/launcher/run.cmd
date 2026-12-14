@@ -49,7 +49,7 @@ set "PY="
 if exist "%~dp0python\runtime\Scripts\python.exe" set "PY=%~dp0python\runtime\Scripts\python.exe"
 if not defined PY if exist "%~dp0python\runtime\python.exe" set "PY=%~dp0python\runtime\python.exe"
 if not defined PY (
-  echo ERROR: embedded Python runtime not found under python\ ^(bundle built with --skip-runtime?^)
+  echo ERROR: embedded Python runtime not found under python\runtime ^(invalid bundle^)
   exit /b 2
 )
 exit /b 0

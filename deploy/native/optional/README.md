@@ -41,8 +41,12 @@ The launcher honours `HTP_DATA_DIR`; the systemd unit sets it to
 ## Build locally (opt-in)
 
 ```sh
+# Provision the autonomous CPython (python-build-standalone, pinned in
+# deploy/native/runtime-pins.json), then embed it. A virtualenv is rejected.
+deploy/native/provision-runtime.sh --platform linux-x86_64 \
+  --out build/runtime-dir --requirements backend/requirements-runtime.lock --download
 deploy/native/build-portable.sh --platform linux-x86_64 \
-  --python-runtime <runtime-dir> --archive tar.gz --out dist/native
+  --python-runtime-dir build/runtime-dir --archive tar.gz --out dist/native
 deploy/native/optional/build-packages.sh \
   --portable dist/native/harbor-transfer-portal-native-linux-x86_64.tar.gz \
   --version 2.0.1 --out dist/packages --deb --rpm
