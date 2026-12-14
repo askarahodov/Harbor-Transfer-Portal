@@ -611,9 +611,18 @@ jobs:
           # (rpm2cpio emits members with or without a leading "./").
           unit_root="$RUNNER_TEMP/rpm-payload"
           rm -rf "$unit_root"; mkdir -p "$unit_root"
-          ( cd "$unit_root" && rpm2cpio "$base_rpm" | cpio -i --quiet 2>/dev/null )
-          unit_file="$unit_root/usr/lib/systemd/system/harbor-transfer-portal.service"
-          test -f "$unit_file"
+          # cpio -i can abort on the %ghost /var/lib entry or file modes; extract
+          # only the unit member with --to-stdout, trying both member prefixes.
+          unit_file="$unit_root/harbor-transfer-portal.service"
+          extracted=0
+          for member in "usr/lib/systemd/system/harbor-transfer-portal.service" \
+                        "./usr/lib/systemd/system/harbor-transfer-portal.service"; do
+            if rpm2cpio "$base_rpm" | cpio -i --to-stdout "$member" > "$unit_file" 2>/dev/null && [ -s "$unit_file" ]; then
+              extracted=1
+              break
+            fi
+          done
+          test "$extracted" = 1
           grep -q '/var/lib/harbor-transfer-portal' "$unit_file"
 
       - name: Install DEB on the runner and run the full lifecycle
