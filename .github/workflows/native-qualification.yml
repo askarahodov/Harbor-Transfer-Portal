@@ -272,27 +272,43 @@ jobs:
       - name: Remove every Python interpreter from the machine
         run: |
           $ErrorActionPreference = 'Stop'
-          # Physically delete the runner's Python: uninstall registered Python,
-          # then remove the remaining tool-cache and Program Files trees.
+          # 1) The runner tool-cache Python (the real interpreter used to build).
           Get-ChildItem -Path "C:\hostedtoolcache\windows" -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like 'Python' } |
             ForEach-Object { Remove-Item -Recurse -Force $_.FullName }
+          # 2) Program Files / per-user installs.
           foreach ($root in @("$env:ProgramFiles\Python*", "$env:LOCALAPPDATA\Programs\Python", "C:\Python*")) {
             Get-Item $root -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -Recurse -Force $_.FullName }
           }
-          # Drop every Python directory from PATH.
-          $env:PATH = (($env:PATH -split ';') | Where-Object { $_ -notmatch 'python' }) -join ';'
+          # 3) The Windows App Execution Aliases (python.exe/python3.exe) and the
+          #    py launcher are 0-byte Store redirectors, not interpreters, but they
+          #    must go so nothing named python resolves.
+          foreach ($alias in @(
+            "$env:LOCALAPPDATA\Microsoft\WindowsApps\python.exe",
+            "$env:LOCALAPPDATA\Microsoft\WindowsApps\python3.exe",
+            "$env:LOCALAPPDATA\Microsoft\WindowsApps\python3.12.exe",
+            "C:\Windows\py.exe",
+            "C:\Windows\pyw.exe"
+          )) {
+            if (Test-Path $alias) { Remove-Item -Force $alias -ErrorAction SilentlyContinue }
+          }
+          # 4) Drop every Python/Alias directory from PATH for this process.
+          $env:PATH = (($env:PATH -split ';') | Where-Object { $_ -notmatch 'python|WindowsApps' }) -join ';'
           [Environment]::SetEnvironmentVariable('PATH', $env:PATH, 'Process')
 
       - name: Prove python is physically gone
         run: |
           $ErrorActionPreference = 'Stop'
+          # No command named python/python3/py may resolve at all.
           $found = Get-Command python, python3, py -ErrorAction SilentlyContinue
-          if ($found) { throw "a system Python still resolves: $($found.Source)" }
+          if ($found) { throw "a Python alias still resolves: $($found.Source -join ', ')" }
+          # No real interpreter binary may remain anywhere on disk (ignore the
+          # not-yet-unpacked artifact under the runner temp).
           $onDisk = Get-ChildItem -Path C:\ -Recurse -Filter python.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notlike "$env:RUNNER_TEMP*" } |
             Select-Object -First 1
           if ($onDisk) { throw "python.exe still on disk: $($onDisk.FullName)" }
-          Write-Host 'confirmed: no python.exe on PATH or on disk'
+          Write-Host 'confirmed: no python resolves and no python.exe remains on disk'
 
       - uses: actions/download-artifact@v4
         with:
@@ -389,6 +405,11 @@ jobs:
             --out "$RUNNER_TEMP/runtime-dir" \
             --requirements backend/requirements-runtime.lock \
             --download
+          # The acceptance driver is a pytest module; add only the test harness
+          # on top of the embedded runtime (no system Python is used to run the
+          # actual transfer).
+          "$RUNNER_TEMP/runtime-dir/bin/python3.12" -m pip install --quiet \
+            --only-binary=:all: pytest pytest-asyncio
 
       - name: Start isolated Nexus (pre-OCI Docker v2 + classic Helm) and proxies
         run: |
