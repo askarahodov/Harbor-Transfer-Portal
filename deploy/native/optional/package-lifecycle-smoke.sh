@@ -220,7 +220,7 @@ systemctl is-active --quiet harbor-transfer-portal
 # Data must survive: DB exists, the profile created before the upgrade is still
 # there, and the JWT secret is unchanged.
 TOKEN=$(login_token)
-api GET /api/settings/harbor/profiles "$TOKEN" | grep -q '"lifecycle-profile"' \
+api GET /api/settings/harbor/profiles "" "$TOKEN" | grep -q '"lifecycle-profile"' \
   || { echo 'profile lost after upgrade' >&2; exit 1; }
 test -f "$DATA_DIR/database/harbor-transfer-portal.db"
 test -s "$DATA_DIR/secrets/jwt-secret"
@@ -239,7 +239,7 @@ sh "$RESTORE_SCRIPT" restore "$BACKUP" "$DATA_DIR" --force
 systemctl start harbor-transfer-portal
 wait_health
 TOKEN=$(login_token)
-api GET /api/settings/harbor/profiles "$TOKEN" | grep -q '"lifecycle-profile"' \
+api GET /api/settings/harbor/profiles "" "$TOKEN" | grep -q '"lifecycle-profile"' \
   || { echo 'profile lost after restore' >&2; exit 1; }
 
 # --- 9. stop / uninstall keeps user data -----------------------------------
