@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pre-commit / pre-push guard (#672).
+# Pre-commit / pre-push guard (#674).
 #
 # The 2.0.0 incident happened because a feature worktree ended up on `main`
 # and pushed release commits there. This script makes that state impossible to

@@ -20,7 +20,12 @@ Harbor Transfer Portal обеспечивает **офлайн** перенос 
 
 - никогда не выполнять `git checkout main` / `git switch main` / `git reset` на `main` внутри feature-worktree;
 - перед каждым `commit`/`push` проверять `pwd`, `git branch --show-current` и `git rev-parse --short HEAD`;
-- запускать `tools/preflight_git_state.sh --expect <branch>` — он отказывается работать на `main` и при наличии gitlink;
+- **перед каждым commit и push обязательно** запускать
+  `tools/preflight_git_state.sh --expect <branch> [--worktree <abs-path>] [--dest refs/heads/<branch>]` —
+  он отказывается работать на `main`, при detached HEAD, в чужом worktree, при gitlink и при push не в свою ветку;
+- агентам и подагентам запрещены `git worktree remove|prune|add`, `git checkout main`, `git switch main` и
+  `git push` в `main` — это закреплено в `.kilo/kilo.jsonc` (permission deny), чтобы worktree сабагента
+  нельзя было случайно удалить и потерять его работу;
 - не допускать вложенных worktree внутри дерева репозитория и случайных gitlink (`tools/test_no_nested_gitlinks.py`);
 - пушить только свою ветку; прямое обновление `main` запрещено (branch protection);
 - настройки branch protection самостоятельно не менять — только предлагать изменения владельцу.

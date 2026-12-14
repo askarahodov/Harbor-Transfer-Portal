@@ -1,4 +1,4 @@
-"""Regression tests for the git preflight guard (#672)."""
+"""Regression tests for the git preflight guard (#674)."""
 
 from __future__ import annotations
 

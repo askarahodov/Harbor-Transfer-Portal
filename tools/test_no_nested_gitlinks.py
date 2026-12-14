@@ -1,4 +1,4 @@
-"""Guard against accidental nested repositories / gitlinks (#672).
+"""Guard against accidental nested repositories / gitlinks (#674).
 
 A previous incident pushed a nested worktree (`main/`) into the repository as a
 gitlink (mode 160000), which makes clones incomplete and hides the real files.
