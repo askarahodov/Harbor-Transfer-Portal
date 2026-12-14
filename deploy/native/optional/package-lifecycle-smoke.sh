@@ -111,7 +111,27 @@ json_field() {
 ADMIN_PASSWORD=admin
 
 login_token() {
-  api POST /api/auth/login "{\"username\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}" | json_field access_token
+  # Retry briefly: right after an upgrade the service may still be applying
+  # migrations, so a login can transiently fail. Surface the body on failure.
+  attempt=0
+  while :; do
+    body=$(api POST /api/auth/login "{\"username\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}" 2>/dev/null || true)
+    token=$(printf '%s' "$body" | python3 -c 'import json,sys
+try:
+    print(json.load(sys.stdin).get("access_token",""))
+except Exception:
+    print("")' 2>/dev/null || true)
+    if [ -n "$token" ]; then
+      printf '%s\n' "$token"
+      return 0
+    fi
+    attempt=$((attempt + 1))
+    if [ "$attempt" -ge 10 ]; then
+      echo "login failed after $attempt attempts: $body" >&2
+      return 1
+    fi
+    sleep 2
+  done
 }
 
 # The first-run admin is created with must_change_password=true, which makes
