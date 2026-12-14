@@ -274,7 +274,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           # 1) The runner tool-cache Python (the real interpreter used to build).
           Get-ChildItem -Path "C:\hostedtoolcache\windows" -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -like 'Python' } |
+            Where-Object { $_.Name -like 'Python' -or $_.Name -like 'PyPy' } |
             ForEach-Object { Remove-Item -Recurse -Force $_.FullName }
           # 2) Program Files / per-user installs.
           foreach ($root in @("$env:ProgramFiles\Python*", "$env:LOCALAPPDATA\Programs\Python", "C:\Python*")) {
@@ -423,8 +423,7 @@ jobs:
             -e INSTALL4J_ADD_VM_PARAMS="-Xms512m -Xmx2g -XX:MaxDirectMemorySize=1g" \
             "sonatype/nexus3:3.69.0"
           trap 'docker rm -f htp-nexus-tls-proxy 2>/dev/null || true; docker rm -f htp-nexus-e2e 2>/dev/null || true' EXIT
-          HTP_NEXUS_E2E_PASSWORD_FILE=/tmp/htp-nexus-admin-password \
-            python3 tools/nexus_e2e_setup.py --password-file /tmp/htp-nexus-admin-password
+          python3 tools/nexus_e2e_setup.py --password-file /tmp/htp-nexus-admin-password
           tls_dir=/tmp/htp-nexus-e2e-tls
           mkdir -p "$tls_dir"
           openssl req -x509 -newkey rsa:2048 -sha256 -days 1 -nodes \
@@ -448,10 +447,40 @@ jobs:
             -v "${tls_dir}/server.crt:/certs/server.crt:ro" \
             -v "${tls_dir}/server.key:/certs/server.key:ro" \
             nginx:1.27.5-alpine
-          for i in $(seq 1 30); do
-            if curl -sk https://127.0.0.1:8444/service/rest/v1/status >/dev/null; then break; fi
+          # skopeo seeds the Docker v2 repository directly on 127.0.0.1:8082;
+          # wait until it answers the auth challenge (401) or 200 before testing.
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8082/v2/ || true)
+            if [ "$code" = "401" ] || [ "$code" = "200" ]; then
+              echo "Docker v2 registry on 8082 ready (HTTP $code)"
+              break
+            fi
+            if [ "$i" = "60" ]; then
+              echo "Docker v2 registry on 8082 did not become ready (last HTTP $code)" >&2
+              exit 1
+            fi
             sleep 1
           done
+
+      - name: Verify skopeo can authenticate to the seeded Docker v2 registry
+        run: |
+          set -euo pipefail
+          password=$(cat /tmp/htp-nexus-admin-password)
+          auth=$(printf 'admin:%s' "$password" | base64 -w0)
+          authfile=$(mktemp)
+          printf '{"auths":{"127.0.0.1:8082":{"auth":"%s"}}}' "$auth" > "$authfile"
+          chmod 600 "$authfile"
+          # A failed inspect prints skopeo's stderr, unlike the in-test seed.
+          skopeo inspect --authfile "$authfile" --tls-verify=false \
+            docker://127.0.0.1:8082/htp-e2e/not-present:1.0.0 2>&1 | head -5 || true
+          # The repository must answer (even 'not found' proves auth works).
+          if ! skopeo list-tags --authfile "$authfile" --tls-verify=false \
+               docker://127.0.0.1:8082/htp-e2e/source >/dev/null 2>"$RUNNER_TEMP/skopeo.err"; then
+            cat "$RUNNER_TEMP/skopeo.err" >&2
+            # An empty/absent repository is fine; only auth/connection errors fail.
+            grep -qiE 'unauthorized|connection refused|no such host|tls' "$RUNNER_TEMP/skopeo.err" && exit 1
+          fi
+          echo "skopeo can authenticate to 127.0.0.1:8082"
 
       - name: Transfer a real image and a real Helm chart via the Native Portal API
         env:
