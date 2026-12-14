@@ -605,12 +605,16 @@ jobs:
           rpm -qp --qf '%{VERSION}' "$base_rpm" | grep -qx "${{ steps.packages.outputs.base }}"
           # Exactly the systemd unit path (a bare `grep ...service$` could also
           # match a multi-line set of symlinks, corrupting the cpio argument).
-          unit=$(grep -m1 '^/usr/lib/systemd/system/harbor-transfer-portal.service$' "$RUNNER_TEMP/rpm-list.txt")
-          test -n "$unit"
-          # RPM cpio members are stored as "./usr/lib/..."; match that form.
-          rpm2cpio "$base_rpm" | cpio -i --to-stdout "./${unit#/}" > "$RUNNER_TEMP/unit.txt" 2>/dev/null
-          test -s "$RUNNER_TEMP/unit.txt"
-          grep -q '/var/lib/harbor-transfer-portal' "$RUNNER_TEMP/unit.txt"
+          grep -q '^/usr/lib/systemd/system/harbor-transfer-portal.service$' "$RUNNER_TEMP/rpm-list.txt"
+          # Extract the whole payload into a temp dir, then read the unit by its
+          # real path. This avoids depending on the exact cpio member prefix
+          # (rpm2cpio emits members with or without a leading "./").
+          unit_root="$RUNNER_TEMP/rpm-payload"
+          rm -rf "$unit_root"; mkdir -p "$unit_root"
+          ( cd "$unit_root" && rpm2cpio "$base_rpm" | cpio -i --quiet 2>/dev/null )
+          unit_file="$unit_root/usr/lib/systemd/system/harbor-transfer-portal.service"
+          test -f "$unit_file"
+          grep -q '/var/lib/harbor-transfer-portal' "$unit_file"
 
       - name: Install DEB on the runner and run the full lifecycle
         env:
