@@ -570,11 +570,17 @@ async function run(browser) {
       if (response.request().method() !== 'POST') return
       let body = ''
       try {
-        body = (await response.text()).slice(0, 200)
+        body = (await response.text()).slice(0, 400)
       } catch {
         body = '<unreadable>'
       }
-      apiOutcomes.push({ url: url.replace(/^https?:\/\/[^/]+/, ''), status: response.status(), body })
+      const ct = response.headers()['content-type'] || ''
+      apiOutcomes.push({
+        url: url.replace(/^https?:\/\/[^/]+/, ''),
+        status: response.status(),
+        ct,
+        body,
+      })
     })
 
     // -- 1. Stale JWT injected exactly once (explicit flag). ----------------
@@ -778,7 +784,7 @@ async function run(browser) {
       const text = await previewErrorCode()
       const outcomes =
         `previewDisabled=${preState.disabled} summary="${preState.summary}" :: ` +
-        apiOutcomes.map((o) => `${o.status} ${o.url} ${o.body}`).join(' | ')
+        apiOutcomes.map((o) => `${o.status} [${o.ct}] ${o.url} ${o.body}`).join(' | ')
       return { text, outcomes }
     }
 
@@ -927,6 +933,7 @@ async function run(browser) {
     })
     const runningId = runningExport.body?.operation_id
     let reachedRunning = false
+    const seenStates = []
     if (runningId) {
       reachedRunning = await waitFor(
         async () => {
@@ -934,6 +941,7 @@ async function run(browser) {
             headers: { authorization: `Bearer ${token}` },
           })
           const state = status.body?.status
+          if (state && seenStates[seenStates.length - 1] !== state) seenStates.push(state)
           return state === 'VALIDATING' || state === 'COPYING' || state === 'PENDING' || state === 'CREATED'
         },
         { timeout: 60000, label: 'export to start running' },
@@ -964,7 +972,7 @@ async function run(browser) {
     } else {
       fail(
         'restart_reconciles_midflight_operation',
-        `could not start a running operation: ${JSON.stringify(runningExport.body).slice(0, 200)}`,
+        `could not start a running operation: start=${JSON.stringify(runningExport.body).slice(0, 160)} states=${seenStates.join('>') || 'none'}`,
       )
     }
 
