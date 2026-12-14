@@ -607,7 +607,9 @@ jobs:
           # match a multi-line set of symlinks, corrupting the cpio argument).
           unit=$(grep -m1 '^/usr/lib/systemd/system/harbor-transfer-portal.service$' "$RUNNER_TEMP/rpm-list.txt")
           test -n "$unit"
-          rpm2cpio "$base_rpm" | cpio -i --to-stdout "${unit#/}" > "$RUNNER_TEMP/unit.txt"
+          # RPM cpio members are stored as "./usr/lib/..."; match that form.
+          rpm2cpio "$base_rpm" | cpio -i --to-stdout "./${unit#/}" > "$RUNNER_TEMP/unit.txt" 2>/dev/null
+          test -s "$RUNNER_TEMP/unit.txt"
           grep -q '/var/lib/harbor-transfer-portal' "$RUNNER_TEMP/unit.txt"
 
       - name: Install DEB on the runner and run the full lifecycle
