@@ -276,8 +276,16 @@ jobs:
           Get-ChildItem -Path "C:\hostedtoolcache\windows" -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -like 'Python' -or $_.Name -like 'PyPy' } |
             ForEach-Object { Remove-Item -Recurse -Force $_.FullName }
-          # 2) Program Files / per-user installs.
-          foreach ($root in @("$env:ProgramFiles\Python*", "$env:LOCALAPPDATA\Programs\Python", "C:\Python*")) {
+          # 2) Program Files / per-user installs / Conda distributions.
+          foreach ($root in @(
+            "$env:ProgramFiles\Python*",
+            "$env:LOCALAPPDATA\Programs\Python",
+            "C:\Python*",
+            "C:\Miniconda*",
+            "C:\Anaconda*",
+            "$env:ProgramData\Miniconda*",
+            "$env:ProgramData\Anaconda*"
+          )) {
             Get-Item $root -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -Recurse -Force $_.FullName }
           }
           # 3) The Windows App Execution Aliases (python.exe/python3.exe) and the
@@ -302,13 +310,24 @@ jobs:
           # No command named python/python3/py may resolve at all.
           $found = Get-Command python, python3, py -ErrorAction SilentlyContinue
           if ($found) { throw "a Python alias still resolves: $($found.Source -join ', ')" }
-          # No real interpreter binary may remain anywhere on disk (ignore the
-          # not-yet-unpacked artifact under the runner temp).
-          $onDisk = Get-ChildItem -Path C:\ -Recurse -Filter python.exe -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -notlike "$env:RUNNER_TEMP*" } |
-            Select-Object -First 1
-          if ($onDisk) { throw "python.exe still on disk: $($onDisk.FullName)" }
-          Write-Host 'confirmed: no python resolves and no python.exe remains on disk'
+          # No real interpreter binary may remain in any Python install root.
+          # (The whole-disk scan is skipped: unrelated apps may bundle a private
+          # python.exe that is not on PATH and not an interpreter we removed.)
+          $roots = @(
+            "C:\hostedtoolcache\windows",
+            "C:\Miniconda*", "C:\Anaconda*", "C:\Python*",
+            "$env:ProgramFiles\Python*",
+            "$env:LOCALAPPDATA\Programs\Python*",
+            "$env:LOCALAPPDATA\Microsoft\WindowsApps"
+          )
+          foreach ($pattern in $roots) {
+            Get-Item $pattern -ErrorAction SilentlyContinue | ForEach-Object {
+              $hit = Get-ChildItem -Path $_.FullName -Recurse -Filter python.exe -ErrorAction SilentlyContinue |
+                Select-Object -First 1
+              if ($hit) { throw "python.exe still on disk under an interpreter root: $($hit.FullName)" }
+            }
+          }
+          Write-Host 'confirmed: no python resolves and no interpreter python.exe remains'
 
       - uses: actions/download-artifact@v4
         with:
@@ -422,7 +441,9 @@ jobs:
             -p 127.0.0.1:8081:8081 -p 127.0.0.1:8082:8082 -p 127.0.0.1:8083:8083 \
             -e INSTALL4J_ADD_VM_PARAMS="-Xms512m -Xmx2g -XX:MaxDirectMemorySize=1g" \
             "sonatype/nexus3:3.69.0"
-          trap 'docker rm -f htp-nexus-tls-proxy 2>/dev/null || true; docker rm -f htp-nexus-e2e 2>/dev/null || true' EXIT
+          # NOTE: no trap here — it would fire at the end of THIS step and kill
+          # the container before the transfer step. The "Stop disposable Nexus"
+          # step (if: always) tears the containers down at the end of the job.
           python3 tools/nexus_e2e_setup.py --password-file /tmp/htp-nexus-admin-password
           tls_dir=/tmp/htp-nexus-e2e-tls
           mkdir -p "$tls_dir"
