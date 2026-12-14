@@ -189,8 +189,15 @@ printf '==> interpreter: '
 if [ -n "$REQUIREMENTS" ]; then
   [ -f "$REQUIREMENTS" ] || fail "requirements file not found: $REQUIREMENTS"
   SITE_TARGET=$("$RUNTIME_PY" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+  # uvloop is Linux/macOS-only. On Windows, filter it out of the lockfile so the
+  # same lockfile can provision a valid Windows runtime.
+  REQS_EFFECTIVE=$REQUIREMENTS
+  if [ "$PLATFORM" = windows-x86_64 ] && grep -qi '^uvloop' "$REQUIREMENTS"; then
+    REQS_EFFECTIVE="$CACHE_DIR/requirements-$PLATFORM.txt"
+    grep -vi '^uvloop' "$REQUIREMENTS" > "$REQS_EFFECTIVE"
+  fi
   "$RUNTIME_PY" -m pip install --quiet --no-cache-dir --target "$SITE_TARGET" \
-    --only-binary=:all: --no-deps -r "$REQUIREMENTS" \
+    --only-binary=:all: --no-deps -r "$REQS_EFFECTIVE" \
     || fail "pip install of runtime requirements failed for $PLATFORM"
   "$RUNTIME_PY" -c 'import fastapi, uvicorn' >/dev/null \
     || fail 'embedded runtime cannot import fastapi/uvicorn after installing requirements'
