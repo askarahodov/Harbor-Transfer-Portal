@@ -164,9 +164,11 @@ if errorlevel 1 exit /b 1
 if not exist "%~dp0data\run" mkdir "%~dp0data\run"
 rem Resolve the interpreter and the health URL in this scope so the child can
 rem inherit them; start it hidden and record its PID for a bounded stop.
+rem Use a RELATIVE --app-dir (cwd is app\) so a non-ASCII bundle path (spaces,
+rem Cyrillic) never has to travel through Start-Process argument quoting.
 set "HTP_NO_BROWSER=1"
 call :sethealth
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$p = Start-Process -FilePath $env:PY -ArgumentList '-m','uvicorn','portal_main:app','--host','127.0.0.1','--port',('%PORT%'),'--app-dir',($env:BUNDLE_ROOT + '\app'),'--no-access-log' -WorkingDirectory ($env:BUNDLE_ROOT + '\app') -WindowStyle Hidden -PassThru; $p.Id | Out-File -Encoding ascii ($env:BUNDLE_ROOT + '\data\run\portal.pid')"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $log = Join-Path $env:BUNDLE_ROOT 'app\portal-child.log'; $p = Start-Process -FilePath $env:PY -ArgumentList '-m','uvicorn','portal_main:app','--host','127.0.0.1','--port',('%PORT%'),'--app-dir','.','--no-access-log' -WorkingDirectory (Join-Path $env:BUNDLE_ROOT 'app') -RedirectStandardOutput $log -RedirectStandardError ($log + '.err') -WindowStyle Hidden -PassThru; $p.Id | Out-File -Encoding ascii (Join-Path $env:BUNDLE_ROOT 'data\run\portal.pid')"
 if errorlevel 1 (
   echo ERROR: failed to start the portal process
   exit /b 1

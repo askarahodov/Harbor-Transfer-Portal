@@ -353,7 +353,13 @@ jobs:
           $bundle = $env:BUNDLE
           $env:HTP_NO_BROWSER = '1'
           & "$bundle\run.cmd" start
-          if ($LASTEXITCODE -ne 0) { throw 'first start failed' }
+          if ($LASTEXITCODE -ne 0) {
+            foreach ($f in @('data\logs\portal.log','app\portal-child.log','app\portal-child.log.err')) {
+              $path = Join-Path $bundle $f
+              if (Test-Path $path) { Write-Host "--- $f ---"; Get-Content $path -Tail 120 }
+            }
+            throw 'first start failed'
+          }
           & "$bundle\run.cmd" status
           $health = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_PORT/api/health"
           if ($health.Content -notmatch '"status":"ok"') { throw 'health not ok' }
