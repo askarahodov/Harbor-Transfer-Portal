@@ -64,7 +64,6 @@ done
 [ -n "$OUT" ] || fail '--out is required'
 [ -f "$PINS" ] || fail "runtime pins not found: $PINS"
 command -v python3 >/dev/null 2>&1 || fail 'python3 (build host, to read pins) is required'
-command -v sha256sum >/dev/null 2>&1 || fail 'sha256sum is required'
 
 # Read the single source of truth for the pins. This is the only place that
 # decides which CPython asset is used; the SHA-256 is mandatory and well-formed.
@@ -117,9 +116,18 @@ elif [ ! -f "$ARCHIVE" ]; then
 fi
 
 # Verify the digest BEFORE anything is extracted: a tampered archive must never
-# reach the filesystem. Extract only the 64-hex digest so a platform-specific
-# suffix (e.g. Git Bash's "hash *file") can never corrupt the comparison.
-ACTUAL=$(sha256sum "$ARCHIVE" | grep -oE '^[0-9a-f]{64}')
+# reach the filesystem. Compute it with Python so platform-specific sha256sum
+# output quirks (Git Bash "*file" suffix, CRLF) cannot corrupt the comparison.
+ACTUAL=$(python3 - "$ARCHIVE" <<'PY_DIGEST'
+import hashlib, sys
+digest = hashlib.sha256()
+with open(sys.argv[1], "rb") as handle:
+    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+        digest.update(chunk)
+print(digest.hexdigest())
+PY_DIGEST
+)
+[ -n "$ACTUAL" ] || fail "cannot compute SHA-256 for $ASSET"
 [ "$ACTUAL" = "$SHA" ] || fail "SHA-256 mismatch for $ASSET: expected $SHA, got $ACTUAL"
 printf '==> verified %s sha256 %s\n' "$ASSET" "$SHA"
 

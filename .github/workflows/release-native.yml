@@ -205,7 +205,7 @@ jobs:
       - name: Provision embedded Windows CPython runtime (python-build-standalone, pinned)
         shell: bash
         run: |
-          bash -x ./deploy/native/provision-runtime.sh \
+          ./deploy/native/provision-runtime.sh \
             --platform windows-x86_64 \
             --out "$RUNNER_TEMP/runtime-dir" \
             --requirements backend/requirements-runtime.lock \
