@@ -148,6 +148,11 @@ function startFacade(upstream, port) {
           req.socket.destroy()
           return
         }
+        if (rule.mode === 'hang') {
+          // Never answer: the transport blocks here, so the export stays in a
+          // running state until the Portal is restarted mid-flight.
+          return
+        }
         if (rule.mode === 'status') {
           const body = rule.body || `facade injected ${rule.status}`
           res.writeHead(rule.status, {
@@ -550,6 +555,21 @@ async function run(browser) {
     page.on('console', (msg) => {
       if (msg.type() === 'error') consoleErrors.push(msg.text())
     })
+    // Capture the export preview/inspect HTTP outcomes so a fault check can
+    // report the real status and typed code the backend returned.
+    const apiOutcomes = []
+    page.on('response', async (response) => {
+      const url = response.url()
+      if (!/\/api\/(exports\/(preview|)|registry\/source\/inspect)/.test(url)) return
+      if (response.request().method() !== 'POST') return
+      let body = ''
+      try {
+        body = (await response.text()).slice(0, 240)
+      } catch {
+        body = '<unreadable>'
+      }
+      apiOutcomes.push({ url: url.replace(/^https?:\/\/[^/]+/, ''), status: response.status(), body })
+    })
 
     // -- 1. Stale JWT injected exactly once (explicit flag). ----------------
     // The init script only writes the invalid token when the flag is absent and
@@ -732,6 +752,7 @@ async function run(browser) {
     // text and fails the check on the assertion.
     async function runFaultCase(rule) {
       facade.clear()
+      apiOutcomes.length = 0
       await openExportAndSelect().catch(() => {})
       facade.set(rule)
       await page.getByRole('button', { name: /Проверить выбранное/ }).first().click().catch(() => {})
@@ -741,7 +762,9 @@ async function run(browser) {
         .waitFor({ timeout: 60000 })
         .catch(() => {})
       await wait(500)
-      return previewErrorCode()
+      const text = await previewErrorCode()
+      const outcomes = apiOutcomes.map((o) => `${o.status} ${o.url} ${o.body}`).join(' | ')
+      return { text, outcomes }
     }
 
     // The Nexus/Skopeo transport classifies a registry fault into a typed
@@ -752,31 +775,31 @@ async function run(browser) {
     const typedRegistry = /nexus_[a-z_]+|registry_[a-z_]+|skopeo_[a-z_]+|harbor_[a-z_]+/i
 
     // 5a. 429 on the registry read during preview → typed registry error.
-    let text = await runFaultCase(
+    let result = await runFaultCase(
       fault({ mode: 'status', status: 429, limit: 1000, body: 'toomanyrequests: rate limit exceeded (facade)' }),
     )
-    if (typedRegistry.test(text) || /429|rate|Слишком|лимит|истекло/i.test(text)) {
-      pass('registry_429_is_typed', `SPA surfaced a typed 429 error: ${text.slice(0, 120)}`)
+    if (typedRegistry.test(result.text) || /429|rate|Слишком|лимит|истекло/i.test(result.text)) {
+      pass('registry_429_is_typed', `SPA surfaced a typed 429 error: ${result.text.slice(0, 120)}`)
     } else {
-      fail('registry_429_is_typed', `no typed 429 in SPA error: ${text.slice(0, 200)}`)
+      fail('registry_429_is_typed', `no typed 429 in SPA error: ${result.text.slice(0, 120)} | http: ${result.outcomes.slice(0, 400)}`)
     }
 
     // 5b. 503 on the registry read → typed unavailable error.
-    text = await runFaultCase(
+    result = await runFaultCase(
       fault({ mode: 'status', status: 503, limit: 1000, body: 'received unexpected HTTP status: 503 (facade)' }),
     )
-    if (typedRegistry.test(text) || /503|недоступ|соединен|ошибк/i.test(text)) {
-      pass('registry_503_is_typed', `SPA surfaced a typed 503 error: ${text.slice(0, 120)}`)
+    if (typedRegistry.test(result.text) || /503|недоступ|соединен|ошибк/i.test(result.text)) {
+      pass('registry_503_is_typed', `SPA surfaced a typed 503 error: ${result.text.slice(0, 120)}`)
     } else {
-      fail('registry_503_is_typed', `no typed 503 in SPA error: ${text.slice(0, 200)}`)
+      fail('registry_503_is_typed', `no typed 503 in SPA error: ${result.text.slice(0, 120)} | http: ${result.outcomes.slice(0, 400)}`)
     }
 
     // 5c. Connection reset → typed network error.
-    text = await runFaultCase(fault({ mode: 'reset', limit: 1000 }))
-    if (typedRegistry.test(text) || /connection|reset|недоступ|соединен|сеть|подключиться/i.test(text)) {
-      pass('registry_reset_is_typed', `SPA surfaced a typed reset error: ${text.slice(0, 120)}`)
+    result = await runFaultCase(fault({ mode: 'reset', limit: 1000 }))
+    if (typedRegistry.test(result.text) || /connection|reset|недоступ|соединен|сеть|подключиться/i.test(result.text)) {
+      pass('registry_reset_is_typed', `SPA surfaced a typed reset error: ${result.text.slice(0, 120)}`)
     } else {
-      fail('registry_reset_is_typed', `no typed reset in SPA error: ${text.slice(0, 200)}`)
+      fail('registry_reset_is_typed', `no typed reset in SPA error: ${result.text.slice(0, 120)} | http: ${result.outcomes.slice(0, 400)}`)
     }
 
     // 5c-bis. 401/403 authentication/authorization denial → typed auth error.
@@ -786,13 +809,13 @@ async function run(browser) {
       [401, 'registry_401_is_typed', 'unauthorized: authentication required (facade)'],
       [403, 'registry_403_is_typed', 'requested access to the resource is denied (facade)'],
     ]) {
-      const deniedText = await runFaultCase(
+      result = await runFaultCase(
         fault({ mode: 'status', status, limit: 1000, body: phrase }),
       )
-      if (/nexus_auth_failed|nexus_permission_denied|harbor_auth_failed|harbor_forbidden|auth|forbidden|401|403|доступ|запрещ|аутентификац|недейств|denied/i.test(deniedText)) {
-        pass(checkName, `SPA surfaced a typed ${status} auth error: ${deniedText.slice(0, 120)}`)
+      if (/nexus_auth_failed|nexus_permission_denied|harbor_auth_failed|harbor_forbidden|auth|forbidden|401|403|доступ|запрещ|аутентификац|недейств|denied/i.test(result.text)) {
+        pass(checkName, `SPA surfaced a typed ${status} auth error: ${result.text.slice(0, 120)}`)
       } else {
-        fail(checkName, `no typed ${status} auth error in SPA: ${deniedText.slice(0, 200)}`)
+        fail(checkName, `no typed ${status} auth error in SPA: ${result.text.slice(0, 120)} | http: ${result.outcomes.slice(0, 400)}`)
       }
     }
 
@@ -868,12 +891,13 @@ async function run(browser) {
     }
 
     // -- 6. Operation restart mid-flight is reconciled to a terminal state. -
-    // Start another export with a persistent reset fault so the operation is
-    // actively running when the Portal process is killed, then restart it.
+    // Start another export and hang the blob reads so its copy blocks and the
+    // operation is actively running (COPYING) when the Portal is killed, then
+    // restart it. The manifest inspect is left healthy so the operation starts.
     const restartRepository = `${repository}-restart`
     const restartDigest = await pushFixture(registry, restartRepository, tag)
     facade.clear()
-    facade.set([{ mode: 'reset', needle: '/blobs/', limit: 1000 }])
+    facade.set([{ mode: 'hang', needle: '/blobs/', limit: 1000 }])
     const runningExport = await httpJson(`${source.base}/api/exports`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}` },
