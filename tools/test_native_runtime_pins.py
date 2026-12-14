@@ -141,8 +141,8 @@ class CleanEnvironmentAcceptanceTests(unittest.TestCase):
     def test_transfer_e2e_moves_an_image_and_a_helm_chart(self) -> None:
         self.assertIn("native-transfer-e2e", self.workflow["jobs"])
         text = self._job_text("native-transfer-e2e")
-        self.assertIn("test_nexus_helm_bundle_e2e.py", text)
-        self.assertIn("test_real_mixed_docker_and_classic_helm_signed_bundle_to_target", text)
+        self.assertIn("test_native_transfer_e2e.py", text)
+        self.assertIn("test_native_bundle_moves_image_and_helm_chart", text)
 
 
 if __name__ == "__main__":
