@@ -592,15 +592,20 @@ jobs:
           set -eu
           base_deb=$(find "$RUNNER_TEMP/packages/base" -name '*.deb' | head -n1)
           base_rpm=$(find "$RUNNER_TEMP/packages/base" -name '*.rpm' | head -n1)
-          dpkg-deb -c "$base_deb" | grep -q './opt/harbor-transfer-portal/run.sh'
-          dpkg-deb -c "$base_deb" | grep -q './etc/harbor-transfer-portal/harbor-transfer-portal.env'
-          dpkg-deb -c "$base_deb" | grep -q './lib/systemd/system/harbor-transfer-portal.service'
-          rpm -qlp "$base_rpm" | grep -q '^/opt/harbor-transfer-portal/run.sh$'
-          rpm -qlp "$base_rpm" | grep -q '^/etc/harbor-transfer-portal/harbor-transfer-portal.env$'
-          rpm -qlp "$base_rpm" | grep -q '^/usr/lib/systemd/system/harbor-transfer-portal.service$'
+          # Capture listings once; `grep -q` on a large `dpkg-deb -c` stream can
+          # close the pipe early and make tar fail with a SIGPIPE ("write error").
+          dpkg-deb -c "$base_deb" > "$RUNNER_TEMP/deb-list.txt"
+          rpm -qlp "$base_rpm" > "$RUNNER_TEMP/rpm-list.txt"
+          grep -q './opt/harbor-transfer-portal/run.sh' "$RUNNER_TEMP/deb-list.txt"
+          grep -q './etc/harbor-transfer-portal/harbor-transfer-portal.env' "$RUNNER_TEMP/deb-list.txt"
+          grep -q './lib/systemd/system/harbor-transfer-portal.service' "$RUNNER_TEMP/deb-list.txt"
+          grep -q '^/opt/harbor-transfer-portal/run.sh$' "$RUNNER_TEMP/rpm-list.txt"
+          grep -q '^/etc/harbor-transfer-portal/harbor-transfer-portal.env$' "$RUNNER_TEMP/rpm-list.txt"
+          grep -q '^/usr/lib/systemd/system/harbor-transfer-portal.service$' "$RUNNER_TEMP/rpm-list.txt"
           rpm -qp --qf '%{VERSION}' "$base_rpm" | grep -qx "${{ steps.packages.outputs.base }}"
-          unit=$(rpm -qlp "$base_rpm" | grep 'harbor-transfer-portal.service$')
-          rpm2cpio "$base_rpm" | cpio -i --to-stdout "${unit#/}" | grep -q '/var/lib/harbor-transfer-portal'
+          unit=$(grep 'harbor-transfer-portal.service$' "$RUNNER_TEMP/rpm-list.txt")
+          rpm2cpio "$base_rpm" | cpio -i --to-stdout "${unit#/}" > "$RUNNER_TEMP/unit.txt"
+          grep -q '/var/lib/harbor-transfer-portal' "$RUNNER_TEMP/unit.txt"
 
       - name: Install DEB on the runner and run the full lifecycle
         env:
