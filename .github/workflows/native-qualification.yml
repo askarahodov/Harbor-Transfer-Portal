@@ -603,7 +603,10 @@ jobs:
           grep -q '^/etc/harbor-transfer-portal/harbor-transfer-portal.env$' "$RUNNER_TEMP/rpm-list.txt"
           grep -q '^/usr/lib/systemd/system/harbor-transfer-portal.service$' "$RUNNER_TEMP/rpm-list.txt"
           rpm -qp --qf '%{VERSION}' "$base_rpm" | grep -qx "${{ steps.packages.outputs.base }}"
-          unit=$(grep 'harbor-transfer-portal.service$' "$RUNNER_TEMP/rpm-list.txt")
+          # Exactly the systemd unit path (a bare `grep ...service$` could also
+          # match a multi-line set of symlinks, corrupting the cpio argument).
+          unit=$(grep -m1 '^/usr/lib/systemd/system/harbor-transfer-portal.service$' "$RUNNER_TEMP/rpm-list.txt")
+          test -n "$unit"
           rpm2cpio "$base_rpm" | cpio -i --to-stdout "${unit#/}" > "$RUNNER_TEMP/unit.txt"
           grep -q '/var/lib/harbor-transfer-portal' "$RUNNER_TEMP/unit.txt"
 
