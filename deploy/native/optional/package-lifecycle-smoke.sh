@@ -91,8 +91,22 @@ json_field() {
   python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"
 }
 
+ADMIN_PASSWORD=admin
+
 login_token() {
-  api POST /api/auth/login '{"username":"admin","password":"admin"}' | json_field access_token
+  api POST /api/auth/login "{\"username\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}" | json_field access_token
+}
+
+# The first-run admin is created with must_change_password=true, which makes
+# every write path return 403 password_change_required. Rotate it once so the
+# lifecycle can create data. Changing the password bumps token_version, so the
+# caller must log in again afterwards.
+rotate_first_run_admin() {
+  token=$(login_token)
+  test -n "$token"
+  api POST /api/auth/change-password \
+    '{"current_password":"admin","new_password":"LifecycleAdmin-Passw0rd!"}' "$token" >/dev/null
+  ADMIN_PASSWORD='LifecycleAdmin-Passw0rd!'
 }
 
 # --- 1. system user ---------------------------------------------------------
@@ -135,6 +149,8 @@ fi
 
 # --- 6. write data via the API (user + profile) ----------------------------
 log "create data through the API"
+# First-run admin must change its password before any write is allowed.
+rotate_first_run_admin
 TOKEN=$(login_token)
 test -n "$TOKEN"
 api POST /api/users '{"username":"lifecycle-user","password":"LifecyclePassw0rd!","role":"operator"}' "$TOKEN" >/dev/null
