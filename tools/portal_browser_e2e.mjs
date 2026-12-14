@@ -450,7 +450,13 @@ async function pushFixture(registry, repository, tag) {
     body: manifest,
   })
   if (!pushed.ok) throw new Error(`manifest push failed: ${pushed.status}`)
-  return `sha256:${crypto.createHash('sha256').update(manifest).digest('hex')}`
+  return {
+    manifestDigest: `sha256:${crypto.createHash('sha256').update(manifest).digest('hex')}`,
+    // The layer blob is fetched only during `skopeo copy`, whereas the config
+    // blob is also read by `skopeo inspect`; exposing the layer digest lets a
+    // test block just the copy without breaking inspection.
+    layerDigest: digest,
+  }
 }
 
 function selection({ repository, tag, digest }) {
@@ -560,11 +566,11 @@ async function run(browser) {
     const apiOutcomes = []
     page.on('response', async (response) => {
       const url = response.url()
-      if (!/\/api\/(exports\/(preview|)|registry\/source\/inspect)/.test(url)) return
+      if (!/\/api\//.test(url)) return
       if (response.request().method() !== 'POST') return
       let body = ''
       try {
-        body = (await response.text()).slice(0, 240)
+        body = (await response.text()).slice(0, 200)
       } catch {
         body = '<unreadable>'
       }
@@ -754,8 +760,15 @@ async function run(browser) {
       facade.clear()
       apiOutcomes.length = 0
       await openExportAndSelect().catch(() => {})
+      const previewButton = page.getByRole('button', { name: /Проверить выбранное/ }).first()
+      const preState = await previewButton
+        .evaluate((el) => ({
+          disabled: el.disabled,
+          summary: document.querySelector('.selection-summary')?.textContent?.trim() ?? '',
+        }))
+        .catch(() => ({ disabled: '?', summary: '?' }))
       facade.set(rule)
-      await page.getByRole('button', { name: /Проверить выбранное/ }).first().click().catch(() => {})
+      await previewButton.click().catch(() => {})
       await page
         .locator('[role="alert"], .notice--danger')
         .first()
@@ -763,7 +776,9 @@ async function run(browser) {
         .catch(() => {})
       await wait(500)
       const text = await previewErrorCode()
-      const outcomes = apiOutcomes.map((o) => `${o.status} ${o.url} ${o.body}`).join(' | ')
+      const outcomes =
+        `previewDisabled=${preState.disabled} summary="${preState.summary}" :: ` +
+        apiOutcomes.map((o) => `${o.status} ${o.url} ${o.body}`).join(' | ')
       return { text, outcomes }
     }
 
@@ -895,9 +910,13 @@ async function run(browser) {
     // operation is actively running (COPYING) when the Portal is killed, then
     // restart it. The manifest inspect is left healthy so the operation starts.
     const restartRepository = `${repository}-restart`
-    const restartDigest = await pushFixture(registry, restartRepository, tag)
+    const { manifestDigest: restartDigest, layerDigest: restartLayerDigest } =
+      await pushFixture(registry, restartRepository, tag)
     facade.clear()
-    facade.set([{ mode: 'hang', needle: '/blobs/', limit: 1000 }])
+    // Block only the layer blob so `skopeo inspect` (which reads the config
+    // blob) succeeds and the operation starts, then stalls in COPYING until the
+    // Portal is killed mid-flight.
+    facade.set([{ mode: 'hang', needle: `/blobs/${restartLayerDigest}`, limit: 1000 }])
     const runningExport = await httpJson(`${source.base}/api/exports`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}` },
