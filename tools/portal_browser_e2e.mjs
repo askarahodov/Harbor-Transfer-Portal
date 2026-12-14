@@ -361,8 +361,11 @@ async function installProfile(base, token, name, url) {
       url,
       verify_tls: false,
       enabled: true,
-      registry_type: 'nexus',
-      nexus_format: 'docker',
+      // A plain `registry:2` fixture exposes the Harbor REST surface the SPA
+      // Harbor selector uses (/api/v2.0/projects, .../artifacts). The Nexus
+      // path would instead require a real Nexus Docker connector, so drive the
+      // fixture through the Harbor profile type.
+      registry_type: 'harbor',
     }),
   })
   if (created.status !== 201) {
@@ -429,8 +432,10 @@ async function pushFixture(registry, repository, tag) {
   return `sha256:${crypto.createHash('sha256').update(manifest).digest('hex')}`
 }
 
-function selection({ repository, tag, digest }) {
-  return [{ kind: 'container-image', project: null, repository, reference: tag, digest }]
+function selection({ project, repository, tag, digest }) {
+  // Harbor profiles require an explicit project; the fixture image is
+  // `<project>/<repository>` under a single project.
+  return [{ kind: 'container-image', project, repository, reference: tag, digest }]
 }
 
 // ---------------------------------------------------------------------------
@@ -500,8 +505,13 @@ async function run(browser) {
   }
 
   const repository = 'browser-e2e/app'
+  // Harbor selector splits the image path into project/repository.
+  const project = 'browser-e2e'
+  const repositoryName = 'app'
   const tag = '1.0.0'
-  const digest = await pushFixture(registry, repository, tag)
+  // Push the fixture image; the SPA Harbor selector reads its digest from the
+  // artifact list, so the returned digest is not needed here.
+  await pushFixture(registry, repository, tag)
 
   const facadePort = await freePort()
   const facade = await startFacade(registry, facadePort)
@@ -656,21 +666,64 @@ async function run(browser) {
     }
 
     // -- 5. Faults surfaced in the SPA, and recovery succeeds in the UI. ---
-    async function attemptExportInUi(comment) {
-      await page.goto(`${source.base}/export`, { waitUntil: 'networkidle' })
-      await page.locator('#export-harbor-profile').waitFor({ timeout: 30000 })
-      const manual = page.locator('details.nexus-manual-fallback')
-      if (await manual.isVisible().catch(() => false)) {
-        const open = await manual.getAttribute('open')
-        if (open === null) await manual.locator('summary').first().click()
-      }
-      const exactForm = page.locator('form.nexus-exact-form')
-      await exactForm.locator('input[list="nexus-repositories"]').fill(repository)
-      await exactForm.locator('input[list="nexus-tags"]').fill(tag)
-      await exactForm.locator('button[type="submit"]').click()
-      const addButton = page.getByRole('button', { name: 'Добавить образ в выбор' })
+    //
+    // The registry fixture is a plain `registry:2` served through the facade.
+    // It exposes the Harbor REST surface the SPA selector uses
+    // (/api/v2.0/projects, .../artifacts), so the profile is `harbor` and the
+    // export is driven through the Harbor selector: choose project →
+    // repository → exact tag, add it to the selection, "Проверить выбранное"
+    // and "Запустить экспорт". The Nexus exact-ref path is intentionally not
+    // used: it needs a real Nexus Docker connector, which the fixture is not.
+    //
+    // The SPA preview re-reads the source (inspect) and, on a healthy path,
+    // reads /manifests/ from the registry. A registry fault injected before the
+    // operator selects the artifact would break the Harbor browse itself
+    // (…/artifacts) and leave nothing to select. So the selection is always
+    // made against a healthy registry; the fault is injected right before
+    // "Проверить выбранное" (the step that actually inspects the source) and
+    // covers both /manifests/ and /artifacts so a re-list during preview is
+    // also classified.
+    const fault = (rule) => [
+      { ...rule, needle: '/manifests/' },
+      { ...rule, needle: '/artifacts' },
+    ]
+
+    async function selectArtifactInUi() {
+      // Harbor selector: project → repository → exact tag.
+      const projectInput = page.getByRole('combobox', { name: 'Проект Harbor' })
+      await projectInput.click()
+      await projectInput.fill(project)
+      const projectOption = page
+        .getByRole('option')
+        .filter({ has: page.getByText(project, { exact: true }) })
+      await projectOption.first().click({ timeout: 60000 })
+
+      const repositoryInput = page.getByRole('combobox', { name: 'Репозиторий Harbor' })
+      await repositoryInput.waitFor({ state: 'visible', timeout: 30000 })
+      await repositoryInput.click()
+      await repositoryInput.fill(repositoryName)
+      const repositoryOption = page
+        .getByRole('option')
+        .filter({ has: page.getByText(repositoryName, { exact: true }) })
+      await repositoryOption.first().click({ timeout: 60000 })
+
+      const addButton = page.getByRole('button', { name: 'Добавить выбранное' })
       await addButton.waitFor({ timeout: 60000 })
       await addButton.click()
+      const selectedRow = page.locator('.selected-artifact', { hasText: `${repository}:${tag}` })
+      await selectedRow.waitFor({ timeout: 30000 })
+    }
+
+    // Opens the export wizard and selects the fixture artifact while the
+    // registry is healthy. Returns with the selection ready and the preview not
+    // yet triggered, so the caller can inject a fault before inspection.
+    async function openExportAndSelect() {
+      await page.goto(`${source.base}/export`, { waitUntil: 'networkidle' })
+      await page.locator('#export-harbor-profile').waitFor({ timeout: 30000 })
+      await selectArtifactInUi()
+    }
+
+    async function runExportInUi(comment) {
       await page.getByRole('button', { name: /Проверить выбранное/ }).first().click()
       await page.locator('#preview-title').waitFor({ timeout: 60000 })
       await page.locator('#export-comment').fill(comment)
@@ -682,19 +735,29 @@ async function run(browser) {
       return text
     }
 
-    // The SPA exact-ref "Проверить" step reads /v2/<repo>/tags/list, while the
-    // preview reads /manifests/; inject the fault on both so the operator sees a
-    // typed registry error whichever request the flow reaches first.
-    const fault = (rule) => [{ ...rule, needle: '/tags/list' }, { ...rule, needle: '/manifests/' }]
+    // Drive one fault case: select the artifact with a healthy registry, then
+    // inject the fault and trigger the source inspection ("Проверить
+    // выбранное"). The preview must fail with a typed error; the returned text
+    // is the SPA error region. `runFaultCase` never throws: a missing error
+    // region surfaces as an empty text and fails the check on the assertion.
+    async function runFaultCase(rule) {
+      facade.clear()
+      await openExportAndSelect().catch(() => {})
+      facade.set(rule)
+      await page.getByRole('button', { name: /Проверить выбранное/ }).first().click().catch(() => {})
+      await page
+        .locator('[role="alert"], .notice--danger')
+        .first()
+        .waitFor({ timeout: 60000 })
+        .catch(() => {})
+      await wait(500)
+      return previewErrorCode()
+    }
 
     // 5a. 429 on the registry read during inspect/preview → typed registry error.
-    facade.clear()
-    facade.set(
+    let text = await runFaultCase(
       fault({ mode: 'status', status: 429, limit: 1000, body: 'toomanyrequests: rate limit exceeded (facade)' }),
     )
-    await attemptExportInUi('browser-e2e 429 outage').catch(() => {})
-    await wait(500)
-    let text = await previewErrorCode()
     if (/harbor_rate_limited|rate_limited|429|Слишком|лимит|registry/i.test(text)) {
       pass('registry_429_is_typed', `SPA surfaced a typed 429 error: ${text.slice(0, 120)}`)
     } else {
@@ -702,13 +765,9 @@ async function run(browser) {
     }
 
     // 5b. 503 on the registry read → typed unavailable error.
-    facade.clear()
-    facade.set(
+    text = await runFaultCase(
       fault({ mode: 'status', status: 503, limit: 1000, body: 'received unexpected HTTP status: 503 (facade)' }),
     )
-    await attemptExportInUi('browser-e2e 503 outage').catch(() => {})
-    await wait(500)
-    text = await previewErrorCode()
     if (/harbor_unavailable|unavailable|503|недоступ|registry/i.test(text)) {
       pass('registry_503_is_typed', `SPA surfaced a typed 503 error: ${text.slice(0, 120)}`)
     } else {
@@ -716,21 +775,35 @@ async function run(browser) {
     }
 
     // 5c. Connection reset → typed network error.
-    facade.clear()
-    facade.set(fault({ mode: 'reset', limit: 1000 }))
-    await attemptExportInUi('browser-e2e reset outage').catch(() => {})
-    await wait(500)
-    text = await previewErrorCode()
+    text = await runFaultCase(fault({ mode: 'reset', limit: 1000 }))
     if (/connection|reset|harbor_unavailable|unavailable|registry|соединен|сеть/i.test(text)) {
       pass('registry_reset_is_typed', `SPA surfaced a typed reset error: ${text.slice(0, 120)}`)
     } else {
       fail('registry_reset_is_typed', `no typed reset in SPA error: ${text.slice(0, 200)}`)
     }
 
+    // 5c-bis. 401/403 authentication/authorization denial → typed auth error.
+    // Both are classified by the Portal as permanent auth failures and must be
+    // surfaced as a typed registry/auth code, never a false success.
+    for (const [status, checkName, phrase] of [
+      [401, 'registry_401_is_typed', 'unauthorized: authentication required (facade)'],
+      [403, 'registry_403_is_typed', 'requested access to the resource is denied (facade)'],
+    ]) {
+      const deniedText = await runFaultCase(
+        fault({ mode: 'status', status, limit: 1000, body: phrase }),
+      )
+      if (/harbor_auth_failed|harbor_forbidden|auth|forbidden|401|403|доступ|запрещ|недейств|denied/i.test(deniedText)) {
+        pass(checkName, `SPA surfaced a typed ${status} auth error: ${deniedText.slice(0, 120)}`)
+      } else {
+        fail(checkName, `no typed ${status} auth error in SPA: ${deniedText.slice(0, 200)}`)
+      }
+    }
+
     // 5d. Recovery in the UI: with the facade healthy the same export works,
     // completes, and yields a downloadable bundle with the exact digest.
     facade.clear()
-    await attemptExportInUi('browser-e2e recovery')
+    await openExportAndSelect()
+    await runExportInUi('browser-e2e recovery')
     await page.locator('#progress-title').waitFor({ timeout: 60000 })
     const phaseLabels = [/Завершено|Completed|COMPLETED/i]
     let completed = false
@@ -791,7 +864,8 @@ async function run(browser) {
     // -- 6. Operation restart mid-flight is reconciled to a terminal state. -
     // Start another export with a persistent reset fault so the operation is
     // actively running when the Portal process is killed, then restart it.
-    const restartRepository = `${repository}-restart`
+    const restartRepositoryName = `${repositoryName}-restart`
+    const restartRepository = `${project}/${restartRepositoryName}`
     const restartDigest = await pushFixture(registry, restartRepository, tag)
     facade.clear()
     facade.set([{ mode: 'reset', needle: '/blobs/', limit: 1000 }])
@@ -799,7 +873,12 @@ async function run(browser) {
       method: 'POST',
       headers: { authorization: `Bearer ${token}` },
       body: JSON.stringify({
-        artifacts: selection({ repository: restartRepository, tag, digest: restartDigest }),
+        artifacts: selection({
+          project,
+          repository: restartRepositoryName,
+          tag,
+          digest: restartDigest,
+        }),
         comment: 'browser-e2e mid-flight restart',
       }),
     })

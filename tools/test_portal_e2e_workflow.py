@@ -211,6 +211,8 @@ class PortalBrowserE2ETests(unittest.TestCase):
             "session_survives_reload",
             "reload_keeps_restored_session",
             "selected_profile_persisted",
+            "registry_401_is_typed",
+            "registry_403_is_typed",
             "registry_429_is_typed",
             "registry_503_is_typed",
             "registry_reset_is_typed",
