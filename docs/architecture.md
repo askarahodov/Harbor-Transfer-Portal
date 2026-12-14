@@ -321,6 +321,7 @@ CI использует path-aware scope и агрегирующий `quality-ga
 - real Skopeo/Helm integration через disposable local registry;
 - clean-host offline qualification и isolated SOURCE → TARGET acceptance в `Integration — интеграционные тесты`;
 - Windows offline install/lifecycle contracts на `windows-2022` (`Windows Offline — install and lifecycle contracts`);
+- Native Edition qualification (`.github/workflows/native-qualification.yml`): portable bundle на `windows-latest`/`ubuntu-latest` и реальная квалификация image-транспорта `skopeo`/`regctl` (матрица) — Harbor Docker v2, Nexus Docker v2, multi-arch index, custom CA/TLS, proxy env — плюс Windows-проверка, что таймаут regctl убивает всё дерево процессов;
 - Compose job (`make test-offline-kit`, `docker compose config/build/up` + `/api/health`), а не `make smoke-compose`;
 - documentation local-link gate.
 

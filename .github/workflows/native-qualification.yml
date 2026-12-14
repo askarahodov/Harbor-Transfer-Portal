@@ -24,8 +24,14 @@ env:
 
 jobs:
   linux-portable:
-    name: Linux portable TAR.GZ — build and run
+    name: Linux portable TAR.GZ — build and run (${{ matrix.registry_tool }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both image transports must build the bundle *and* run the real
+        # registry qualification; a row that cannot run the real tool fails.
+        registry_tool: [skopeo, regctl]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -39,6 +45,24 @@ jobs:
 
       - name: Tool pins are consistent
         run: python3 tools/native_tooling_manifest.py
+
+      - name: Install the selected image transport (${{ matrix.registry_tool }})
+        env:
+          REGISTRY_TOOL: ${{ matrix.registry_tool }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          if [ "$REGISTRY_TOOL" = skopeo ]; then
+            sudo apt-get install -y -qq skopeo
+            skopeo --version
+          else
+            read -r asset sha < <(python3 tools/native_tooling_manifest.py --regctl-asset linux)
+            curl -fsSL -o /tmp/regctl \
+              "https://github.com/regclient/regclient/releases/download/v0.11.7/${asset}"
+            echo "${sha}  /tmp/regctl" | sha256sum -c -
+            sudo install -m 0755 /tmp/regctl /usr/local/bin/regctl
+            regctl version
+          fi
 
       - name: Build frontend
         working-directory: frontend
@@ -90,6 +114,22 @@ jobs:
           "$BUNDLE/run.sh" status
           "$BUNDLE/run.sh" stop
 
+      - name: Install backend runtime for the transport qualification
+        run: |
+          python3 -m pip install --quiet -r backend/requirements-runtime.lock
+
+      - name: Real registry transport qualification (${{ matrix.registry_tool }})
+        env:
+          REGISTRY_TOOL: ${{ matrix.registry_tool }}
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/transport-qualification-${REGISTRY_TOOL}.json"
+          python3 backend/integration/registry_transport_qualification.py \
+            --tool "$REGISTRY_TOOL" --output "$evidence"
+          # The run must have exercised every required check; a tool that
+          # silently degraded would leave the evidence file short.
+          python3 tools/check_transport_qualification.py "$evidence"
+
       - name: Bundle does not depend on the system Python
         run: |
           set -eu
@@ -99,6 +139,16 @@ jobs:
           # Prove the portal works with PATH stripped of any system Python.
           env -i HOME="$HOME" PATH=/usr/bin:/bin \
             "$BUNDLE/python/runtime/bin/python3.12" -c 'import fastapi, uvicorn; print("deps ok")'
+
+      - name: Upload the matrix row's portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-linux-x86_64-portable-${{ matrix.registry_tool }}
+          path: |
+            ${{ runner.temp }}/out/*.tar.gz
+            ${{ runner.temp }}/out/*/bundle-manifest.json
+            ${{ runner.temp }}/out/*/VERSION
+          if-no-files-found: error
 
       - name: Upload Linux portable artifact
         uses: actions/upload-artifact@v4
@@ -223,6 +273,30 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'restart failed' }
           & "$bundle\run.cmd" status
           & "$bundle\run.cmd" stop
+
+      - name: Both image transports are bundled and run
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64'
+          foreach ($tool in @('regctl', 'skopeo')) {
+            $exe = Join-Path $bundle "bin\$tool.exe"
+            if (-not (Test-Path $exe)) { throw "bundled transport $tool.exe is missing" }
+          }
+          & (Join-Path $bundle 'bin\regctl.exe') version
+          if ($LASTEXITCODE -ne 0) { throw 'regctl.exe did not run' }
+          & (Join-Path $bundle 'bin\skopeo.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'skopeo.exe did not run' }
+
+      - name: regctl timeout/cancel terminates the whole process tree
+        shell: pwsh
+        env:
+          REGISTRY_TOOL: regctl
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64'
+          & pwsh -NoProfile -File tools\test_windows_regctl_cancel.ps1 -Bundle $bundle
+          if ($LASTEXITCODE -ne 0) { throw 'regctl timeout did not terminate its process tree' }
 
       - name: JWT secret generated on first run
         shell: pwsh

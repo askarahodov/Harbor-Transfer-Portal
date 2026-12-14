@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import signal
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -348,6 +350,26 @@ def _which(*tools: str) -> bool:
     return all(shutil.which(tool) for tool in tools)
 
 
+def _ci_required() -> bool:
+    """Inside GitHub Actions a skipped transport check is a failure (#672)."""
+    return os.environ.get("GITHUB_ACTIONS") == "true"
+
+
+def _require_or_skip(reason: str) -> None:
+    if _ci_required():
+        pytest.fail(f"transport parity is mandatory in CI but unavailable: {reason}")
+    pytest.skip(reason)
+
+
+def _registry_available() -> tuple[bool, str]:
+    if not _which("docker", "regctl"):
+        return False, "docker and/or regctl not on PATH"
+    probe = subprocess.run(["docker", "info"], capture_output=True, check=False, timeout=60)
+    if probe.returncode != 0:
+        return False, "docker daemon is not reachable"
+    return True, ""
+
+
 def _sha256_hex(data: bytes) -> str:
     import hashlib
 
@@ -465,23 +487,17 @@ def _skopeo(settings: Settings) -> SkopeoService:
     return SkopeoService(_Session(), settings, runner=SkopeoRunner(settings.skopeo_temp_root))  # type: ignore[arg-type]
 
 
-@pytest.mark.skipif(
-    not _which("regctl"),
-    reason="regctl binary is not installed; OCI layout digest parity needs the real tool",
-)
 @pytest.mark.parametrize("multi_arch", [False, True])
 def test_regctl_reads_layout_digest(tmp_path: Path, multi_arch: bool) -> None:
     """regctl reports the exact top-level digest (manifest or multi-arch index)."""
+    if not _which("regctl"):
+        _require_or_skip("regctl binary is not installed; OCI layout digest parity needs it")
     layout, digest = _build_image_oci_layout(tmp_path / "img", multi_arch=multi_arch)
     image = RegctlImageReference("baseimage/busybox", "1.36")
     inspection = asyncio.run(_regctl(_settings(tmp_path))._inspect_oci(layout, image))
     assert inspection.digest == digest
 
 
-@pytest.mark.skipif(
-    not _which("skopeo", "regctl"),
-    reason="skopeo and regctl binaries are not both installed; cross-tool parity needs both",
-)
 @pytest.mark.parametrize("multi_arch", [False, True])
 def test_skopeo_and_regctl_agree_on_oci_layout_digest(tmp_path: Path, multi_arch: bool) -> None:
     """Both transports parse the same OCI layout to the same digest.
@@ -491,6 +507,8 @@ def test_skopeo_and_regctl_agree_on_oci_layout_digest(tmp_path: Path, multi_arch
     and regctl-export -> Skopeo-import land on the same digest, including a
     multi-arch manifest list.
     """
+    if not _which("skopeo", "regctl"):
+        _require_or_skip("skopeo and regctl binaries are not both installed; parity needs both")
     layout, digest = _build_image_oci_layout(tmp_path / "img", multi_arch=multi_arch)
     settings = _settings(tmp_path)
 
@@ -501,3 +519,196 @@ def test_skopeo_and_regctl_agree_on_oci_layout_digest(tmp_path: Path, multi_arch
 
     assert regctl_digest == digest
     assert skopeo_digest == digest
+
+
+# -- multi-arch manifest list, real registry round-trip --------------------
+
+
+def _docker_registry_run(port: int) -> "subprocess.Popen[bytes]":
+    return subprocess.Popen(
+        ["docker", "run", "--rm", "-p", f"127.0.0.1:{port}:5000", "registry:2"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def _direct_opener() -> object:
+    import urllib.request
+
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _wait_http(url: str, timeout: float = 60.0) -> None:
+    import time
+    import urllib.error
+    import urllib.request
+
+    opener = _direct_opener()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with opener.open(f"{url}/v2/", timeout=2) as response:  # type: ignore[attr-defined]
+                if response.status == 200:
+                    return
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError):
+            pass
+        time.sleep(0.5)
+    raise AssertionError(f"registry {url} did not become ready")
+
+
+def _seed_index_via_api(base_url: str, repository: str, tag: str, layout: Path) -> str:
+    """Push an OCI layout (incl. a multi-arch index) with the Docker v2 HTTP API."""
+    import urllib.error
+    import urllib.request
+
+    opener = _direct_opener()
+    index = json.loads((layout / "index.json").read_text(encoding="utf-8"))
+    top = index["manifests"][0]
+    index_digest = top["digest"]
+    blobs_dir = layout / "blobs" / "sha256"
+    # Walk the layout index and push every referenced blob (config, layers and
+    # child manifests) before publishing the index itself.
+    pending = [child["digest"] for child in json.loads(
+        (blobs_dir / index_digest.split(":", 1)[1]).read_bytes()
+    )["manifests"]]
+    seen: set[str] = set()
+    while pending:
+        digest = pending.pop()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        payload = (blobs_dir / digest.split(":", 1)[1]).read_bytes()
+        # distribution requires a POST upload start before the blob PUT.
+        start = urllib.request.Request(
+            f"{base_url}/v2/{repository}/blobs/uploads/", method="POST"
+        )
+        with opener.open(start, timeout=30) as response:  # type: ignore[attr-defined]
+            assert response.status in (201, 202), response.status
+            location = response.headers["Location"]
+        separator = "&" if "?" in location else "?"
+        request = urllib.request.Request(
+            f"{location}{separator}digest={digest}",
+            data=payload,
+            method="PUT",
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        with opener.open(request, timeout=30) as response:  # type: ignore[attr-defined]
+            assert response.status in (201, 202), response.status
+        document = json.loads(payload)
+        if document.get("config"):
+            pending.append(document["config"]["digest"])
+        for layer in document.get("layers", []):
+            pending.append(layer["digest"])
+        for child in document.get("manifests", []):
+            pending.append(child["digest"])
+    request = urllib.request.Request(
+        f"{base_url}/v2/{repository}/manifests/{tag}",
+        data=(blobs_dir / index_digest.split(":", 1)[1]).read_bytes(),
+        method="PUT",
+        headers={"Content-Type": "application/vnd.oci.image.index.v1+json"},
+    )
+    with opener.open(request, timeout=30) as response:  # type: ignore[attr-defined]
+        assert response.status in (201, 200), response.status
+    return index_digest
+
+
+def _registry_index_digest(base_url: str, repository: str, tag: str) -> str:
+    import urllib.request
+
+    opener = _direct_opener()
+    request = urllib.request.Request(
+        f"{base_url}/v2/{repository}/manifests/{tag}",
+        method="HEAD",
+        headers={"Accept": "application/vnd.oci.image.index.v1+json"},
+    )
+    with opener.open(request, timeout=30) as response:  # type: ignore[attr-defined]
+        return response.headers["Docker-Content-Digest"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "service_cls"),
+    [(RegistryTool.REGCTL, RegctlService), (RegistryTool.SKOPEO, SkopeoService)],
+)
+def test_multi_arch_index_round_trip_keeps_index_digest(
+    tmp_path: Path, tool: RegistryTool, service_cls: type
+) -> None:
+    """Export -> import of a manifest list keeps the top-level *index* digest.
+
+    Seeds a real registry:2 with a two-platform OCI index via the HTTP API,
+    exports it through the selected transport and imports it under a new
+    repository; the index digest must be identical on both sides. Skips only
+    outside CI; in CI both binaries are provisioned so it must run.
+    """
+    available, reason = _registry_available()
+    if not available:
+        _require_or_skip(reason)
+    if tool is RegistryTool.SKOPEO and not _which("skopeo"):
+        _require_or_skip("skopeo binary is not installed")
+
+    layout, index_digest = _build_image_oci_layout(tmp_path / "img", multi_arch=True)
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = int(sock.getsockname()[1])
+    registry = _docker_registry_run(port)
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        _wait_http(base_url)
+        _seed_index_via_api(base_url, "library/multiarch", "1.0.0", layout)
+        assert _registry_index_digest(base_url, "library/multiarch", "1.0.0") == index_digest
+
+        settings = _settings(
+            tmp_path,
+            registry_tool=tool,
+            harbor_url=base_url,
+            harbor_verify_tls=False,
+        )
+        if tool is RegistryTool.SKOPEO:
+            from app.services.skopeo_service import AsyncioCommandRunner as SkopeoRunner
+
+            runner = SkopeoRunner(settings.skopeo_temp_root)
+        else:
+            from app.services.regctl_service import AsyncioCommandRunner as RegctlRunner
+
+            runner = RegctlRunner(settings.regctl_temp_root)
+        service = service_cls(_Session(), settings, runner=runner)  # type: ignore[arg-type]
+        service.harbor_settings = type(  # type: ignore[assignment]
+            "Fake",
+            (),
+            {
+                "resolve": lambda self: EffectiveHarborSettings(
+                    url=base_url,
+                    username=None,
+                    password=None,
+                    verify_tls=False,
+                    ca_file=None,
+                )
+            },
+        )()
+        if tool is RegistryTool.REGCTL:
+            image = RegctlImageReference("library/multiarch", "1.0.0")
+            target = RegctlImageReference("library/multiarch-copy", "1.0.0")
+        else:
+            image = ImageReference("library/multiarch", "1.0.0")
+            target = ImageReference("library/multiarch-copy", "1.0.0")
+
+        inspection = asyncio.run(service.inspect_image(image))
+        assert inspection.digest == index_digest
+
+        payload = tmp_path / "payload"
+        exported = asyncio.run(service.export_image(image, payload))
+        assert exported.payload_digest == index_digest
+
+        imported = asyncio.run(
+            service.import_image(payload, target, expected_digest=index_digest)
+        )
+        assert imported.verified is True
+        assert imported.target_digest == index_digest
+        assert _registry_index_digest(base_url, "library/multiarch-copy", "1.0.0") == index_digest
+    finally:
+        registry.terminate()
+        try:
+            registry.wait(timeout=30)
+        except subprocess.TimeoutExpired:  # pragma: no cover - defensive
+            registry.kill()

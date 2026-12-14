@@ -27,6 +27,9 @@ _REPOSITORY_PATTERN = r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9
 _TAG_PATTERN = r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}"
 _PERSISTED_DIAGNOSTIC_LIMIT = 512
 _SAFE_LOCALE_ENV = ("LANG", "LC_ALL", "LC_CTYPE")
+# Corporate proxies must reach Skopeo the same way Go/regctl sees them; the
+# isolated environment otherwise strips them and the tool bypasses the proxy.
+_PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
 # Fixed-size JSON fields: never serialize RepoTags, layers or environment.
 # Go template built-in printf("%q") quotes/escapes fields even in Skopeo 1.9.3.
 _COMPACT_INSPECT_FORMAT = (
@@ -173,6 +176,10 @@ class AsyncioCommandRunner:
             "TMPDIR": str(temp_dir),
         }
         for name in _SAFE_LOCALE_ENV:
+            value = os.environ.get(name)
+            if value:
+                environment[name] = value
+        for name in _PROXY_ENV:
             value = os.environ.get(name)
             if value:
                 environment[name] = value
