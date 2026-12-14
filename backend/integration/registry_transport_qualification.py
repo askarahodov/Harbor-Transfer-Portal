@@ -53,7 +53,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "backend"))
@@ -61,8 +61,8 @@ sys.path.insert(0, str(REPO_ROOT / "backend"))
 from app.config import RegistryTool, Settings  # noqa: E402
 from app.services.harbor_settings import EffectiveHarborSettings  # noqa: E402
 from app.services.nexus_service import NexusService, NexusServiceError  # noqa: E402
-from app.services.registry_client import resolve_image_transport  # noqa: E402
 from app.services.regctl_service import RegctlService, RegctlServiceError  # noqa: E402
+from app.services.registry_client import resolve_image_transport  # noqa: E402
 from app.services.skopeo_service import (  # noqa: E402
     ImageReference,
     SkopeoService,
@@ -543,7 +543,7 @@ def _nexus_service(
     # A Nexus Docker v2 profile resolves to the same EffectiveHarborSettings
     # that Harbor uses, so injecting the resolved endpoint exercises the real
     # NexusService path without a profile database.
-    setattr(service, "_resolve_nexus", lambda: endpoint)
+    service._resolve_nexus = lambda: endpoint  # type: ignore[method-assign]
     return service
 
 

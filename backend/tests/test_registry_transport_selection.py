@@ -435,6 +435,9 @@ def _build_image_oci_layout(root: Path, *, multi_arch: bool) -> tuple[Path, str]
         top_size = len(manifest)
 
     (root / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}', encoding="utf-8")
+    # The ref.name annotation is what both Skopeo and regctl use to resolve the
+    # layout tag (``ocidir://…:<tag>``); without it regctl reports "could not
+    # find entry in index.json".
     (root / "index.json").write_text(
         json.dumps(
             {
@@ -444,6 +447,7 @@ def _build_image_oci_layout(root: Path, *, multi_arch: bool) -> tuple[Path, str]
                         "mediaType": top_media_type,
                         "digest": f"sha256:{top}",
                         "size": top_size,
+                        "annotations": {"org.opencontainers.image.ref.name": "1.36"},
                     }
                 ],
             }
@@ -517,7 +521,7 @@ def test_skopeo_and_regctl_agree_on_oci_layout_digest(tmp_path: Path, multi_arch
 # -- multi-arch manifest list, real registry round-trip --------------------
 
 
-def _docker_registry_run(port: int) -> "subprocess.Popen[bytes]":
+def _docker_registry_run(port: int) -> subprocess.Popen[bytes]:
     return subprocess.Popen(
         ["docker", "run", "--rm", "-p", f"127.0.0.1:{port}:5000", "registry:2"],
         stdout=subprocess.DEVNULL,
