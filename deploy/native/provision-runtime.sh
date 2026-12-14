@@ -113,8 +113,9 @@ elif [ ! -f "$ARCHIVE" ]; then
 fi
 
 # Verify the digest BEFORE anything is extracted: a tampered archive must never
-# reach the filesystem.
-ACTUAL=$(sha256sum "$ARCHIVE" | cut -d' ' -f1)
+# reach the filesystem. Extract only the 64-hex digest so a platform-specific
+# suffix (e.g. Git Bash's "hash *file") can never corrupt the comparison.
+ACTUAL=$(sha256sum "$ARCHIVE" | grep -oE '^[0-9a-f]{64}')
 [ "$ACTUAL" = "$SHA" ] || fail "SHA-256 mismatch for $ASSET: expected $SHA, got $ACTUAL"
 printf '==> verified %s sha256 %s\n' "$ASSET" "$SHA"
 
