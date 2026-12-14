@@ -108,7 +108,10 @@ if [ "$DOWNLOAD" = 1 ]; then
   printf '==> downloading %s (release %s)\n' "$ASSET" "$RELEASE"
   curl -fL --retry 3 --retry-delay 2 -o "$ARCHIVE.part" "$URL"
   [ -s "$ARCHIVE.part" ] || fail "download failed or empty: $URL"
-  mv "$ARCHIVE.part" "$ARCHIVE"
+  # Overwrite in place (no rename): on Windows the runtime cache lives inside
+  # the output dir and a cross-dir rename can be refused.
+  cat "$ARCHIVE.part" > "$ARCHIVE"
+  rm -f "$ARCHIVE.part"
 elif [ ! -f "$ARCHIVE" ]; then
   fail "runtime archive not found: $ARCHIVE (pass --download or pre-seed --cache-dir)"
 fi
