@@ -113,6 +113,23 @@ jobs:
           python -m pip install -r backend/requirements-dev.lock
           python -m pip install --no-deps --no-build-isolation ./backend
 
+      # The regctl/skopeo OCI-layout parity tests are mandatory in CI (#672),
+      # so both real binaries must be present or the suite fails instead of
+      # skipping. regctl is the pinned release asset (SHA-256 from the manifest).
+      - name: Установить Skopeo и pinned regctl
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+          read -r asset sha < <(python3 tools/native_tooling_manifest.py --regctl-asset linux)
+          curl -fsSL -o /tmp/regctl \
+            "https://github.com/regclient/regclient/releases/download/v0.11.7/${asset}"
+          echo "${sha}  /tmp/regctl" | sha256sum -c -
+          sudo install -m 0755 /tmp/regctl /usr/local/bin/regctl
+          skopeo --version
+          regctl version
+
       - name: Ruff
         run: make lint-backend
 

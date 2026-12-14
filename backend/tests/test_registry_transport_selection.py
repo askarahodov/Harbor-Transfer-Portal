@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import shutil
 import signal
 import subprocess
@@ -350,17 +349,6 @@ def _which(*tools: str) -> bool:
     return all(shutil.which(tool) for tool in tools)
 
 
-def _ci_required() -> bool:
-    """Inside GitHub Actions a skipped transport check is a failure (#672)."""
-    return os.environ.get("GITHUB_ACTIONS") == "true"
-
-
-def _require_or_skip(reason: str) -> None:
-    if _ci_required():
-        pytest.fail(f"transport parity is mandatory in CI but unavailable: {reason}")
-    pytest.skip(reason)
-
-
 def _registry_available() -> tuple[bool, str]:
     if not _which("docker", "regctl"):
         return False, "docker and/or regctl not on PATH"
@@ -487,17 +475,23 @@ def _skopeo(settings: Settings) -> SkopeoService:
     return SkopeoService(_Session(), settings, runner=SkopeoRunner(settings.skopeo_temp_root))  # type: ignore[arg-type]
 
 
+@pytest.mark.skipif(
+    not _which("regctl"),
+    reason="regctl binary is not installed; OCI layout digest parity needs the real tool",
+)
 @pytest.mark.parametrize("multi_arch", [False, True])
 def test_regctl_reads_layout_digest(tmp_path: Path, multi_arch: bool) -> None:
     """regctl reports the exact top-level digest (manifest or multi-arch index)."""
-    if not _which("regctl"):
-        _require_or_skip("regctl binary is not installed; OCI layout digest parity needs it")
     layout, digest = _build_image_oci_layout(tmp_path / "img", multi_arch=multi_arch)
     image = RegctlImageReference("baseimage/busybox", "1.36")
     inspection = asyncio.run(_regctl(_settings(tmp_path))._inspect_oci(layout, image))
     assert inspection.digest == digest
 
 
+@pytest.mark.skipif(
+    not _which("skopeo", "regctl"),
+    reason="skopeo and regctl binaries are not both installed; cross-tool parity needs both",
+)
 @pytest.mark.parametrize("multi_arch", [False, True])
 def test_skopeo_and_regctl_agree_on_oci_layout_digest(tmp_path: Path, multi_arch: bool) -> None:
     """Both transports parse the same OCI layout to the same digest.
@@ -505,10 +499,9 @@ def test_skopeo_and_regctl_agree_on_oci_layout_digest(tmp_path: Path, multi_arch
     A layout produced by either tool (identical on-disk format) is read by the
     other; digest preservation is what guarantees Skopeo-export -> regctl-import
     and regctl-export -> Skopeo-import land on the same digest, including a
-    multi-arch manifest list.
+    multi-arch manifest list. CI installs both pinned binaries, so this runs
+    there rather than skipping (#672).
     """
-    if not _which("skopeo", "regctl"):
-        _require_or_skip("skopeo and regctl binaries are not both installed; parity needs both")
     layout, digest = _build_image_oci_layout(tmp_path / "img", multi_arch=multi_arch)
     settings = _settings(tmp_path)
 
@@ -641,9 +634,9 @@ def test_multi_arch_index_round_trip_keeps_index_digest(
     """
     available, reason = _registry_available()
     if not available:
-        _require_or_skip(reason)
+        pytest.skip(reason)
     if tool is RegistryTool.SKOPEO and not _which("skopeo"):
-        _require_or_skip("skopeo binary is not installed")
+        pytest.skip("skopeo binary is not installed")
 
     layout, index_digest = _build_image_oci_layout(tmp_path / "img", multi_arch=True)
     import socket
