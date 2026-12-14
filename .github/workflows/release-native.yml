@@ -1,33 +1,46 @@
 name: Release native artifacts
 
-# Builds the Native Edition deliverables (Windows Portable ZIP, Linux Portable
-# TAR.GZ, RPM, DEB) and, only when `publish=true`, attaches them to an EXISTING
-# GitHub Release tag. The Docker Edition is published by publish-images.yml and
-# is intentionally NOT rebuilt here.
+# Builds the Native Edition deliverables (Windows Portable ZIP + EXE, Linux
+# Portable TAR.GZ, RPM, DEB) and, only when `publish=true` on a tag, attaches
+# them to an EXISTING GitHub Release tag. The Docker Edition is published by
+# publish-images.yml and is intentionally NOT rebuilt here.
+#
+# Modes:
+#   * workflow_dispatch (tag ref)  — build, and publish only with publish=true;
+#   * workflow_dispatch (branch)  — dry run (never publishes);
+#   * pull_request                — full verification build, NEVER publishes and
+#                                    never requires a tag (no version/tag gate).
 #
 # This workflow NEVER creates or moves a tag: the owner creates/qualifies the
-# tag first; this job only uploads assets to that existing release.
+# tag first; the publish job only uploads assets to that existing release.
+# Build jobs are read-only; only the isolated publish job has contents: write.
 #
-# Manual-only. See docs/native-portable-bundle.md §"Release packaging".
+# See docs/native-portable-bundle.md §"Release packaging".
 
 on:
   workflow_dispatch:
     inputs:
       version:
         description: Canonical product version (X.Y.Z, without the leading v)
-        required: true
+        required: false
         type: string
       publish:
-        description: Attach artifacts to the existing GitHub Release tag
+        description: Attach artifacts to the existing GitHub Release tag (tag ref only)
         required: true
         default: false
         type: boolean
+  pull_request:
+    branches: [main]
+    paths:
+      - "deploy/native/**"
+      - "backend/Dockerfile"
+      - "tools/native_tooling_manifest.py"
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-native-${{ github.ref }}
+  group: release-native-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -40,20 +53,25 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
       tag: ${{ steps.check.outputs.tag }}
+      release: ${{ steps.check.outputs.release }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Version input matches the repository and the tag exists
+      - name: Resolve version and require the tag to match the built commit exactly
         id: check
         env:
           VERSION_INPUT: ${{ inputs.version }}
-          PUBLISH: ${{ inputs.publish }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_REF: ${{ github.ref }}
+          EVENT_REF_TYPE: ${{ github.ref_type }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version="$VERSION_INPUT"
-          # X.Y.Z only; no build metadata, no leading v.
+          if [ -z "$version" ]; then
+            version=$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' backend/app/__init__.py)
+          fi
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: $version" >&2; exit 2; }
           repo_version=$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' backend/app/__init__.py)
           if [ "$repo_version" != "$version" ]; then
@@ -61,18 +79,27 @@ jobs:
             echo "Version bumps are an owner step; refusing to mislabel artifacts." >&2
             exit 1
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # A pull request is a verification build: it has no tag and must not
+          # pretend to be a release, so the tag gate is skipped entirely.
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "PR verification build for version $version: no tag required, publishing disabled."
+            exit 0
+          fi
           tag="v$version"
-          # The tag must already exist on a commit reachable from this build and
-          # must point at a commit that is an ancestor of the built SHA.
+          # The tag MUST point at EXACTLY the built commit. An ancestor check is
+          # not enough: a tag on an older commit would mislabel these artifacts.
           git fetch --tags origin "refs/tags/$tag:refs/tags/$tag"
           tag_sha=$(git rev-parse "refs/tags/$tag^{commit}")
-          if ! git merge-base --is-ancestor "$tag_sha" "$GITHUB_SHA"; then
-            echo "ERROR: tag $tag ($tag_sha) is not an ancestor of $GITHUB_SHA" >&2
+          if [ "$tag_sha" != "$GITHUB_SHA" ]; then
+            echo "ERROR: tag $tag points at $tag_sha, but this build is $GITHUB_SHA" >&2
+            echo "Refusing to build a release whose tag does not match the commit exactly." >&2
             exit 1
           fi
-          echo "tag $tag -> $tag_sha (build $GITHUB_SHA)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag $tag -> $tag_sha (exact match with build $GITHUB_SHA)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release=true" >> "$GITHUB_OUTPUT"
 
   linux:
     name: Linux Portable TAR.GZ + RPM + DEB
@@ -98,20 +125,19 @@ jobs:
           npm ci
           npm run build
 
-      - name: Provision embedded Linux Python runtime
+      - name: Provision embedded Linux CPython runtime (python-build-standalone, pinned)
         run: |
-          set -eu
-          python3 -m venv "$RUNNER_TEMP/pyruntime"
-          "$RUNNER_TEMP/pyruntime/bin/python" -m pip install --upgrade --quiet pip
-          cp -RL "$RUNNER_TEMP/pyruntime" "$RUNNER_TEMP/runtime-dir"
-          "$RUNNER_TEMP/runtime-dir/bin/python" -m pip install --quiet \
-            --only-binary=:all: --no-deps -r backend/requirements-runtime.lock
+          ./deploy/native/provision-runtime.sh \
+            --platform linux-x86_64 \
+            --out "$RUNNER_TEMP/runtime-dir" \
+            --requirements backend/requirements-runtime.lock \
+            --download
 
       - name: Build Linux portable TAR.GZ
         run: |
           ./deploy/native/build-portable.sh \
             --platform linux-x86_64 \
-            --python-runtime "$RUNNER_TEMP/runtime-dir" \
+            --python-runtime-dir "$RUNNER_TEMP/runtime-dir" \
             --download --allow-network \
             --archive tar.gz \
             --out "$RUNNER_TEMP/out"
@@ -176,31 +202,21 @@ jobs:
           npm ci
           npm run build
 
-      - name: Provision embedded Windows Python runtime
-        shell: pwsh
+      - name: Provision embedded Windows CPython runtime (python-build-standalone, pinned)
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $runtime = Join-Path $env:RUNNER_TEMP 'runtime-dir'
-          if (Test-Path $runtime) { Remove-Item -Recurse -Force $runtime }
-          python -m venv $runtime
-          $py = Join-Path $runtime 'Scripts\python.exe'
-          & $py -m pip install --quiet --upgrade pip
-          $filtered = Join-Path $env:RUNNER_TEMP 'requirements-windows.txt'
-          Get-Content backend/requirements-runtime.lock |
-            Where-Object { $_ -notmatch '^uvloop' } |
-            Set-Content $filtered
-          & $py -m pip install --quiet -r $filtered
-          & $py -c "import fastapi, uvicorn; print('windows runtime deps ok')"
-          if ($LASTEXITCODE -ne 0) { throw 'embedded runtime cannot import fastapi/uvicorn' }
+          ./deploy/native/provision-runtime.sh \
+            --platform windows-x86_64 \
+            --out "$RUNNER_TEMP/runtime-dir" \
+            --requirements backend/requirements-runtime.lock \
+            --download
 
       - name: Build Windows portable ZIP
         shell: bash
-        env:
-          HTP_RUNTIME_SITE_PACKAGES: ${{ runner.temp }}/runtime-dir/site-packages
         run: |
           ./deploy/native/build-portable.sh \
             --platform windows-x86_64 \
-            --python-runtime "$RUNNER_TEMP/runtime-dir" \
+            --python-runtime-dir "$RUNNER_TEMP/runtime-dir" \
             --download --allow-network \
             --archive zip \
             --out "$RUNNER_TEMP/out"
@@ -213,7 +229,7 @@ jobs:
           python3 deploy/native/bundle_manifest.py --verify --root "$BUNDLE"
           test -s "$BUNDLE/bin/regctl.exe"
           test -s "$BUNDLE/bin/helm.exe"
-          test -s "$BUNDLE/python/runtime/Scripts/python.exe"
+          test -s "$BUNDLE/python/runtime/python.exe"
           test -s "$BUNDLE/app/frontend/index.html"
 
       - name: Smoke-run the Windows bundle
@@ -287,9 +303,11 @@ jobs:
           if-no-files-found: error
 
   manifest:
-    name: SHA256SUMS + manifest.json + publish gate
+    name: SHA256SUMS + manifest.json + required-format gate
     needs: [validate, linux, windows]
     runs-on: ubuntu-latest
+    outputs:
+      dist: ${{ steps.package.outputs.dist }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -298,15 +316,43 @@ jobs:
           path: ${{ runner.temp }}/dist
           merge-multiple: true
 
-      - name: Verify each artifact reports the requested version
+      - name: Every required format must be present (ZIP, TAR.GZ, RPM, DEB, EXE)
+        id: package
         env:
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/dist"
           ls -l
+          missing=0
+          require() {
+            # $1 = glob, $2 = human label
+            if ls $1 >/dev/null 2>&1; then
+              echo "ok: $2 -> $(ls $1)"
+            else
+              echo "ERROR: required artifact missing: $2 (pattern $1)" >&2
+              missing=1
+            fi
+          }
+          require '*.zip' 'Windows Portable ZIP'
+          require '*.tar.gz' 'Linux Portable TAR.GZ'
+          require '*.rpm' 'Linux RPM'
+          require '*.deb' 'Linux DEB'
+          require "harbor-transfer-portal-native-setup-$VERSION.exe" 'Windows EXE installer'
+          if [ "$missing" -ne 0 ]; then
+            echo "ERROR: one or more required native formats were not built." >&2
+            exit 1
+          fi
+          echo "dist=$RUNNER_TEMP/dist" >> "$GITHUB_OUTPUT"
+
+      - name: Verify each artifact reports the requested version
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/dist"
           python3 - "$VERSION" <<'PY'
-          import sys, zipfile, tarfile, pathlib, json
+          import sys, zipfile, tarfile, pathlib
           version = sys.argv[1]
           root = pathlib.Path(".")
           def bundle_version_from_zip(path):
@@ -329,7 +375,6 @@ jobs:
                   raise SystemExit(f"{path.name}: bundle VERSION {got!r} != {version!r}")
           print("portable bundle versions match", version)
           PY
-          # DEB/RPM package versions.
           for deb in *.deb; do
             [ -e "$deb" ] || continue
             dpkg-deb -f "$deb" Version | grep -qx "$VERSION"
@@ -341,7 +386,6 @@ jobs:
               rpm -qp --qf '%{VERSION}' "$rpmfile" | grep -qx "$VERSION"
             done
           fi
-          # The EXE filename embeds the version.
           ls harbor-transfer-portal-native-setup-"$VERSION".exe
 
       - name: Write SHA256SUMS and manifest.json
@@ -382,8 +426,30 @@ jobs:
           cd "$RUNNER_TEMP/dist"
           sha256sum -c SHA256SUMS
 
-      - name: Publish to the existing GitHub Release (only when publish=true)
-        if: ${{ inputs.publish }}
+      - name: Upload release bundle (SHA256SUMS + manifest + artifacts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-native
+          path: |
+            ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish to the existing GitHub Release (write access)
+    # Only on an explicit request, only for a tag build (validate sets
+    # release=true for workflow_dispatch on a tag ref, false for PRs/branches).
+    needs: [validate, manifest]
+    if: ${{ inputs.publish && needs.validate.outputs.release == 'true' }}
+    runs-on: ubuntu-latest
+    # The ONLY job that can write to the repository; build jobs are read-only.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-native
+          path: ${{ runner.temp }}/dist
+      - name: Upload assets to the existing release (never creates a tag/release)
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.validate.outputs.tag }}
@@ -394,17 +460,4 @@ jobs:
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
             --clobber=false SHA256SUMS manifest.json ./*.zip ./*.tar.gz ./*.deb ./*.rpm ./*.exe
-
-      - name: Publish skipped (publish=false)
-        if: ${{ !inputs.publish }}
-        run: |
-          echo "publish=false: artifacts and checksums are available as workflow artifacts only;"
-          echo "no tag, release or asset was created or modified."
-
-      - name: Upload release bundle (SHA256SUMS + manifest + artifacts)
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-native
-          path: |
-            ${{ runner.temp }}/dist/*
-          if-no-files-found: error
+          echo "uploaded native assets to existing release $TAG"

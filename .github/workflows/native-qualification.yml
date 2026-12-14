@@ -1,11 +1,20 @@
 name: Native Edition qualification
 
 # Builds and *runs* the Native Edition portable bundle on the real target
-# runners (windows-latest, ubuntu-latest) and on a clean Ubuntu system for the
-# Linux packages. Nothing here is simulated: the artifact must start, answer
-# /api/health, serve the SPA, 404 unknown API paths, stop and start again.
+# runners (windows-latest, ubuntu-latest) and on clean, Python-less systems.
+# Nothing here is simulated: the artifact must start, answer /api/health, serve
+# the SPA, 404 unknown API paths, stop and start again, and transfer a real
+# image and a real Helm chart through the Portal API.
 #
-# Manual-only on purpose: it is a release qualification gate, not a per-PR job.
+# Two things are deliberately separated:
+#   * BUILD jobs run on ubuntu-latest / windows-latest with Python installed;
+#   * ACCEPTANCE jobs run on a clean system where the system Python is
+#     physically absent (debian:bookworm-slim without python3 for Linux; the
+#     runner's Python removed from disk for Windows). `env -i`/PATH stripping is
+#     not accepted as proof.
+#
+# Manual-only on purpose for the qualification runs; it also runs on push to
+# main when the native bundle inputs change.
 
 on:
   workflow_dispatch:
@@ -24,7 +33,7 @@ env:
 
 jobs:
   linux-portable:
-    name: Linux portable TAR.GZ — build and run
+    name: Linux portable TAR.GZ — build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,20 +55,19 @@ jobs:
           npm ci
           npm run build
 
-      - name: Provision embedded Python runtime
+      - name: Provision embedded Linux CPython runtime (python-build-standalone, pinned)
         run: |
-          set -eu
-          python3 -m venv "$RUNNER_TEMP/pyruntime"
-          "$RUNNER_TEMP/pyruntime/bin/python" -m pip install --upgrade --quiet pip
-          cp -RL "$RUNNER_TEMP/pyruntime" "$RUNNER_TEMP/runtime-dir"
-          "$RUNNER_TEMP/runtime-dir/bin/python" -m pip install --quiet \
-            --only-binary=:all: --no-deps -r backend/requirements-runtime.lock
+          ./deploy/native/provision-runtime.sh \
+            --platform linux-x86_64 \
+            --out "$RUNNER_TEMP/runtime-dir" \
+            --requirements backend/requirements-runtime.lock \
+            --download
 
       - name: Build portable bundle
         run: |
           ./deploy/native/build-portable.sh \
             --platform linux-x86_64 \
-            --python-runtime "$RUNNER_TEMP/runtime-dir" \
+            --python-runtime-dir "$RUNNER_TEMP/runtime-dir" \
             --download --allow-network \
             --archive tar.gz \
             --out "$RUNNER_TEMP/out"
@@ -69,13 +77,84 @@ jobs:
           python3 deploy/native/bundle_manifest.py --verify \
             --root "$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
 
-      - name: Run the bundle on a clean runner
+      - name: Bundle does not embed a virtualenv
+        run: |
+          set -eu
+          BUNDLE="$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
+          grep -q '"runtime_bundled": true' "$BUNDLE/bundle-manifest.json"
+          if find "$BUNDLE/python" -name pyvenv.cfg -print -quit | grep -q .; then
+            echo 'bundle embeds pyvenv.cfg (a venv, not an autonomous runtime)' >&2
+            exit 1
+          fi
+          test -x "$BUNDLE/python/runtime/bin/python3.12"
+          test -x "$BUNDLE/run.sh"
+
+      - name: Upload Linux portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-linux-x86_64-portable
+          path: |
+            ${{ runner.temp }}/out/*.tar.gz
+            ${{ runner.temp }}/out/*/bundle-manifest.json
+            ${{ runner.temp }}/out/*/VERSION
+          if-no-files-found: error
+
+  linux-acceptance:
+    name: Linux acceptance — run on a clean system with no Python at all
+    needs: linux-portable
+    runs-on: ubuntu-latest
+    # A stock debian:bookworm-slim image ships NO python3/python. The bundle must
+    # run with the interpreter physically absent from the OS.
+    container:
+      image: debian:bookworm-slim
+    steps:
+      - name: Prove the system has no Python before installing anything
+        run: |
+          set -eu
+          # Neither interpreter may exist; if either does, the image is not clean.
+          if command -v python3 || command -v python; then
+            echo 'clean image unexpectedly contains a Python interpreter' >&2
+            exit 1
+          fi
+          if ls /usr/bin/python* /usr/local/bin/python* 2>/dev/null; then
+            echo 'Python binaries exist on a "clean" image' >&2
+            exit 1
+          fi
+          echo 'confirmed: no python3/python on PATH or on disk'
+
+      - name: Install only non-Python runtime prerequisites
+        run: |
+          set -eu
+          apt-get update -qq
+          # curl for probes, tar/gzip to unpack, ca-certificates for HTTPS probes.
+          # python3 is intentionally NOT installed.
+          apt-get install -y -qq --no-install-recommends curl tar gzip ca-certificates
+          if command -v python3; then echo 'python3 appeared after apt install' >&2; exit 1; fi
+          echo 'still no python3 after prerequisites'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-linux-x86_64-portable
+          path: ${{ runner.temp }}/artifact
+
+      - name: Unpack into a path with spaces and Cyrillic characters
+        run: |
+          set -eu
+          DEST="/tmp/Тест Портал 2.0"
+          rm -rf "$DEST"
+          mkdir -p "$DEST"
+          archive=$(find "$RUNNER_TEMP/artifact" -name '*.tar.gz' | head -n1)
+          test -n "$archive"
+          tar -xzf "$archive" -C "$DEST"
+          ls -la "$DEST"
+          echo "BUNDLE=$DEST/harbor-transfer-portal-native-linux-x86_64" >> "$GITHUB_ENV"
+
+      - name: Start, health, SPA, API 404, stop, restart on the clean system
         env:
           HTP_PORT: "18080"
           HTP_NO_BROWSER: "1"
         run: |
           set -eu
-          BUNDLE="$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
           "$BUNDLE/run.sh" start
           "$BUNDLE/run.sh" status
           curl -fsS "http://127.0.0.1:$HTP_PORT/api/health" | grep -q '"status":"ok"'
@@ -90,28 +169,23 @@ jobs:
           "$BUNDLE/run.sh" status
           "$BUNDLE/run.sh" stop
 
-      - name: Bundle does not depend on the system Python
+      - name: Embedded interpreter imports nothing from the build host
         run: |
           set -eu
-          BUNDLE="$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
-          grep -q '"runtime_bundled": true' "$BUNDLE/bundle-manifest.json"
-          test -x "$BUNDLE/python/runtime/bin/python3.12"
-          # Prove the portal works with PATH stripped of any system Python.
-          env -i HOME="$HOME" PATH=/usr/bin:/bin \
-            "$BUNDLE/python/runtime/bin/python3.12" -c 'import fastapi, uvicorn; print("deps ok")'
-
-      - name: Upload Linux portable artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-linux-x86_64-portable
-          path: |
-            ${{ runner.temp }}/out/*.tar.gz
-            ${{ runner.temp }}/out/*/bundle-manifest.json
-            ${{ runner.temp }}/out/*/VERSION
-          if-no-files-found: error
+          # The system has no python3; only the embedded one exists. Show that
+          # sys.path stays inside the bundle and the deps import.
+          "$BUNDLE/python/runtime/bin/python3.12" - <<'PY'
+          import sys
+          for entry in sys.path:
+              if entry and "site-packages" in entry and entry.startswith(("/usr/", "/opt/hostedtoolcache")):
+                  raise SystemExit(f"system site-packages leaked into sys.path: {entry}")
+          import fastapi, uvicorn
+          print("embedded deps ok:", fastapi.__version__, uvicorn.__version__)
+          print("sys.prefix:", sys.prefix)
+          PY
 
   windows-portable:
-    name: Windows portable ZIP — build and run
+    name: Windows portable ZIP — build
     runs-on: windows-latest
     defaults:
       run:
@@ -137,39 +211,21 @@ jobs:
           npm ci
           npm run build
 
-      - name: Provision embedded Windows Python runtime
-        shell: pwsh
+      - name: Provision embedded Windows CPython runtime (python-build-standalone, pinned)
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $runtime = Join-Path $env:RUNNER_TEMP 'runtime-dir'
-          if (Test-Path $runtime) { Remove-Item -Recurse -Force $runtime }
-          # A normal (non-virtualenv) interpreter folder is self-contained: it
-          # ships its own site-packages, so the portable bundle needs no system
-          # Python on the target host.
-          python -m venv $runtime
-          $py = Join-Path $runtime 'Scripts\python.exe'
-          & $py -m pip install --quiet --upgrade pip
-          # uvloop is Linux/macOS only; filter it out for the Windows runtime.
-          $filtered = Join-Path $env:RUNNER_TEMP 'requirements-windows.txt'
-          Get-Content backend/requirements-runtime.lock |
-            Where-Object { $_ -notmatch '^uvloop' } |
-            Set-Content $filtered
-          & $py -m pip install --quiet -r $filtered
-          # Flatten the venv into a copyable directory layout the bundle expects.
-          Copy-Item (Join-Path $runtime 'pyvenv.cfg') (Join-Path $env:RUNNER_TEMP 'pyvenv.cfg.bak')
-          & $py -c "import fastapi, uvicorn, sys; print('windows runtime deps ok:', fastapi.__version__, sys.prefix)"
-          if ($LASTEXITCODE -ne 0) { throw 'embedded runtime cannot import fastapi/uvicorn' }
+          ./deploy/native/provision-runtime.sh \
+            --platform windows-x86_64 \
+            --out "$RUNNER_TEMP/runtime-dir" \
+            --requirements backend/requirements-runtime.lock \
+            --download
 
       - name: Build portable bundle
         shell: bash
-        env:
-          # The build script copies the runtime verbatim instead of re-running
-          # pip inside the embeddable distribution.
-          HTP_RUNTIME_SITE_PACKAGES: ${{ runner.temp }}/runtime-dir/site-packages
         run: |
           ./deploy/native/build-portable.sh \
             --platform windows-x86_64 \
-            --python-runtime "$RUNNER_TEMP/runtime-dir" \
+            --python-runtime-dir "$RUNNER_TEMP/runtime-dir" \
             --download --allow-network \
             --archive zip \
             --out "$RUNNER_TEMP/out"
@@ -182,21 +238,86 @@ jobs:
           python3 deploy/native/bundle_manifest.py --verify --root "$BUNDLE"
           test -s "$BUNDLE/bin/regctl.exe"
           test -s "$BUNDLE/bin/helm.exe"
-          test -s "$BUNDLE/python/runtime/Scripts/python.exe"
+          test -s "$BUNDLE/python/runtime/python.exe"
           test -s "$BUNDLE/app/frontend/index.html"
+          test -s "$BUNDLE/run.cmd"
           ! test -e "$BUNDLE/bin/regctl.exe.README"
           ! test -e "$BUNDLE/bin/helm.exe.README"
           ! test -e "$BUNDLE/app/frontend/PLACEHOLDER.txt"
+          if find "$BUNDLE/python" -name pyvenv.cfg -print -quit | grep -q .; then
+            echo 'bundle embeds pyvenv.cfg (a venv, not an autonomous runtime)' >&2
+            exit 1
+          fi
           "$BUNDLE/bin/helm.exe" version
           "$BUNDLE/bin/regctl.exe" version
 
-      - name: Run the bundle (first start, restart, status, stop)
+      - name: Upload Windows portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-windows-x86_64-portable
+          path: |
+            ${{ runner.temp }}/out/*.zip
+            ${{ runner.temp }}/out/*/bundle-manifest.json
+            ${{ runner.temp }}/out/*/VERSION
+          if-no-files-found: error
+
+  windows-acceptance:
+    name: Windows acceptance — run after removing every system Python
+    needs: windows-portable
+    runs-on: windows-latest
+    defaults:
+      run:
         shell: pwsh
+    steps:
+      - name: Remove every Python interpreter from the machine
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Physically delete the runner's Python: uninstall registered Python,
+          # then remove the remaining tool-cache and Program Files trees.
+          Get-ChildItem -Path "C:\hostedtoolcache\windows" -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'Python' } |
+            ForEach-Object { Remove-Item -Recurse -Force $_.FullName }
+          foreach ($root in @("$env:ProgramFiles\Python*", "$env:LOCALAPPDATA\Programs\Python", "C:\Python*")) {
+            Get-Item $root -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -Recurse -Force $_.FullName }
+          }
+          # Drop every Python directory from PATH.
+          $env:PATH = (($env:PATH -split ';') | Where-Object { $_ -notmatch 'python' }) -join ';'
+          [Environment]::SetEnvironmentVariable('PATH', $env:PATH, 'Process')
+
+      - name: Prove python is physically gone
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $found = Get-Command python, python3, py -ErrorAction SilentlyContinue
+          if ($found) { throw "a system Python still resolves: $($found.Source)" }
+          $onDisk = Get-ChildItem -Path C:\ -Recurse -Filter python.exe -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if ($onDisk) { throw "python.exe still on disk: $($onDisk.FullName)" }
+          Write-Host 'confirmed: no python.exe on PATH or on disk'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-windows-x86_64-portable
+          path: ${{ runner.temp }}/artifact
+
+      - name: Unpack into a path with spaces and Cyrillic characters
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:RUNNER_TEMP 'Тест Портал 2.0'
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          $zip = Get-ChildItem -Path "$env:RUNNER_TEMP\artifact" -Filter *.zip -Recurse |
+            Select-Object -First 1
+          if (-not $zip) { throw 'portable ZIP not found' }
+          Expand-Archive -Path $zip.FullName -DestinationPath $dest
+          $bundle = Join-Path $dest 'harbor-transfer-portal-native-windows-x86_64'
+          "BUNDLE=$bundle" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Run the bundle (first start, restart, status, stop) on the clean system
         env:
           HTP_PORT: "18080"
         run: |
           $ErrorActionPreference = 'Stop'
-          $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64' 
+          $bundle = $env:BUNDLE
           $env:HTP_NO_BROWSER = '1'
           & "$bundle\run.cmd" start
           if ($LASTEXITCODE -ne 0) { throw 'first start failed' }
@@ -225,22 +346,114 @@ jobs:
           & "$bundle\run.cmd" stop
 
       - name: JWT secret generated on first run
-        shell: pwsh
         run: |
-          $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64'
+          $bundle = $env:BUNDLE
           $secret = Join-Path $bundle 'data\secrets\jwt-secret'
           if (-not (Test-Path $secret)) { throw 'JWT secret was not generated' }
           if ((Get-Item $secret).Length -lt 40) { throw 'JWT secret looks too short' }
 
-      - name: Upload Windows portable artifact
-        uses: actions/upload-artifact@v4
+  native-transfer-e2e:
+    name: Real image + Helm chart transfer through the Native Portal API
+    runs-on: ubuntu-latest
+    # A real isolated Nexus (Docker v2 + classic Helm) plays SOURCE and TARGET
+    # registries; the Portal instances run from the portable bundle's own Python.
+    services:
+      registry:
+        image: registry:2
+        ports:
+          - 5055:5000
+        options: >-
+          --health-cmd "wget -q -O- http://127.0.0.1:5000/v2/||exit 1"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          name: native-windows-x86_64-portable
-          path: |
-            ${{ runner.temp }}/out/*.zip
-            ${{ runner.temp }}/out/*/bundle-manifest.json
-            ${{ runner.temp }}/out/*/VERSION
-          if-no-files-found: error
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Provision embedded CPython runtime with backend deps
+        run: |
+          ./deploy/native/provision-runtime.sh \
+            --platform linux-x86_64 \
+            --out "$RUNNER_TEMP/runtime-dir" \
+            --requirements backend/requirements-runtime.lock \
+            --download
+
+      - name: Start isolated Nexus (pre-OCI Docker v2 + classic Helm) and proxies
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet -r backend/requirements-runtime.lock
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+          docker pull "sonatype/nexus3:3.69.0"
+          docker run --detach --name htp-nexus-e2e --memory 4g \
+            -p 127.0.0.1:8081:8081 -p 127.0.0.1:8082:8082 -p 127.0.0.1:8083:8083 \
+            -e INSTALL4J_ADD_VM_PARAMS="-Xms512m -Xmx2g -XX:MaxDirectMemorySize=1g" \
+            "sonatype/nexus3:3.69.0"
+          trap 'docker rm -f htp-nexus-tls-proxy 2>/dev/null || true; docker rm -f htp-nexus-e2e 2>/dev/null || true' EXIT
+          HTP_NEXUS_E2E_PASSWORD_FILE=/tmp/htp-nexus-admin-password \
+            python3 tools/nexus_e2e_setup.py --password-file /tmp/htp-nexus-admin-password
+          tls_dir=/tmp/htp-nexus-e2e-tls
+          mkdir -p "$tls_dir"
+          openssl req -x509 -newkey rsa:2048 -sha256 -days 1 -nodes \
+            -keyout "${tls_dir}/server.key" -out "${tls_dir}/server.crt" \
+            -subj "/CN=localhost" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost"
+          cat > "${tls_dir}/default.conf" <<'NGINX'
+          server {
+            listen 8444 ssl;
+            server_name localhost;
+            ssl_certificate /certs/server.crt;
+            ssl_certificate_key /certs/server.key;
+            location / {
+              proxy_pass http://127.0.0.1:8081;
+              proxy_http_version 1.1;
+              proxy_set_header Host $http_host;
+            }
+          }
+          NGINX
+          docker run --detach --name htp-nexus-tls-proxy --network host \
+            -v "${tls_dir}/default.conf:/etc/nginx/conf.d/default.conf:ro" \
+            -v "${tls_dir}/server.crt:/certs/server.crt:ro" \
+            -v "${tls_dir}/server.key:/certs/server.key:ro" \
+            nginx:1.27.5-alpine
+          for i in $(seq 1 30); do
+            if curl -sk https://127.0.0.1:8444/service/rest/v1/status >/dev/null; then break; fi
+            sleep 1
+          done
+
+      - name: Transfer a real image and a real Helm chart via the Native Portal API
+        env:
+          HTP_NEXUS_LEGACY_E2E: '1'
+          HTP_NEXUS_E2E_PASSWORD_FILE: /tmp/htp-nexus-admin-password
+          HTP_NEXUS_TLS_CA_FILE: /tmp/htp-nexus-e2e-tls/server.crt
+          HTP_NEXUS_HELM_HTTPS_URL: https://127.0.0.1:8444
+          # Run the acceptance driver with the bundle's embedded interpreter: no
+          # system Python is used for the actual transfer.
+          HTP_RUNTIME_PY: ${{ runner.temp }}/runtime-dir/bin/python3.12
+        run: |
+          set -euo pipefail
+          cd backend
+          "$HTP_RUNTIME_PY" -m pytest -v -x \
+            tests/test_nexus_helm_bundle_e2e.py::test_real_mixed_docker_and_classic_helm_signed_bundle_to_target
+
+      - name: Stop disposable Nexus
+        if: always()
+        run: |
+          docker rm -f htp-nexus-tls-proxy 2>/dev/null || true
+          docker rm -f htp-nexus-e2e 2>/dev/null || true
+          rm -f /tmp/htp-nexus-admin-password
+          rm -rf /tmp/htp-nexus-e2e-tls
 
   linux-packages:
     name: Linux RPM/DEB — install, lifecycle, upgrade, backup/restore
@@ -264,7 +477,6 @@ jobs:
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      # --- Build two package sets: current (N) and upgrade target (N+1) -----
       - name: Repack the SAME bundle twice with distinct PORTAL_VERSION
         id: packages
         env:
@@ -277,7 +489,6 @@ jobs:
           tar -xzf "${{ steps.locate.outputs.archive }}" -C "$WORK/base"
           SRC=$(find "$WORK/base" -maxdepth 1 -mindepth 1 -type d | head -n1)
           test -f "$SRC/run.sh"
-          # A package version is X.Y.Z; bump the patch for the upgrade build.
           MAJOR=$(printf '%s' "$BASE_VERSION" | cut -d. -f1)
           MINOR=$(printf '%s' "$BASE_VERSION" | cut -d. -f2)
           PATCH=$(printf '%s' "$BASE_VERSION" | cut -d. -f3)
@@ -306,15 +517,12 @@ jobs:
           set -eu
           base_deb=$(find "$RUNNER_TEMP/packages/base" -name '*.deb' | head -n1)
           base_rpm=$(find "$RUNNER_TEMP/packages/base" -name '*.rpm' | head -n1)
-          # DEB tree
           dpkg-deb -c "$base_deb" | grep -q './opt/harbor-transfer-portal/run.sh'
           dpkg-deb -c "$base_deb" | grep -q './etc/harbor-transfer-portal/harbor-transfer-portal.env'
           dpkg-deb -c "$base_deb" | grep -q './lib/systemd/system/harbor-transfer-portal.service'
-          # RPM tree
           rpm -qlp "$base_rpm" | grep -q '^/opt/harbor-transfer-portal/run.sh$'
           rpm -qlp "$base_rpm" | grep -q '^/etc/harbor-transfer-portal/harbor-transfer-portal.env$'
           rpm -qlp "$base_rpm" | grep -q '^/usr/lib/systemd/system/harbor-transfer-portal.service$'
-          # The systemd unit must point the service at the persistent data dir.
           rpm -qp --qf '%{VERSION}' "$base_rpm" | grep -qx "${{ steps.packages.outputs.base }}"
           unit=$(rpm -qlp "$base_rpm" | grep 'harbor-transfer-portal.service$')
           rpm2cpio "$base_rpm" | cpio -i --to-stdout "${unit#/}" | grep -q '/var/lib/harbor-transfer-portal'
@@ -339,7 +547,6 @@ jobs:
           base_rpm=$(basename "$(find "$RUNNER_TEMP/packages/base" -name '*.rpm' | head -n1)")
           next_rpm=$(basename "$(find "$RUNNER_TEMP/packages/next" -name '*.rpm' | head -n1)")
           echo "base=$base_rpm next=$next_rpm"
-          # A systemd-enabled container: boot systemd as PID 1 and wait for it.
           docker run -d --name htp-rpm --privileged --cgroupns=host \
             -v "$RUNNER_TEMP/packages:/pkgs:ro" \
             -v "$(pwd)/deploy/native/optional:/opt/htp-optional:ro" \
