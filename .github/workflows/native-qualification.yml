@@ -149,15 +149,6 @@ jobs:
             ${{ runner.temp }}/out/*/VERSION
           if-no-files-found: error
 
-      - name: Upload Linux portable artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-linux-x86_64-portable
-          path: |
-            ${{ runner.temp }}/out/*.tar.gz
-            ${{ runner.temp }}/out/*/bundle-manifest.json
-            ${{ runner.temp }}/out/*/VERSION
-          if-no-files-found: error
 
   linux-acceptance:
     name: Linux acceptance — run on a clean system with no Python at all
@@ -194,7 +185,9 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: native-linux-x86_64-portable
+          # The matrix produces one artifact per transport; acceptance and
+          # packaging use the skopeo row deterministically.
+          name: native-linux-x86_64-portable-skopeo
           path: ${{ runner.temp }}/artifact
 
       - name: Unpack into a path with spaces and Cyrillic characters
@@ -243,16 +236,6 @@ jobs:
           print("embedded deps ok:", fastapi.__version__, uvicorn.__version__)
           print("sys.prefix:", sys.prefix)
           PY
-
-      - name: Upload Linux portable artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-linux-x86_64-portable
-          path: |
-            ${{ runner.temp }}/out/*.tar.gz
-            ${{ runner.temp }}/out/*/bundle-manifest.json
-            ${{ runner.temp }}/out/*/VERSION
-          if-no-files-found: error
 
   windows-portable:
     name: Windows portable ZIP — build
@@ -633,7 +616,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: native-linux-x86_64-portable
+          # The matrix produces one artifact per transport; acceptance and
+          # packaging use the skopeo row deterministically.
+          name: native-linux-x86_64-portable-skopeo
           path: ${{ runner.temp }}/artifact
       - name: Locate portable archive
         id: locate

@@ -25,6 +25,10 @@ $ErrorActionPreference = 'Stop'
 
 $regctl = Join-Path $Bundle 'bin\regctl.exe'
 $py = Join-Path $Bundle 'python\runtime\Scripts\python.exe'
+if (-not (Test-Path $py)) {
+    # python-build-standalone layout: the interpreter sits directly in runtime/
+    $py = Join-Path $Bundle 'python\runtime\python.exe'
+}
 $appDir = Join-Path $Bundle 'app'
 $tempRoot = Join-Path $env:RUNNER_TEMP 'regctl-cancel-tmp'
 $script = Join-Path $env:RUNNER_TEMP 'regctl_cancel_check.py'
