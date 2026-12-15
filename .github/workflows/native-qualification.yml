@@ -648,24 +648,23 @@ jobs:
           base_rpm=$(basename "$(find "$RUNNER_TEMP/packages/base" -name '*.rpm' | head -n1)")
           next_rpm=$(basename "$(find "$RUNNER_TEMP/packages/next" -name '*.rpm' | head -n1)")
           echo "base=$base_rpm next=$next_rpm"
-          # rockylinux:9 is minimal: systemd must be installed before the
-          # container can boot with it as PID 1. Start it idle, install the
-          # bits, then replace PID 1 with a real init (`docker exec` replaces
-          # the process tree, so run init in a foreground exec and let the
-          # container keep that as its main process via a shell).
+          # rockylinux:9 is minimal and has no systemd. systemd must be PID 1
+          # from the moment the container starts, so install it into an image
+          # layer first, then boot that image with /usr/sbin/init as entrypoint.
+          docker build -q -t htp-rpm-base - <<'DOCKERFILE' >/dev/null
+          FROM rockylinux:9
+          RUN dnf -y -q install systemd python3 \
+              && dnf -q clean all \
+              && rm -rf /var/cache/dnf
+          DOCKERFILE
+          # --cgroupns=host + a writable cgroup mount let systemd manage units.
           docker run -d --name htp-rpm --privileged --cgroupns=host \
             -v "$RUNNER_TEMP/packages:/pkgs:ro" \
             -v "$(pwd)/deploy/native/optional:/opt/htp-optional:ro" \
-            -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
-            rockylinux:9 sleep infinity
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            --entrypoint /usr/sbin/init \
+            htp-rpm-base
           trap 'docker rm -f htp-rpm >/dev/null 2>&1 || :' EXIT
-          # rocky:9 ships curl-minimal, which conflicts with the full curl
-          # package; install only what is missing.
-          docker exec htp-rpm dnf -y -q install systemd python3
-          # systemd cannot be exec'd inside a container whose PID 1 already
-          # runs another process, so start it as a detached session and wait
-          # for it to become the system manager.
-          docker exec -d htp-rpm /usr/sbin/init
           for i in $(seq 1 30); do
             state=$(docker exec htp-rpm systemctl is-system-running 2>/dev/null || true)
             case "$state" in
