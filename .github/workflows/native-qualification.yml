@@ -648,23 +648,37 @@ jobs:
           base_rpm=$(basename "$(find "$RUNNER_TEMP/packages/base" -name '*.rpm' | head -n1)")
           next_rpm=$(basename "$(find "$RUNNER_TEMP/packages/next" -name '*.rpm' | head -n1)")
           echo "base=$base_rpm next=$next_rpm"
-          # Minimal rockylinux:9 has no systemd; install it first, then boot
-          # the container with systemd as PID 1.
+          # rockylinux:9 is minimal: systemd must be installed before the
+          # container can boot with it as PID 1. Start it idle, install the
+          # bits, then replace PID 1 with a real init (`docker exec` replaces
+          # the process tree, so run init in a foreground exec and let the
+          # container keep that as its main process via a shell).
           docker run -d --name htp-rpm --privileged --cgroupns=host \
             -v "$RUNNER_TEMP/packages:/pkgs:ro" \
             -v "$(pwd)/deploy/native/optional:/opt/htp-optional:ro" \
             -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
             rockylinux:9 sleep infinity
           trap 'docker rm -f htp-rpm >/dev/null 2>&1 || :' EXIT
-          # rocky:9 already ships curl-minimal, which conflicts with the full
-          # curl package; install only what is missing.
+          # rocky:9 ships curl-minimal, which conflicts with the full curl
+          # package; install only what is missing.
           docker exec htp-rpm dnf -y -q install systemd python3
-          docker exec htp-rpm /usr/sbin/init >/dev/null 2>&1 &
+          # systemd cannot be exec'd inside a container whose PID 1 already
+          # runs another process, so start it as a detached session and wait
+          # for it to become the system manager.
+          docker exec -d htp-rpm /usr/sbin/init
           for i in $(seq 1 30); do
-            if docker exec htp-rpm systemctl is-system-running >/dev/null 2>&1; then break; fi
-            sleep 1
+            state=$(docker exec htp-rpm systemctl is-system-running 2>/dev/null || true)
+            case "$state" in
+              running|degraded) break ;;
+            esac
+            sleep 2
           done
-          docker exec htp-rpm systemctl is-system-running
+          state=$(docker exec htp-rpm systemctl is-system-running)
+          echo "systemd state: $state"
+          case "$state" in
+            running|degraded) ;;
+            *) docker exec htp-rpm journalctl --no-pager -n 80; exit 1 ;;
+          esac
           docker exec htp-rpm bash -lc "dnf -y -q install /pkgs/base/$base_rpm"
           docker exec htp-rpm bash -lc "rpm -q harbor-transfer-portal"
           docker exec htp-rpm systemctl is-active harbor-transfer-portal \
