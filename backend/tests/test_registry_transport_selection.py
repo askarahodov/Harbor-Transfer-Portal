@@ -342,6 +342,28 @@ def test_terminate_process_tree_is_noop_without_pid() -> None:
     assert terminate_process_tree(_NoPid()) is False  # type: ignore[arg-type]
 
 
+def test_process_tree_module_imports_without_sigkill(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Regression (#672): on Windows ``signal`` has no SIGKILL. A module-level
+    # default argument referencing it crashed the bundle's regctl timeout check
+    # with AttributeError before the transfer runner could even be imported.
+    import importlib
+
+    import app.utils.process_tree as process_tree
+
+    real_signal = signal
+    fake_signal = type("_WindowsSignal", (), {})()
+    for name in dir(real_signal):
+        setattr(fake_signal, name, getattr(real_signal, name))
+    monkeypatch.delattr(fake_signal, "SIGKILL", raising=False)
+    monkeypatch.setattr(process_tree, "signal", fake_signal)
+    try:
+        importlib.reload(process_tree)
+    finally:
+        monkeypatch.undo()
+        importlib.reload(process_tree)
+    assert process_tree._kill_signal() == 9
+
+
 # -- OCI layout interop ----------------------------------------------------
 
 

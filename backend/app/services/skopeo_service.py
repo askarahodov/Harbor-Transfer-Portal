@@ -5,7 +5,6 @@ import base64
 import json
 import os
 import shutil
-import signal
 import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -155,7 +154,7 @@ class AsyncioCommandRunner:
 
     @staticmethod
     def _terminate_process_group(process: asyncio.subprocess.Process) -> None:
-        terminate_process_tree(process, signal.SIGKILL)
+        terminate_process_tree(process)
 
     @staticmethod
     def _environment(root: Path) -> dict[str, str]:

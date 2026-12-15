@@ -22,7 +22,16 @@ import subprocess
 import sys
 
 
-def _posix_kill_group(pid: int, sig: signal.Signals) -> bool:
+def _kill_signal() -> int:
+    """Return the platform's force-kill signal value.
+
+    ``SIGKILL`` does not exist on Windows; resolving it lazily keeps module
+    import working there (the tree kill is done by ``taskkill`` instead).
+    """
+    return getattr(signal, "SIGKILL", 9)
+
+
+def _posix_kill_group(pid: int, sig: int) -> bool:
     try:
         os.killpg(pid, sig)
         return True
@@ -46,7 +55,7 @@ def _windows_taskkill_tree(pid: int) -> bool:
 
 def terminate_process_tree(
     process: asyncio.subprocess.Process,
-    sig: signal.Signals = signal.SIGKILL,
+    sig: int | None = None,
 ) -> bool:
     """Terminate ``process`` and every descendant.
 
@@ -66,15 +75,15 @@ def terminate_process_tree(
         return False
     if sys.platform == "win32":
         return _windows_taskkill_tree(pid)
-    return _posix_kill_group(pid, sig)
+    return _posix_kill_group(pid, _kill_signal() if sig is None else sig)
 
 
 async def stop_process_tree(
     process: asyncio.subprocess.Process,
     *,
-    sig: signal.Signals = signal.SIGKILL,
+    sig: int | None = None,
     escalate_after: float = 0.0,
-    hard_sig: signal.Signals = signal.SIGKILL,
+    hard_sig: int | None = None,
 ) -> None:
     """Terminate the process tree, optionally escalating, and reap the child.
 
@@ -85,8 +94,9 @@ async def stop_process_tree(
     teardown (and the awaiting caller can never hang). Cancelling the caller is
     honoured: the tree is force-killed and the cancellation is re-raised.
     """
+    hard_sig = _kill_signal() if hard_sig is None else hard_sig
     if escalate_after > 0 and sys.platform != "win32":
-        terminate_process_tree(process, sig)
+        terminate_process_tree(process, _kill_signal() if sig is None else sig)
         try:
             await asyncio.wait_for(process.wait(), escalate_after)
             return
