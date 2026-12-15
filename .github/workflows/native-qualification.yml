@@ -656,7 +656,9 @@ jobs:
             -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
             rockylinux:9 sleep infinity
           trap 'docker rm -f htp-rpm >/dev/null 2>&1 || :' EXIT
-          docker exec htp-rpm dnf -y -q install systemd curl python3
+          # rocky:9 already ships curl-minimal, which conflicts with the full
+          # curl package; install only what is missing.
+          docker exec htp-rpm dnf -y -q install systemd python3
           docker exec htp-rpm /usr/sbin/init >/dev/null 2>&1 &
           for i in $(seq 1 30); do
             if docker exec htp-rpm systemctl is-system-running >/dev/null 2>&1; then break; fi
