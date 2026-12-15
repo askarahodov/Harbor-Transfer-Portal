@@ -648,17 +648,21 @@ jobs:
           base_rpm=$(basename "$(find "$RUNNER_TEMP/packages/base" -name '*.rpm' | head -n1)")
           next_rpm=$(basename "$(find "$RUNNER_TEMP/packages/next" -name '*.rpm' | head -n1)")
           echo "base=$base_rpm next=$next_rpm"
+          # Minimal rockylinux:9 has no systemd; install it first, then boot
+          # the container with systemd as PID 1.
           docker run -d --name htp-rpm --privileged --cgroupns=host \
             -v "$RUNNER_TEMP/packages:/pkgs:ro" \
             -v "$(pwd)/deploy/native/optional:/opt/htp-optional:ro" \
             -v /sys/fs/cgroup:/sys/fs/cgroup:ro \
-            rockylinux:9 /usr/sbin/init
+            rockylinux:9 sleep infinity
           trap 'docker rm -f htp-rpm >/dev/null 2>&1 || :' EXIT
+          docker exec htp-rpm dnf -y -q install systemd curl python3
+          docker exec htp-rpm /usr/sbin/init >/dev/null 2>&1 &
           for i in $(seq 1 30); do
             if docker exec htp-rpm systemctl is-system-running >/dev/null 2>&1; then break; fi
             sleep 1
           done
-          docker exec htp-rpm bash -lc "rpm -q systemd && dnf -y -q install curl python3"
+          docker exec htp-rpm systemctl is-system-running
           docker exec htp-rpm bash -lc "dnf -y -q install /pkgs/base/$base_rpm"
           docker exec htp-rpm bash -lc "rpm -q harbor-transfer-portal"
           docker exec htp-rpm systemctl is-active harbor-transfer-portal \
