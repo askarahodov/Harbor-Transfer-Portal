@@ -664,8 +664,12 @@ jobs:
             --entrypoint /usr/sbin/init \
             htp-rpm-base
           trap 'docker rm -f htp-rpm >/dev/null 2>&1 || :' EXIT
+          # Probe without hiding errors: a non-zero exit simply means "not ready
+          # yet" and the loop retries; failures are still reported by the final
+          # explicit is-system-running check below.
+          state=
           for i in $(seq 1 30); do
-            state=$(docker exec htp-rpm systemctl is-system-running 2>/dev/null || true)
+            state=$(docker exec htp-rpm systemctl is-system-running 2>/dev/null) || state=
             case "$state" in
               running|degraded) break ;;
             esac
