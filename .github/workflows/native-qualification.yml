@@ -651,12 +651,11 @@ jobs:
           # rockylinux:9 is minimal and has no systemd. systemd must be PID 1
           # from the moment the container starts, so install it into an image
           # layer first, then boot that image with /usr/sbin/init as entrypoint.
-          docker build -q -t htp-rpm-base - <<'DOCKERFILE' >/dev/null
+          cat > "$RUNNER_TEMP/Dockerfile.rpm" <<'DOCKERFILE'
           FROM rockylinux:9
-          RUN dnf -y -q install systemd python3 \
-              && dnf -q clean all \
-              && rm -rf /var/cache/dnf
+          RUN dnf -y -q install systemd python3 && dnf -q clean all && rm -rf /var/cache/dnf
           DOCKERFILE
+          docker build -t htp-rpm-base -f "$RUNNER_TEMP/Dockerfile.rpm" "$RUNNER_TEMP" >/dev/null
           # --cgroupns=host + a writable cgroup mount let systemd manage units.
           docker run -d --name htp-rpm --privileged --cgroupns=host \
             -v "$RUNNER_TEMP/packages:/pkgs:ro" \
