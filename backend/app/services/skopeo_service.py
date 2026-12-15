@@ -20,12 +20,16 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.services.harbor_settings import EffectiveHarborSettings, HarborSettingsService
 from app.services.retry_policy import RetryBudget, RetryPolicy, is_retryable_message
+from app.utils.process_tree import terminate_process_tree
 
 _DIGEST_PATTERN = r"sha256:[a-f0-9]{64}"
 _REPOSITORY_PATTERN = r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*"
 _TAG_PATTERN = r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}"
 _PERSISTED_DIAGNOSTIC_LIMIT = 512
 _SAFE_LOCALE_ENV = ("LANG", "LC_ALL", "LC_CTYPE")
+# Corporate proxies must reach Skopeo the same way Go/regctl sees them; the
+# isolated environment otherwise strips them and the tool bypasses the proxy.
+_PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
 # Fixed-size JSON fields: never serialize RepoTags, layers or environment.
 # Go template built-in printf("%q") quotes/escapes fields even in Skopeo 1.9.3.
 _COMPACT_INSPECT_FORMAT = (
@@ -151,16 +155,7 @@ class AsyncioCommandRunner:
 
     @staticmethod
     def _terminate_process_group(process: asyncio.subprocess.Process) -> None:
-        pid = getattr(process, "pid", None)
-        if pid is not None:
-            try:
-                os.killpg(pid, signal.SIGKILL)
-                return
-            except ProcessLookupError:
-                return
-            except PermissionError:
-                pass
-        process.kill()
+        terminate_process_tree(process, signal.SIGKILL)
 
     @staticmethod
     def _environment(root: Path) -> dict[str, str]:
@@ -181,6 +176,10 @@ class AsyncioCommandRunner:
             "TMPDIR": str(temp_dir),
         }
         for name in _SAFE_LOCALE_ENV:
+            value = os.environ.get(name)
+            if value:
+                environment[name] = value
+        for name in _PROXY_ENV:
             value = os.environ.get(name)
             if value:
                 environment[name] = value

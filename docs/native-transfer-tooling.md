@@ -540,8 +540,10 @@ Docker/Compose Edition продолжает работать через `SkopeoS
   `nexus_service`). regctl технически копирует chart-манифесты, но паритет
   `helm push/pull` (тегирование, зависимости, `helm show chart`) не
   гарантируется — поэтому `REGISTRY_TOOL=regctl` не подменяет Helm-операции.
-- **Nexus Docker v2**: `nexus_service` не переключается на regctl в этой задаче;
-  переключение — отдельная задача с собственными e2e-тестами.
+- **Nexus Docker v2**: `nexus_service` использует выбранный транспорт
+  (`REGISTRY_TOOL`): образные операции Nexus идут через Skopeo или regctl,
+  Helm остаётся на Helm. Квалификация `registry_transport_qualification.py`
+  прогоняет Nexus Docker v2 round-trip на обоих транспортах.
 - **Insecure TLS**: см. §8.3.
 - **Windows runtime**: `.exe` по-прежнему не запускался на реальном Windows
   (§7.4); путь argv/окружения не зависит от ОС, но приёмка — отдельная.
@@ -554,6 +556,15 @@ Docker/Compose Edition продолжает работать через `SkopeoS
   ошибок, digest-mismatch, auth/CA через окружение, таймаут, отмену и bounded
   output.
 - Интеграционный round-trip (`registry:2`/локальный OCI) требует Docker и
-  `regctl` в PATH и gated переменной `HTP_REGCTL_INTEGRATION`; без Docker он
-  пропускается с явной причиной.
+  `regctl` в PATH. Локально он gated переменной `HTP_REGCTL_INTEGRATION` и без
+  Docker/бинаря пропускается с явной причиной; в CI (`GITHUB_ACTIONS=true`)
+  пропуск запрещён и трактуется как падение.
+- Multi-arch: `test_registry_transport_selection.py` сидит manifest list через
+  registry HTTP API и проверяет, что export → import сохраняет digest **index**
+  (не только per-platform manifest), на обоих транспортах.
+- `backend/integration/registry_transport_qualification.py` — реальная
+  квалификация транспорта (Harbor Docker v2, Nexus Docker v2, multi-arch index,
+  custom CA/TLS, proxy env), запускается в `native-qualification.yml` для
+  `matrix.registry_tool: [skopeo, regctl]`; отсутствие любого чека — ошибка
+  (`tools/check_transport_qualification.py`).
 - Авторитетная проверка — GitHub Actions CI (Quality Gate).

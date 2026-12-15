@@ -48,7 +48,7 @@ jobs:
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --break-system-packages 'pyyaml==6.0.3'
 
       - name: Проверить regression scoped CI и dev launcher
-        run: python3 -m unittest tools.test_ci_scope tools.test_dev tools.test_ci_workflow_contract tools.test_qualification_cleanup tools.test_prepare_release tools.test_no_nested_gitlinks tools.test_preflight_git_state
+        run: python3 -m unittest tools.test_ci_scope tools.test_dev tools.test_ci_workflow_contract tools.test_qualification_cleanup tools.test_prepare_release tools.test_no_nested_gitlinks tools.test_preflight_git_state tools.test_native_tooling_manifest tools.test_native_qualification_workflow tools.test_check_transport_qualification
 
       - name: Install uv
         uses: astral-sh/setup-uv@v6
@@ -112,6 +112,23 @@ jobs:
           set -euo pipefail
           python -m pip install -r backend/requirements-dev.lock
           python -m pip install --no-deps --no-build-isolation ./backend
+
+      # The regctl/skopeo OCI-layout parity tests are mandatory in CI (#672),
+      # so both real binaries must be present or the suite fails instead of
+      # skipping. regctl is the pinned release asset (SHA-256 from the manifest).
+      - name: Установить Skopeo и pinned regctl
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+          read -r asset sha < <(python3 tools/native_tooling_manifest.py --regctl-asset linux)
+          curl -fsSL -o /tmp/regctl \
+            "https://github.com/regclient/regclient/releases/download/v0.11.7/${asset}"
+          echo "${sha}  /tmp/regctl" | sha256sum -c -
+          sudo install -m 0755 /tmp/regctl /usr/local/bin/regctl
+          skopeo --version
+          regctl version
 
       - name: Ruff
         run: make lint-backend

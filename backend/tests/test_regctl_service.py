@@ -580,6 +580,20 @@ def _docker_available() -> tuple[bool, str]:
     return True, ""
 
 
+def _ci_required() -> bool:
+    """True inside GitHub Actions where a skipped integration test is a failure."""
+    return os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get(
+        "HTP_REGCTL_INTEGRATION"
+    ) == "required"
+
+
+def _require_or_skip(reason: str) -> None:
+    """Skip locally with a reason, but never silently skip in CI (#672)."""
+    if _ci_required():
+        pytest.fail(f"regctl integration is mandatory in CI but unavailable: {reason}")
+    pytest.skip(reason)
+
+
 @pytest.mark.skipif(
     not os.environ.get("HTP_REGCTL_INTEGRATION"),
     reason="HTP_REGCTL_INTEGRATION not set",
@@ -593,7 +607,7 @@ def test_regctl_roundtrip_against_local_registry(tmp_path: Path) -> None:
     """
     available, reason = _docker_available()
     if not available:
-        pytest.skip(f"integration test skipped: {reason}")
+        _require_or_skip(reason)
 
     layout = _oci_layout(tmp_path / "storage" / "seed")
     seed = subprocess.run(
@@ -603,7 +617,7 @@ def test_regctl_roundtrip_against_local_registry(tmp_path: Path) -> None:
         check=False,
     )
     if seed.returncode != 0:
-        pytest.skip(f"cannot seed image: {seed.stderr.decode(errors='replace')[:200]}")
+        _require_or_skip(f"cannot seed image: {seed.stderr.decode(errors='replace')[:200]}")
 
     port = _free_port()
     registry = subprocess.Popen(
@@ -643,6 +657,11 @@ def test_regctl_roundtrip_against_local_registry(tmp_path: Path) -> None:
 
         seed_env = dict(os.environ)
         seed_env["REGCTL_CONFIG"] = _isolated_regctl_config(port)
+        # A corporate/CI HTTP proxy must not intercept loopback registry seeding.
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+            seed_env.pop(name, None)
+        seed_env["NO_PROXY"] = "127.0.0.1,localhost"
+        seed_env["no_proxy"] = "127.0.0.1,localhost"
         seeded = subprocess.run(
             [
                 "regctl",
@@ -657,7 +676,7 @@ def test_regctl_roundtrip_against_local_registry(tmp_path: Path) -> None:
             env=seed_env,
         )
         if seeded.returncode != 0:
-            pytest.skip(f"cannot seed registry: {seeded.stderr.decode()[:200]}")
+            _require_or_skip(f"cannot seed registry: {seeded.stderr.decode()[:200]}")
 
         payload = tmp_path / "storage" / "payload"
         exported = asyncio.run(

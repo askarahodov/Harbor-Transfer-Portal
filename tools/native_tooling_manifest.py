@@ -294,8 +294,32 @@ def check_repository(
     return errors
 
 
+def emit_regctl_asset(os_name: str, arch: str = "amd64") -> str:
+    """Print ``<release asset> <sha256>`` for a pinned regctl platform.
+
+    Used by CI qualification jobs that must install the exact pinned binary
+    (``.github/workflows/native-qualification.yml``) without duplicating the
+    digest in YAML.
+    """
+    platform = (os_name.lower(), arch.lower())
+    if platform not in REGCTL_SHA256:
+        raise ManifestError(f"no pinned regctl asset for {platform[0]}/{platform[1]}")
+    suffix = ".exe" if platform[0] == "windows" else ""
+    return f"regctl-{platform[0]}-{platform[1]}{suffix} {REGCTL_SHA256[platform]}"
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["--regctl-asset"]:
+        if len(argv) < 2:
+            print("native-tooling-manifest: --regctl-asset requires <os> [arch]", file=sys.stderr)
+            return 2
+        try:
+            print(emit_regctl_asset(argv[1], argv[2] if len(argv) > 2 else "amd64"))
+        except ManifestError as exc:
+            print(f"native-tooling-manifest: {exc}", file=sys.stderr)
+            return 1
+        return 0
     dockerfile = Path(argv[0]) if argv else DEFAULT_DOCKERFILE
     document = Path(argv[1]) if len(argv) > 1 else DEFAULT_DOC
     errors = check_repository(dockerfile, document)
