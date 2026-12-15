@@ -197,7 +197,17 @@ PROFILE_ID=$(api POST /api/settings/harbor/profiles \
 test -n "$PROFILE_ID"
 PROFILE_MARKER="lifecycle-profile-$PROFILE_ID"
 echo "$PROFILE_MARKER" > "$WORK/profile-marker"
-DB_SHA_BEFORE=$(sha256sum "$DATA_DIR/database/harbor-transfer-portal.db" | cut -d' ' -f1)
+# Minimal Rocky has neither sha256sum nor Perl shasum; python3 is always there.
+db_sha() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
+  else
+    python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
+  fi
+}
+DB_SHA_BEFORE=$(db_sha "$DATA_DIR/database/harbor-transfer-portal.db")
 
 # --- 7. upgrade to the newer version, keep data ----------------------------
 log "upgrade: install $(basename "$UPGRADE_PKG")"
@@ -224,7 +234,7 @@ api GET /api/settings/harbor/profiles "" "$TOKEN" | grep -q '"lifecycle-profile"
   || { echo 'profile lost after upgrade' >&2; exit 1; }
 test -f "$DATA_DIR/database/harbor-transfer-portal.db"
 test -s "$DATA_DIR/secrets/jwt-secret"
-test "$DB_SHA_BEFORE" = "$(sha256sum "$DATA_DIR/database/harbor-transfer-portal.db" | cut -d' ' -f1)" \
+test "$DB_SHA_BEFORE" = "$(db_sha "$DATA_DIR/database/harbor-transfer-portal.db")" \
   || echo 'NOTE: SQLite file changed after upgrade (expected: alembic ran)'
 
 # --- 8. backup / restore ----------------------------------------------------

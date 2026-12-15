@@ -46,8 +46,29 @@ verify_archive() {
   tar -xzf "$archive" -C "$WORK" "$ROOT_NAME/SHA256SUMS"
   # Extract the whole payload so every checksum can be checked against content.
   tar -xzf "$archive" -C "$WORK"
-  ( cd "$WORK/$ROOT_NAME" && shasum -a 256 -c SHA256SUMS >/dev/null ) \
-    || { echo "SHA256SUMS check failed for $archive" >&2; exit 1; }
+  if command -v sha256sum >/dev/null 2>&1; then
+    ( cd "$WORK/$ROOT_NAME" && sha256sum -c SHA256SUMS >/dev/null ) \
+      || { echo "SHA256SUMS check failed for $archive" >&2; exit 1; }
+  elif command -v shasum >/dev/null 2>&1; then
+    ( cd "$WORK/$ROOT_NAME" && shasum -a 256 -c SHA256SUMS >/dev/null ) \
+      || { echo "SHA256SUMS check failed for $archive" >&2; exit 1; }
+  else
+    # Minimal hosts (rockylinux:9) ship no sha256sum and no Perl shasum;
+    # python3 is a documented runtime dependency of the portal.
+    python3 - "$WORK/$ROOT_NAME" <<'PYCHECK' \
+      || { echo "SHA256SUMS check failed for $archive" >&2; exit 1; }
+import hashlib, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for line in (root / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+    if not line.strip():
+        continue
+    expected, name = line.split(None, 1)
+    name = name.lstrip("*")
+    digest = hashlib.sha256((root / name).read_bytes()).hexdigest()
+    if digest != expected:
+        raise SystemExit(f"checksum mismatch: {name}")
+PYCHECK
+  fi
   printf 'OK: %s data checksums verified\n' "$archive"
 }
 
@@ -62,11 +83,22 @@ do_backup() {
   # Skip run/ (transient pid + socket) but keep logs/db/secrets/receipts.
   ( cd "$data_dir" && tar -cf - --exclude=run . ) \
     | ( cd "$STAGE/$ROOT_NAME" && tar -xf - )
-  # shasum (Perl) is universally available; it is a real binary so it works
-  # under xargs, unlike the `sha256` wrapper function.
+  # Use whichever hashing command the host has: sha256sum, Perl shasum, or
+  # python3 (present on every Portal host, including minimal Rocky).
   (
     cd "$STAGE/$ROOT_NAME" || exit 1
-    find . -type f ! -name SHA256SUMS -print0 | xargs -0 -r shasum -a 256 > SHA256SUMS
+    if command -v sha256sum >/dev/null 2>&1; then
+      find . -type f ! -name SHA256SUMS -print0 | xargs -0 -r sha256sum > SHA256SUMS
+    elif command -v shasum >/dev/null 2>&1; then
+      find . -type f ! -name SHA256SUMS -print0 | xargs -0 -r shasum -a 256 > SHA256SUMS
+    else
+      python3 - <<'PYSUM' > SHA256SUMS
+import hashlib, pathlib
+for path in sorted(pathlib.Path('.').rglob('*')):
+    if path.is_file() and path.name != 'SHA256SUMS':
+        print(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.as_posix()}")
+PYSUM
+    fi
   )
   tar -C "$STAGE" -czf "$archive" "$ROOT_NAME"
   printf 'backup: %s -> %s\n' "$data_dir" "$archive"
