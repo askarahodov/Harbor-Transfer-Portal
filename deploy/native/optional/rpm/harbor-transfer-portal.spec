@@ -113,7 +113,10 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %config(noreplace) %{conf_root}/harbor-transfer-portal.env
 # Persistent data is owned by the package but NOT removed on uninstall
 # (%ghost keeps rpm aware of it without deleting user data).
-%ghost %dir %attr(0750,harbor-transfer-portal,harbor-transfer-portal) %{data_root}
+# The service user is created in %pre; marking the data dir as owned by it
+# makes rpm emit user()/group() Requires that cannot be satisfied before %pre
+# runs. Keep %ghost without %attr and set ownership in %post instead.
+%ghost %dir %{data_root}
 
 %changelog
 * Thu Dec 04 2026 Harbor Transfer Portal <noreply@example.invalid> - %{version}-1
