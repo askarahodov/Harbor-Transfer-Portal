@@ -448,19 +448,19 @@ jobs:
           & "$bundle\run.cmd" status
           & "$bundle\run.cmd" stop
 
-      - name: Both image transports are bundled and run
+      - name: Bundled Windows transport is regctl (Skopeo has no Windows build)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64'
-          foreach ($tool in @('regctl', 'skopeo')) {
-            $exe = Join-Path $bundle "bin\$tool.exe"
-            if (-not (Test-Path $exe)) { throw "bundled transport $tool.exe is missing" }
-          }
-          & (Join-Path $bundle 'bin\regctl.exe') version
+          $bundle = $env:BUNDLE
+          $regctl = Join-Path $bundle 'bin\regctl.exe'
+          if (-not (Test-Path $regctl)) { throw 'bundled transport regctl.exe is missing' }
+          & $regctl version
           if ($LASTEXITCODE -ne 0) { throw 'regctl.exe did not run' }
-          & (Join-Path $bundle 'bin\skopeo.exe') --version
-          if ($LASTEXITCODE -ne 0) { throw 'skopeo.exe did not run' }
+          # Skopeo has no official windows/amd64 binary (ADR-010 §4.3); the
+          # Windows bundle only ships regctl and the launcher selects it.
+          $skopeo = Join-Path $bundle 'bin\skopeo.exe'
+          if (Test-Path $skopeo) { throw 'unexpected skopeo.exe in the Windows bundle' }
 
       - name: JWT secret generated on first run
         run: |
