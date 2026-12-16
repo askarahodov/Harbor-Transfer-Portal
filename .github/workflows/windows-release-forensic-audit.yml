@@ -102,7 +102,7 @@ jobs:
           clamscan --database="$db" --version | tee "$RUNNER_TEMP/htp-evidence/clam-version.log"
           clamscan --database="$db" --recursive --infected \
             --max-filesize=512M --max-scansize=2048M --max-files=100000 \
-            --max-recursion=30 --alert-exceeds-max=yes \
+            --max-recursion=30 --max-scantime=900000 --alert-exceeds-max=yes \
             "$RUNNER_TEMP/htp-samples/$ZIP_NAME" "$RUNNER_TEMP/htp-samples/$EXE_NAME" \
             "$RUNNER_TEMP/htp-extracted" 2>&1 | tee "$RUNNER_TEMP/htp-evidence/clamscan.log"
       - name: Defender on-demand scan
