@@ -1,12 +1,18 @@
 Package: harbor-transfer-portal
-Version: 1.1.4
+Version: 2.0.1
 Section: admin
 Priority: optional
 Architecture: amd64
 Maintainer: Harbor Transfer Portal <noreply@example.invalid>
-Depends: systemd
+Depends: systemd, adduser, ca-certificates
 Installed-Size: 0
 Description: Offline container image and Helm chart transfer portal (Native Edition)
  Harbor Transfer Portal Native Edition, installed from the self-contained
  portable bundle. This DEB is an optional convenience for organisations that
  prefer package-managed installation; the portable archive needs no install.
+ .
+ The application tree is installed under /opt/harbor-transfer-portal.
+ Persistent data (SQLite database, secrets, staging, receipts, logs) lives
+ under /var/lib/harbor-transfer-portal and is preserved across upgrades and
+ uninstall. Runtime configuration is read from
+ /etc/harbor-transfer-portal/harbor-transfer-portal.env.

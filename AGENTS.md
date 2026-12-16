@@ -14,6 +14,22 @@ Harbor Transfer Portal обеспечивает **офлайн** перенос 
 4. Используйте ветку от нужной **актуальной base**. `main` и ветка draft Nexus интеграции имеют разные release boundaries: не переносите неподтверждённые Nexus изменения в `main` ради удобства.
 5. При существующей реализации сначала расширяйте её; не добавляйте фреймворк, сервис, abstraction или dependency без необходимости.
 
+## Безопасность работы с git
+
+После инцидента 2.0.0 (релизные коммиты ушли в `main` из feature-worktree) действуют жёсткие правила:
+
+- никогда не выполнять `git checkout main` / `git switch main` / `git reset` на `main` внутри feature-worktree;
+- перед каждым `commit`/`push` проверять `pwd`, `git branch --show-current` и `git rev-parse --short HEAD`;
+- **перед каждым commit и push обязательно** запускать
+  `tools/preflight_git_state.sh --expect <branch> [--worktree <abs-path>] [--dest refs/heads/<branch>]` —
+  он отказывается работать на `main`, при detached HEAD, в чужом worktree, при gitlink и при push не в свою ветку;
+- агентам и подагентам запрещены `git worktree remove|prune|add`, `git checkout main`, `git switch main` и
+  `git push` в `main` — это закреплено в `.kilo/kilo.jsonc` (permission deny), чтобы worktree сабагента
+  нельзя было случайно удалить и потерять его работу;
+- не допускать вложенных worktree внутри дерева репозитория и случайных gitlink (`tools/test_no_nested_gitlinks.py`);
+- пушить только свою ветку; прямое обновление `main` запрещено (branch protection);
+- настройки branch protection самостоятельно не менять — только предлагать изменения владельцу.
+
 ## Секреты локального tooling
 
 Токены и credentials для локальных агентских инструментов (GitHub MCP PAT, registry/API ключи) **не хранятся в отслеживаемых файлах и не попадают в проектные конфиги в открытом виде**. Для GitHub MCP используется 0600 env-file вне репозитория (`~/.config/kilo/secrets/github-mcp.env`), на который `.kilo/kilo.jsonc` ссылается только путём; за provisioning отвечает `tools/setup-github-mcp-secret.sh`. PAT должен быть read-only (`GITHUB_READ_ONLY=1`). Если токен всё же оказался в файле — отзовите его в GitHub, не полагайтесь только на удаление файла.

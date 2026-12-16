@@ -1,11 +1,20 @@
 name: Native Edition qualification
 
 # Builds and *runs* the Native Edition portable bundle on the real target
-# runners (windows-latest, ubuntu-latest) and on a clean Ubuntu system for the
-# Linux packages. Nothing here is simulated: the artifact must start, answer
-# /api/health, serve the SPA, 404 unknown API paths, stop and start again.
+# runners (windows-latest, ubuntu-latest) and on clean, Python-less systems.
+# Nothing here is simulated: the artifact must start, answer /api/health, serve
+# the SPA, 404 unknown API paths, stop and start again, and transfer a real
+# image and a real Helm chart through the Portal API.
 #
-# Manual-only on purpose: it is a release qualification gate, not a per-PR job.
+# Two things are deliberately separated:
+#   * BUILD jobs run on ubuntu-latest / windows-latest with Python installed;
+#   * ACCEPTANCE jobs run on a clean system where the system Python is
+#     physically absent (debian:bookworm-slim without python3 for Linux; the
+#     runner's Python removed from disk for Windows). `env -i`/PATH stripping is
+#     not accepted as proof.
+#
+# Manual-only on purpose for the qualification runs; it also runs on push to
+# main when the native bundle inputs change.
 
 on:
   workflow_dispatch:
@@ -24,8 +33,14 @@ env:
 
 jobs:
   linux-portable:
-    name: Linux portable TAR.GZ — build and run
+    name: Linux portable TAR.GZ — build and run (${{ matrix.registry_tool }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both image transports must build the bundle *and* run the real
+        # registry qualification; a row that cannot run the real tool fails.
+        registry_tool: [skopeo, regctl]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -40,26 +55,43 @@ jobs:
       - name: Tool pins are consistent
         run: python3 tools/native_tooling_manifest.py
 
+      - name: Install the selected image transport (${{ matrix.registry_tool }})
+        env:
+          REGISTRY_TOOL: ${{ matrix.registry_tool }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          if [ "$REGISTRY_TOOL" = skopeo ]; then
+            sudo apt-get install -y -qq skopeo
+            skopeo --version
+          else
+            read -r asset sha < <(python3 tools/native_tooling_manifest.py --regctl-asset linux)
+            curl -fsSL -o /tmp/regctl \
+              "https://github.com/regclient/regclient/releases/download/v0.11.7/${asset}"
+            echo "${sha}  /tmp/regctl" | sha256sum -c -
+            sudo install -m 0755 /tmp/regctl /usr/local/bin/regctl
+            regctl version
+          fi
+
       - name: Build frontend
         working-directory: frontend
         run: |
           npm ci
           npm run build
 
-      - name: Provision embedded Python runtime
+      - name: Provision embedded Linux CPython runtime (python-build-standalone, pinned)
         run: |
-          set -eu
-          python3 -m venv "$RUNNER_TEMP/pyruntime"
-          "$RUNNER_TEMP/pyruntime/bin/python" -m pip install --upgrade --quiet pip
-          cp -RL "$RUNNER_TEMP/pyruntime" "$RUNNER_TEMP/runtime-dir"
-          "$RUNNER_TEMP/runtime-dir/bin/python" -m pip install --quiet \
-            --only-binary=:all: --no-deps -r backend/requirements-runtime.lock
+          ./deploy/native/provision-runtime.sh \
+            --platform linux-x86_64 \
+            --out "$RUNNER_TEMP/runtime-dir" \
+            --requirements backend/requirements-runtime.lock \
+            --download
 
       - name: Build portable bundle
         run: |
           ./deploy/native/build-portable.sh \
             --platform linux-x86_64 \
-            --python-runtime "$RUNNER_TEMP/runtime-dir" \
+            --python-runtime-dir "$RUNNER_TEMP/runtime-dir" \
             --download --allow-network \
             --archive tar.gz \
             --out "$RUNNER_TEMP/out"
@@ -69,13 +101,113 @@ jobs:
           python3 deploy/native/bundle_manifest.py --verify \
             --root "$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
 
-      - name: Run the bundle on a clean runner
+      - name: Bundle does not embed a virtualenv
+        run: |
+          set -eu
+          BUNDLE="$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
+          grep -q '"runtime_bundled": true' "$BUNDLE/bundle-manifest.json"
+          if find "$BUNDLE/python" -name pyvenv.cfg -print -quit | grep -q .; then
+            echo 'bundle embeds pyvenv.cfg (a venv, not an autonomous runtime)' >&2
+            exit 1
+          fi
+          test -x "$BUNDLE/python/runtime/bin/python3.12"
+          test -x "$BUNDLE/run.sh"
+
+      - name: Install backend runtime for the transport qualification
+        run: |
+          python3 -m pip install --quiet -r backend/requirements-runtime.lock
+
+      - name: Real registry transport qualification (${{ matrix.registry_tool }})
+        env:
+          REGISTRY_TOOL: ${{ matrix.registry_tool }}
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/transport-qualification-${REGISTRY_TOOL}.json"
+          python3 backend/integration/registry_transport_qualification.py \
+            --tool "$REGISTRY_TOOL" --output "$evidence"
+          # The run must have exercised every required check; a tool that
+          # silently degraded would leave the evidence file short.
+          python3 tools/check_transport_qualification.py "$evidence"
+
+      - name: Bundle does not depend on the system Python
+        run: |
+          set -eu
+          BUNDLE="$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
+          grep -q '"runtime_bundled": true' "$BUNDLE/bundle-manifest.json"
+          test -x "$BUNDLE/python/runtime/bin/python3.12"
+          # Prove the portal works with PATH stripped of any system Python.
+          env -i HOME="$HOME" PATH=/usr/bin:/bin \
+            "$BUNDLE/python/runtime/bin/python3.12" -c 'import fastapi, uvicorn; print("deps ok")'
+
+      - name: Upload the matrix row's portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-linux-x86_64-portable-${{ matrix.registry_tool }}
+          path: |
+            ${{ runner.temp }}/out/*.tar.gz
+            ${{ runner.temp }}/out/*/bundle-manifest.json
+            ${{ runner.temp }}/out/*/VERSION
+          if-no-files-found: error
+
+
+  linux-acceptance:
+    name: Linux acceptance — run on a clean system with no Python at all
+    needs: linux-portable
+    runs-on: ubuntu-latest
+    # A stock debian:bookworm-slim image ships NO python3/python. The bundle must
+    # run with the interpreter physically absent from the OS.
+    container:
+      image: debian:bookworm-slim
+    steps:
+      - name: Prove the system has no Python before installing anything
+        run: |
+          set -eu
+          # Neither interpreter may exist; if either does, the image is not clean.
+          if command -v python3 || command -v python; then
+            echo 'clean image unexpectedly contains a Python interpreter' >&2
+            exit 1
+          fi
+          if ls /usr/bin/python* /usr/local/bin/python* 2>/dev/null; then
+            echo 'Python binaries exist on a "clean" image' >&2
+            exit 1
+          fi
+          echo 'confirmed: no python3/python on PATH or on disk'
+
+      - name: Install only non-Python runtime prerequisites
+        run: |
+          set -eu
+          apt-get update -qq
+          # curl for probes, tar/gzip to unpack, ca-certificates for HTTPS probes.
+          # python3 is intentionally NOT installed.
+          apt-get install -y -qq --no-install-recommends curl tar gzip ca-certificates
+          if command -v python3; then echo 'python3 appeared after apt install' >&2; exit 1; fi
+          echo 'still no python3 after prerequisites'
+
+      - uses: actions/download-artifact@v4
+        with:
+          # The matrix produces one artifact per transport; acceptance and
+          # packaging use the skopeo row deterministically.
+          name: native-linux-x86_64-portable-skopeo
+          path: ${{ runner.temp }}/artifact
+
+      - name: Unpack into a path with spaces and Cyrillic characters
+        run: |
+          set -eu
+          DEST="/tmp/Тест Портал 2.0"
+          rm -rf "$DEST"
+          mkdir -p "$DEST"
+          archive=$(find "$RUNNER_TEMP/artifact" -name '*.tar.gz' | head -n1)
+          test -n "$archive"
+          tar -xzf "$archive" -C "$DEST"
+          ls -la "$DEST"
+          echo "BUNDLE=$DEST/harbor-transfer-portal-native-linux-x86_64" >> "$GITHUB_ENV"
+
+      - name: Start, health, SPA, API 404, stop, restart on the clean system
         env:
           HTP_PORT: "18080"
           HTP_NO_BROWSER: "1"
         run: |
           set -eu
-          BUNDLE="$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
           "$BUNDLE/run.sh" start
           "$BUNDLE/run.sh" status
           curl -fsS "http://127.0.0.1:$HTP_PORT/api/health" | grep -q '"status":"ok"'
@@ -90,28 +222,23 @@ jobs:
           "$BUNDLE/run.sh" status
           "$BUNDLE/run.sh" stop
 
-      - name: Bundle does not depend on the system Python
+      - name: Embedded interpreter imports nothing from the build host
         run: |
           set -eu
-          BUNDLE="$RUNNER_TEMP/out/harbor-transfer-portal-native-linux-x86_64"
-          grep -q '"runtime_bundled": true' "$BUNDLE/bundle-manifest.json"
-          test -x "$BUNDLE/python/runtime/bin/python3.12"
-          # Prove the portal works with PATH stripped of any system Python.
-          env -i HOME="$HOME" PATH=/usr/bin:/bin \
-            "$BUNDLE/python/runtime/bin/python3.12" -c 'import fastapi, uvicorn; print("deps ok")'
-
-      - name: Upload Linux portable artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-linux-x86_64-portable
-          path: |
-            ${{ runner.temp }}/out/*.tar.gz
-            ${{ runner.temp }}/out/*/bundle-manifest.json
-            ${{ runner.temp }}/out/*/VERSION
-          if-no-files-found: error
+          # The system has no python3; only the embedded one exists. Show that
+          # sys.path stays inside the bundle and the deps import.
+          "$BUNDLE/python/runtime/bin/python3.12" - <<'PY'
+          import sys
+          for entry in sys.path:
+              if entry and "site-packages" in entry and entry.startswith(("/usr/", "/opt/hostedtoolcache")):
+                  raise SystemExit(f"system site-packages leaked into sys.path: {entry}")
+          import fastapi, uvicorn
+          print("embedded deps ok:", fastapi.__version__, uvicorn.__version__)
+          print("sys.prefix:", sys.prefix)
+          PY
 
   windows-portable:
-    name: Windows portable ZIP — build and run
+    name: Windows portable ZIP — build
     runs-on: windows-latest
     defaults:
       run:
@@ -137,39 +264,21 @@ jobs:
           npm ci
           npm run build
 
-      - name: Provision embedded Windows Python runtime
-        shell: pwsh
+      - name: Provision embedded Windows CPython runtime (python-build-standalone, pinned)
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $runtime = Join-Path $env:RUNNER_TEMP 'runtime-dir'
-          if (Test-Path $runtime) { Remove-Item -Recurse -Force $runtime }
-          # A normal (non-virtualenv) interpreter folder is self-contained: it
-          # ships its own site-packages, so the portable bundle needs no system
-          # Python on the target host.
-          python -m venv $runtime
-          $py = Join-Path $runtime 'Scripts\python.exe'
-          & $py -m pip install --quiet --upgrade pip
-          # uvloop is Linux/macOS only; filter it out for the Windows runtime.
-          $filtered = Join-Path $env:RUNNER_TEMP 'requirements-windows.txt'
-          Get-Content backend/requirements-runtime.lock |
-            Where-Object { $_ -notmatch '^uvloop' } |
-            Set-Content $filtered
-          & $py -m pip install --quiet -r $filtered
-          # Flatten the venv into a copyable directory layout the bundle expects.
-          Copy-Item (Join-Path $runtime 'pyvenv.cfg') (Join-Path $env:RUNNER_TEMP 'pyvenv.cfg.bak')
-          & $py -c "import fastapi, uvicorn, sys; print('windows runtime deps ok:', fastapi.__version__, sys.prefix)"
-          if ($LASTEXITCODE -ne 0) { throw 'embedded runtime cannot import fastapi/uvicorn' }
+          ./deploy/native/provision-runtime.sh \
+            --platform windows-x86_64 \
+            --out "$RUNNER_TEMP/runtime-dir" \
+            --requirements backend/requirements-runtime.lock \
+            --download
 
       - name: Build portable bundle
         shell: bash
-        env:
-          # The build script copies the runtime verbatim instead of re-running
-          # pip inside the embeddable distribution.
-          HTP_RUNTIME_SITE_PACKAGES: ${{ runner.temp }}/runtime-dir/site-packages
         run: |
           ./deploy/native/build-portable.sh \
             --platform windows-x86_64 \
-            --python-runtime "$RUNNER_TEMP/runtime-dir" \
+            --python-runtime-dir "$RUNNER_TEMP/runtime-dir" \
             --download --allow-network \
             --archive zip \
             --out "$RUNNER_TEMP/out"
@@ -182,24 +291,139 @@ jobs:
           python3 deploy/native/bundle_manifest.py --verify --root "$BUNDLE"
           test -s "$BUNDLE/bin/regctl.exe"
           test -s "$BUNDLE/bin/helm.exe"
-          test -s "$BUNDLE/python/runtime/Scripts/python.exe"
+          test -s "$BUNDLE/python/runtime/python.exe"
           test -s "$BUNDLE/app/frontend/index.html"
+          test -s "$BUNDLE/run.cmd"
           ! test -e "$BUNDLE/bin/regctl.exe.README"
           ! test -e "$BUNDLE/bin/helm.exe.README"
           ! test -e "$BUNDLE/app/frontend/PLACEHOLDER.txt"
+          if find "$BUNDLE/python" -name pyvenv.cfg -print -quit | grep -q .; then
+            echo 'bundle embeds pyvenv.cfg (a venv, not an autonomous runtime)' >&2
+            exit 1
+          fi
           "$BUNDLE/bin/helm.exe" version
           "$BUNDLE/bin/regctl.exe" version
 
-      - name: Run the bundle (first start, restart, status, stop)
+      - name: regctl timeout/cancel terminates the whole process tree
         shell: pwsh
+        env:
+          REGISTRY_TOOL: regctl
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64'
+          & pwsh -NoProfile -File tools\test_windows_regctl_cancel.ps1 -Bundle $bundle
+          if ($LASTEXITCODE -ne 0) { throw 'regctl timeout did not terminate its process tree' }
+
+      - name: Upload Windows portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-windows-x86_64-portable
+          path: |
+            ${{ runner.temp }}/out/*.zip
+            ${{ runner.temp }}/out/*/bundle-manifest.json
+            ${{ runner.temp }}/out/*/VERSION
+          if-no-files-found: error
+
+
+  windows-acceptance:
+    name: Windows acceptance — run after removing every system Python
+    needs: windows-portable
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Remove every Python interpreter from the machine
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # 1) The runner tool-cache Python (the real interpreter used to build).
+          Get-ChildItem -Path "C:\hostedtoolcache\windows" -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'Python' -or $_.Name -like 'PyPy' } |
+            ForEach-Object { Remove-Item -Recurse -Force $_.FullName }
+          # 2) Program Files / per-user installs / Conda distributions.
+          foreach ($root in @(
+            "$env:ProgramFiles\Python*",
+            "$env:LOCALAPPDATA\Programs\Python",
+            "C:\Python*",
+            "C:\Miniconda*",
+            "C:\Anaconda*",
+            "$env:ProgramData\Miniconda*",
+            "$env:ProgramData\Anaconda*"
+          )) {
+            Get-Item $root -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -Recurse -Force $_.FullName }
+          }
+          # 3) The Windows App Execution Aliases (python.exe/python3.exe) and the
+          #    py launcher are 0-byte Store redirectors, not interpreters, but they
+          #    must go so nothing named python resolves.
+          $apps = "$env:LOCALAPPDATA\Microsoft\WindowsApps"
+          Get-ChildItem -Path $apps -Recurse -Include 'python.exe','python3.exe','python3.*.exe' -ErrorAction SilentlyContinue |
+            ForEach-Object { Remove-Item -Force $_.FullName -ErrorAction SilentlyContinue }
+          foreach ($alias in @("C:\Windows\py.exe", "C:\Windows\pyw.exe")) {
+            if (Test-Path $alias) { Remove-Item -Force $alias -ErrorAction SilentlyContinue }
+          }
+          # 4) Drop every Python/Alias directory from PATH for this process.
+          $env:PATH = (($env:PATH -split ';') | Where-Object { $_ -notmatch 'python|WindowsApps' }) -join ';'
+          [Environment]::SetEnvironmentVariable('PATH', $env:PATH, 'Process')
+
+      - name: Prove python is physically gone
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # No command named python/python3/py may resolve at all.
+          $found = Get-Command python, python3, py -ErrorAction SilentlyContinue
+          if ($found) { throw "a Python alias still resolves: $($found.Source -join ', ')" }
+          # No real interpreter binary may remain in any Python install root.
+          # (The whole-disk scan is skipped: unrelated apps may bundle a private
+          # python.exe that is not on PATH and not an interpreter we removed.)
+          $roots = @(
+            "C:\hostedtoolcache\windows",
+            "C:\Miniconda*", "C:\Anaconda*", "C:\Python*",
+            "$env:ProgramFiles\Python*",
+            "$env:LOCALAPPDATA\Programs\Python*",
+            "$env:LOCALAPPDATA\Microsoft\WindowsApps"
+          )
+          foreach ($pattern in $roots) {
+            Get-Item $pattern -ErrorAction SilentlyContinue | ForEach-Object {
+              $hit = Get-ChildItem -Path $_.FullName -Recurse -Filter python.exe -ErrorAction SilentlyContinue |
+                Where-Object { $_.Length -gt 0 } |
+                Select-Object -First 1
+              if ($hit) { throw "python.exe still on disk under an interpreter root: $($hit.FullName)" }
+            }
+          }
+          Write-Host 'confirmed: no python resolves and no interpreter python.exe remains'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-windows-x86_64-portable
+          path: ${{ runner.temp }}/artifact
+
+      - name: Unpack into a path with spaces and Cyrillic characters
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:RUNNER_TEMP 'Тест Портал 2.0'
+          if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          $zip = Get-ChildItem -Path "$env:RUNNER_TEMP\artifact" -Filter *.zip -Recurse |
+            Select-Object -First 1
+          if (-not $zip) { throw 'portable ZIP not found' }
+          Expand-Archive -Path $zip.FullName -DestinationPath $dest
+          $bundle = Join-Path $dest 'harbor-transfer-portal-native-windows-x86_64'
+          "BUNDLE=$bundle" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Run the bundle (first start, restart, status, stop) on the clean system
         env:
           HTP_PORT: "18080"
         run: |
           $ErrorActionPreference = 'Stop'
-          $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64' 
+          $bundle = $env:BUNDLE
           $env:HTP_NO_BROWSER = '1'
           & "$bundle\run.cmd" start
-          if ($LASTEXITCODE -ne 0) { throw 'first start failed' }
+          if ($LASTEXITCODE -ne 0) {
+            foreach ($f in @('data\logs\portal.log','app\portal-child.log','app\portal-child.log.err')) {
+              $path = Join-Path $bundle $f
+              if (Test-Path $path) { Write-Host "--- $f ---"; Get-Content $path -Tail 120 }
+            }
+            throw 'first start failed'
+          }
           & "$bundle\run.cmd" status
           $health = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$env:HTP_PORT/api/health"
           if ($health.Content -notmatch '"status":"ok"') { throw 'health not ok' }
@@ -224,33 +448,187 @@ jobs:
           & "$bundle\run.cmd" status
           & "$bundle\run.cmd" stop
 
-      - name: JWT secret generated on first run
+      - name: Bundled Windows transport is regctl (Skopeo has no Windows build)
         shell: pwsh
         run: |
-          $bundle = Join-Path $env:RUNNER_TEMP 'out/harbor-transfer-portal-native-windows-x86_64'
+          $ErrorActionPreference = 'Stop'
+          $bundle = $env:BUNDLE
+          $regctl = Join-Path $bundle 'bin\regctl.exe'
+          if (-not (Test-Path $regctl)) { throw 'bundled transport regctl.exe is missing' }
+          & $regctl version
+          if ($LASTEXITCODE -ne 0) { throw 'regctl.exe did not run' }
+          # Skopeo has no official windows/amd64 binary (ADR-010 §4.3); the
+          # Windows bundle only ships regctl and the launcher selects it.
+          $skopeo = Join-Path $bundle 'bin\skopeo.exe'
+          if (Test-Path $skopeo) { throw 'unexpected skopeo.exe in the Windows bundle' }
+
+      - name: JWT secret generated on first run
+        run: |
+          $bundle = $env:BUNDLE
           $secret = Join-Path $bundle 'data\secrets\jwt-secret'
           if (-not (Test-Path $secret)) { throw 'JWT secret was not generated' }
           if ((Get-Item $secret).Length -lt 40) { throw 'JWT secret looks too short' }
 
-      - name: Upload Windows portable artifact
-        uses: actions/upload-artifact@v4
+  native-transfer-e2e:
+    name: Real image + Helm chart transfer through the Native Portal API
+    runs-on: ubuntu-latest
+    # A real isolated Nexus (Docker v2 + classic Helm) plays SOURCE and TARGET
+    # registries; the Portal instances run from the portable bundle's own Python.
+    services:
+      registry:
+        image: registry:2
+        ports:
+          - 5055:5000
+        options: >-
+          --health-cmd "wget -q -O- http://127.0.0.1:5000/v2/||exit 1"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          name: native-windows-x86_64-portable
-          path: |
-            ${{ runner.temp }}/out/*.zip
-            ${{ runner.temp }}/out/*/bundle-manifest.json
-            ${{ runner.temp }}/out/*/VERSION
-          if-no-files-found: error
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Provision embedded CPython runtime with backend deps
+        run: |
+          ./deploy/native/provision-runtime.sh \
+            --platform linux-x86_64 \
+            --out "$RUNNER_TEMP/runtime-dir" \
+            --requirements backend/requirements-runtime.lock \
+            --download
+          # The acceptance driver is a pytest module; add only the test harness
+          # on top of the embedded runtime (no system Python is used to run the
+          # actual transfer).
+          "$RUNNER_TEMP/runtime-dir/bin/python3.12" -m pip install --quiet \
+            --only-binary=:all: pytest pytest-asyncio
+
+      - name: Start isolated Nexus (pre-OCI Docker v2 + classic Helm) and proxies
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet -r backend/requirements-runtime.lock
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+          # The Native Portal transfer runs regctl; Skopeo is only the fixture
+          # seeder. Install the pinned regctl asset (same as the bundle).
+          read -r asset sha < <(python3 tools/native_tooling_manifest.py --regctl-asset linux)
+          curl -fsSL -o /tmp/regctl \
+            "https://github.com/regclient/regclient/releases/download/v0.11.7/${asset}"
+          echo "${sha}  /tmp/regctl" | sha256sum -c -
+          sudo install -m 0755 /tmp/regctl /usr/local/bin/regctl
+          regctl version
+          docker pull "sonatype/nexus3:3.69.0"
+          docker run --detach --name htp-nexus-e2e --memory 4g \
+            -p 127.0.0.1:8081:8081 -p 127.0.0.1:8082:8082 -p 127.0.0.1:8083:8083 \
+            -e INSTALL4J_ADD_VM_PARAMS="-Xms512m -Xmx2g -XX:MaxDirectMemorySize=1g" \
+            "sonatype/nexus3:3.69.0"
+          # NOTE: no trap here — it would fire at the end of THIS step and kill
+          # the container before the transfer step. The "Stop disposable Nexus"
+          # step (if: always) tears the containers down at the end of the job.
+          python3 tools/nexus_e2e_setup.py --password-file /tmp/htp-nexus-admin-password
+          tls_dir=/tmp/htp-nexus-e2e-tls
+          mkdir -p "$tls_dir"
+          openssl req -x509 -newkey rsa:2048 -sha256 -days 1 -nodes \
+            -keyout "${tls_dir}/server.key" -out "${tls_dir}/server.crt" \
+            -subj "/CN=localhost" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost"
+          cat > "${tls_dir}/default.conf" <<'NGINX'
+          server {
+            listen 8444 ssl;
+            server_name localhost;
+            ssl_certificate /certs/server.crt;
+            ssl_certificate_key /certs/server.key;
+            location / {
+              proxy_pass http://127.0.0.1:8081;
+              proxy_http_version 1.1;
+              proxy_set_header Host $http_host;
+            }
+          }
+          NGINX
+          docker run --detach --name htp-nexus-tls-proxy --network host \
+            -v "${tls_dir}/default.conf:/etc/nginx/conf.d/default.conf:ro" \
+            -v "${tls_dir}/server.crt:/certs/server.crt:ro" \
+            -v "${tls_dir}/server.key:/certs/server.key:ro" \
+            nginx:1.27.5-alpine
+          # skopeo seeds the Docker v2 repository directly on 127.0.0.1:8082;
+          # wait until it answers the auth challenge (401) or 200 before testing.
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8082/v2/ || true)
+            if [ "$code" = "401" ] || [ "$code" = "200" ]; then
+              echo "Docker v2 registry on 8082 ready (HTTP $code)"
+              break
+            fi
+            if [ "$i" = "60" ]; then
+              echo "Docker v2 registry on 8082 did not become ready (last HTTP $code)" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+
+      - name: Verify skopeo can authenticate to the seeded Docker v2 registry
+        run: |
+          set -euo pipefail
+          password=$(cat /tmp/htp-nexus-admin-password)
+          auth=$(printf 'admin:%s' "$password" | base64 -w0)
+          authfile=$(mktemp)
+          printf '{"auths":{"127.0.0.1:8082":{"auth":"%s"}}}' "$auth" > "$authfile"
+          chmod 600 "$authfile"
+          # A failed inspect prints skopeo's stderr, unlike the in-test seed.
+          skopeo inspect --authfile "$authfile" --tls-verify=false \
+            docker://127.0.0.1:8082/htp-e2e/not-present:1.0.0 2>&1 | head -5 || true
+          # The repository must answer (even 'not found' proves auth works).
+          if ! skopeo list-tags --authfile "$authfile" --tls-verify=false \
+               docker://127.0.0.1:8082/htp-e2e/source >/dev/null 2>"$RUNNER_TEMP/skopeo.err"; then
+            cat "$RUNNER_TEMP/skopeo.err" >&2
+            # An empty/absent repository is fine; only auth/connection errors fail.
+            grep -qiE 'unauthorized|connection refused|no such host|tls' "$RUNNER_TEMP/skopeo.err" && exit 1
+          fi
+          echo "skopeo can authenticate to 127.0.0.1:8082"
+
+      - name: Transfer a real image and a real Helm chart via the Native Portal API
+        env:
+          HTP_NEXUS_LEGACY_E2E: '1'
+          HTP_NEXUS_E2E_PASSWORD_FILE: /tmp/htp-nexus-admin-password
+          HTP_NEXUS_TLS_CA_FILE: /tmp/htp-nexus-e2e-tls/server.crt
+          HTP_NEXUS_HELM_HTTPS_URL: https://127.0.0.1:8444
+          # The Native transfer must use regctl, not Skopeo (ADR-010 §4).
+          HTP_REGCTL_BINARY: /usr/local/bin/regctl
+          # Run the acceptance driver with the bundle's embedded interpreter: no
+          # system Python is used for the actual transfer.
+          HTP_RUNTIME_PY: ${{ runner.temp }}/runtime-dir/bin/python3.12
+        run: |
+          set -euo pipefail
+          cd backend
+          "$HTP_RUNTIME_PY" -m pytest -v -x \
+            tests/test_native_transfer_e2e.py::test_native_bundle_moves_image_and_helm_chart
+
+      - name: Stop disposable Nexus
+        if: always()
+        run: |
+          docker rm -f htp-nexus-tls-proxy 2>/dev/null || true
+          docker rm -f htp-nexus-e2e 2>/dev/null || true
+          rm -f /tmp/htp-nexus-admin-password
+          rm -rf /tmp/htp-nexus-e2e-tls
 
   linux-packages:
-    name: Linux RPM/DEB — build and install on a clean runner
+    name: Linux RPM/DEB — install, lifecycle, upgrade, backup/restore
     runs-on: ubuntu-latest
     needs: linux-portable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: native-linux-x86_64-portable
+          # The matrix produces one artifact per transport; acceptance and
+          # packaging use the skopeo row deterministically.
+          name: native-linux-x86_64-portable-skopeo
           path: ${{ runner.temp }}/artifact
       - name: Locate portable archive
         id: locate
@@ -259,54 +637,163 @@ jobs:
           archive=$(find "$RUNNER_TEMP/artifact" -maxdepth 2 -name '*.tar.gz' | head -n1)
           test -n "$archive"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
-      - name: Build packages
+          version_dir=$(dirname "$archive")
+          version=$(find "$version_dir" -maxdepth 2 -name VERSION -exec cat {} \; | head -n1)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Repack the SAME bundle twice with distinct PORTAL_VERSION
+        id: packages
+        env:
+          BASE_VERSION: ${{ steps.locate.outputs.version }}
         run: |
+          set -eu
+          WORK="$RUNNER_TEMP/pkgbuild"
+          rm -rf "$WORK"
+          mkdir -p "$WORK/base"
+          tar -xzf "${{ steps.locate.outputs.archive }}" -C "$WORK/base"
+          SRC=$(find "$WORK/base" -maxdepth 1 -mindepth 1 -type d | head -n1)
+          test -f "$SRC/run.sh"
+          MAJOR=$(printf '%s' "$BASE_VERSION" | cut -d. -f1)
+          MINOR=$(printf '%s' "$BASE_VERSION" | cut -d. -f2)
+          PATCH=$(printf '%s' "$BASE_VERSION" | cut -d. -f3)
+          NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          echo "base=$BASE_VERSION upgrade=$NEW_VERSION"
+          echo "base=$BASE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "upgrade=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+          mkdir -p "$WORK/v$BASE_VERSION" "$WORK/v$NEW_VERSION"
+          cp -a "$SRC" "$WORK/v$BASE_VERSION/harbor-transfer-portal-native-linux-x86_64"
+          cp -a "$SRC" "$WORK/v$NEW_VERSION/harbor-transfer-portal-native-linux-x86_64"
+          printf '%s\n' "$BASE_VERSION" > "$WORK/v$BASE_VERSION/harbor-transfer-portal-native-linux-x86_64/VERSION"
+          printf '%s\n' "$NEW_VERSION" > "$WORK/v$NEW_VERSION/harbor-transfer-portal-native-linux-x86_64/VERSION"
+          tar -C "$WORK/v$BASE_VERSION" -czf "$WORK/base.tar.gz" harbor-transfer-portal-native-linux-x86_64
+          tar -C "$WORK/v$NEW_VERSION" -czf "$WORK/next.tar.gz" harbor-transfer-portal-native-linux-x86_64
           sudo apt-get update -qq
-          sudo apt-get install -y -qq rpm elfutils
-          sh deploy/native/optional/build-packages.sh \
-            --portable "${{ steps.locate.outputs.archive }}" \
-            --version "$(cat "$(dirname "${{ steps.locate.outputs.archive }}")"/*/VERSION 2>/dev/null | head -n1 || echo 2.0.0)" \
-            --out "$RUNNER_TEMP/packages"
-      - name: Install DEB on a clean runner and run the service
+          sudo apt-get install -y -qq rpm elfutils python3 curl adduser
+          mkdir -p "$RUNNER_TEMP/packages/base" "$RUNNER_TEMP/packages/next"
+          sh deploy/native/optional/build-packages.sh --portable "$WORK/base.tar.gz" \
+            --version "$BASE_VERSION" --out "$RUNNER_TEMP/packages/base" --deb --rpm
+          sh deploy/native/optional/build-packages.sh --portable "$WORK/next.tar.gz" \
+            --version "$NEW_VERSION" --out "$RUNNER_TEMP/packages/next" --deb --rpm
+          find "$RUNNER_TEMP/packages" -type f
+
+      - name: Assert unified layout inside both packages
         run: |
           set -eu
-          sudo apt-get install -y -qq "$RUNNER_TEMP"/packages/*.deb
-          id harbor-transfer-portal
-          sudo systemctl start harbor-transfer-portal || true
-          sleep 8
-          echo '--- status ---'
-          sudo systemctl --no-pager status harbor-transfer-portal || true
-          echo '--- journal ---'
-          sudo journalctl -u harbor-transfer-portal --no-pager -n 80 || true
-          echo '--- portal log ---'
-          sudo tail -80 /opt/harbor-transfer-portal/data/logs/portal.log 2>/dev/null || true
-          echo '--- unit ---'
-          sudo systemctl cat harbor-transfer-portal || true
-          curl -v --noproxy '*' --max-time 10 http://127.0.0.1:8000/api/health || true
-          for i in $(seq 1 60); do
-            if curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health >/dev/null 2>&1; then break; fi
-            sleep 1
+          base_deb=$(find "$RUNNER_TEMP/packages/base" -name '*.deb' | head -n1)
+          base_rpm=$(find "$RUNNER_TEMP/packages/base" -name '*.rpm' | head -n1)
+          # Capture listings once; `grep -q` on a large `dpkg-deb -c` stream can
+          # close the pipe early and make tar fail with a SIGPIPE ("write error").
+          dpkg-deb -c "$base_deb" > "$RUNNER_TEMP/deb-list.txt"
+          rpm -qlp "$base_rpm" > "$RUNNER_TEMP/rpm-list.txt"
+          grep -q './opt/harbor-transfer-portal/run.sh' "$RUNNER_TEMP/deb-list.txt"
+          grep -q './etc/harbor-transfer-portal/harbor-transfer-portal.env' "$RUNNER_TEMP/deb-list.txt"
+          grep -q './lib/systemd/system/harbor-transfer-portal.service' "$RUNNER_TEMP/deb-list.txt"
+          grep -q '^/opt/harbor-transfer-portal/run.sh$' "$RUNNER_TEMP/rpm-list.txt"
+          grep -q '^/etc/harbor-transfer-portal/harbor-transfer-portal.env$' "$RUNNER_TEMP/rpm-list.txt"
+          grep -q '^/usr/lib/systemd/system/harbor-transfer-portal.service$' "$RUNNER_TEMP/rpm-list.txt"
+          rpm -qp --qf '%{VERSION}' "$base_rpm" | grep -qx "${{ steps.packages.outputs.base }}"
+          # Exactly the systemd unit path (a bare `grep ...service$` could also
+          # match a multi-line set of symlinks, corrupting the cpio argument).
+          grep -q '^/usr/lib/systemd/system/harbor-transfer-portal.service$' "$RUNNER_TEMP/rpm-list.txt"
+          # Extract the whole payload into a temp dir, then read the unit by its
+          # real path. This avoids depending on the exact cpio member prefix
+          # (rpm2cpio emits members with or without a leading "./").
+          unit_root="$RUNNER_TEMP/rpm-payload"
+          rm -rf "$unit_root"; mkdir -p "$unit_root"
+          # cpio -i can abort on the %ghost /var/lib entry or file modes; extract
+          # only the unit member with --to-stdout, trying both member prefixes.
+          unit_file="$unit_root/harbor-transfer-portal.service"
+          extracted=0
+          for member in "usr/lib/systemd/system/harbor-transfer-portal.service" \
+                        "./usr/lib/systemd/system/harbor-transfer-portal.service"; do
+            if rpm2cpio "$base_rpm" | cpio -i --to-stdout "$member" > "$unit_file" 2>/dev/null && [ -s "$unit_file" ]; then
+              extracted=1
+              break
+            fi
           done
-          curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health | grep -q '"status":"ok"'
-          sudo systemctl restart harbor-transfer-portal
-          sleep 10
+          test "$extracted" = 1
+          grep -q '/var/lib/harbor-transfer-portal' "$unit_file"
+
+      - name: Install DEB on the runner and run the full lifecycle
+        env:
+          HTP_PKG_FORMAT: deb
+          # Resolve the next-version package by glob: GitHub does not expand
+          # `${{ }}` inside a partially quoted YAML scalar the way it looks, and
+          # the file name embeds the version, so a glob is exact and robust.
+          HTP_PKG_UPGRADE: ${{ runner.temp }}/packages/next/harbor-transfer-portal_*_amd64.deb
+          HTP_PKG_REMOVE: "1"
+        run: |
+          set -eu
+          sudo -E apt-get install -y -qq "$RUNNER_TEMP"/packages/base/*.deb
+          sudo -E env HTP_PORT=8000 HTP_PKG_FORMAT=deb \
+            HTP_PKG_UPGRADE="$HTP_PKG_UPGRADE" HTP_PKG_REMOVE=1 \
+            sh deploy/native/optional/package-lifecycle-smoke.sh
+
+      - name: Install RPM in a rockylinux:9 + systemd container and run the full lifecycle
+        env:
+          HTP_PKG_FORMAT: rpm
+        run: |
+          set -eu
+          base_rpm=$(basename "$(find "$RUNNER_TEMP/packages/base" -name '*.rpm' | head -n1)")
+          next_rpm=$(basename "$(find "$RUNNER_TEMP/packages/next" -name '*.rpm' | head -n1)")
+          echo "base=$base_rpm next=$next_rpm"
+          # rockylinux:9 is minimal and has no systemd. systemd must be PID 1
+          # from the moment the container starts, so install it into an image
+          # layer first, then boot that image with /usr/sbin/init as entrypoint.
+          cat > "$RUNNER_TEMP/Dockerfile.rpm" <<'DOCKERFILE'
+          FROM rockylinux:9
+          RUN dnf -y -q install systemd python3 && dnf -q clean all && rm -rf /var/cache/dnf
+          DOCKERFILE
+          docker build -t htp-rpm-base -f "$RUNNER_TEMP/Dockerfile.rpm" "$RUNNER_TEMP" >/dev/null
+          # --cgroupns=host + a writable cgroup mount let systemd manage units.
+          cid=$(docker run -d --name htp-rpm --privileged --cgroupns=host \
+            -v "$RUNNER_TEMP/packages:/pkgs:ro" \
+            -v "$(pwd)/deploy/native/optional:/opt/htp-optional:ro" \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            --entrypoint /usr/sbin/init \
+            htp-rpm-base)
+          echo "container=$cid"
+          trap 'docker rm -f htp-rpm >/dev/null 2>&1 || :' EXIT
+          # Probe without hiding errors: a non-zero exit simply means "not ready
+          # yet" and the loop retries; failures are still reported by the final
+          # explicit is-system-running check below.
+          state=
           for i in $(seq 1 30); do
-            if curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health >/dev/null 2>&1; then break; fi
-            sleep 1
+            state=$(docker exec htp-rpm systemctl is-system-running 2>/dev/null) || state=
+            case "$state" in
+              running|degraded) break ;;
+            esac
+            sleep 2
           done
-          curl -fsS --noproxy '*' http://127.0.0.1:8000/api/health | grep -q '"status":"ok"'
-          sudo systemctl stop harbor-transfer-portal
-          sudo apt-get remove -y harbor-transfer-portal
-      - name: Install RPM (rpm -i in a container)
-        run: |
-          set -eu
-          docker run --rm -v "$RUNNER_TEMP/packages:/pkgs:ro" rockylinux:9 \
-            bash -lc 'dnf -y -q install /pkgs/*.rpm && ls -l /usr/lib/harbor-transfer-portal/run.sh && rpm -q harbor-transfer-portal'
+          if state=$(docker exec htp-rpm systemctl is-system-running 2>&1); then
+            echo "systemd state: $state"
+          else
+            echo "systemd state: $state" >&2
+            exit 1
+          fi
+          case "$state" in
+            running|degraded) ;;
+            *)
+              exit 1
+              ;;
+          esac
+          docker exec htp-rpm bash -lc "dnf -y -q install /pkgs/base/$base_rpm"
+          docker exec htp-rpm bash -lc "rpm -q harbor-transfer-portal"
+          docker exec htp-rpm systemctl is-active harbor-transfer-portal \
+            || (docker exec htp-rpm journalctl -u harbor-transfer-portal --no-pager -n 120; exit 1)
+          docker exec -e HTP_PORT=8000 -e HTP_PKG_FORMAT=rpm \
+            -e HTP_PKG_UPGRADE="/pkgs/next/$next_rpm" -e HTP_PKG_REMOVE=1 \
+            -e HTP_RESTORE_SCRIPT=/opt/htp-optional/backup-restore.sh \
+            htp-rpm bash /opt/htp-optional/package-lifecycle-smoke.sh
+
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
           name: native-linux-packages
-          path: ${{ runner.temp }}/packages/*
+          path: |
+            ${{ runner.temp }}/packages/base/*
+            ${{ runner.temp }}/packages/next/*
           if-no-files-found: error
 
   fault-injection-e2e:
@@ -356,4 +843,9 @@ jobs:
         run: |
           # These suites drive a real SQLite database through the 0013 -> 0014
           # upgrade and assert users, profiles, operations and receipts survive.
-          python -m pytest -q tests/test_legacy_signing_migration.py tests/test_per_artifact_migration.py
+          # test_v114_to_201_migration builds a v1.1.4 (0012) database with real
+          # history/users/settings and upgrades it to head (0014).
+          python -m pytest -q \
+            tests/test_v114_to_201_migration.py \
+            tests/test_legacy_signing_migration.py \
+            tests/test_per_artifact_migration.py
