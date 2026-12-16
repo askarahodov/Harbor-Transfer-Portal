@@ -1,14 +1,25 @@
+# Common locked-source Helm builder for Docker and Native Edition.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS helm-builder
+ARG TARGETARCH=amd64
+RUN apt-get update && apt-get install -y --no-install-recommends python3 git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY deploy/native/helm-security/ /opt/htp-helm/
+RUN python3 /opt/htp-helm/build.py --os linux --arch "${TARGETARCH}" --out /out/helm
+
 FROM python:3.12.16-alpine3.24
 
 ARG TARGETARCH=amd64
 ARG RELEASE_VERSION=dev
 ARG VCS_REF=unknown
 ARG SKOPEO_ALPINE_VERSION=1.20.1-r2
-ARG HELM_VERSION=v4.3.2
-ARG HELM_SHA256_AMD64=d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
-ARG HELM_SHA256_ARM64=df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0
+ARG HELM_VERSION=v4.3.3
+ARG HELM_BUILD_VERSION=v4.3.3+htp.1
+# Official upstream archive hashes are reference/provenance only.
+# Runtime uses the patched source build, never these upstream binaries.
+ARG HELM_SHA256_AMD64=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+ARG HELM_SHA256_ARM64=4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637
 # Windows archive digest is distinct from the Linux one; never reuse it.
-ARG HELM_SHA256_WINDOWS_AMD64=77c5c782aaef1abbfafe75b88412d2b6df8e4a36d14522273397f0d02c6ecc29
+ARG HELM_SHA256_WINDOWS_AMD64=ba71dfd72058f833fdbda342c8679afe934e5685b453c8adb5eea32ed56b8d18
 
 LABEL org.opencontainers.image.title="Harbor Transfer Portal backend" \
       org.opencontainers.image.version="${RELEASE_VERSION}" \
@@ -31,19 +42,11 @@ RUN set -eux; \
     test -f /usr/share/fonts/dejavu/DejaVuSans-Bold.ttf; \
     skopeo --version | grep -F '1.20.1'
 
+COPY --from=helm-builder /out/helm /usr/local/bin/helm
+COPY --from=helm-builder /out/helm.provenance.json /usr/local/share/htp/helm.provenance.json
 RUN set -eux; \
-    case "${TARGETARCH}" in \
-        amd64) helm_arch='amd64'; helm_sha="${HELM_SHA256_AMD64}" ;; \
-        arm64) helm_arch='arm64'; helm_sha="${HELM_SHA256_ARM64}" ;; \
-        *) echo "Unsupported TARGETARCH for Helm: ${TARGETARCH}" >&2; exit 2 ;; \
-    esac; \
-    archive="helm-${HELM_VERSION}-linux-${helm_arch}.tar.gz"; \
-    python -c "import urllib.request; urllib.request.urlretrieve('https://get.helm.sh/${archive}', '/tmp/${archive}')"; \
-    printf '%s  %s\n' "${helm_sha}" "/tmp/${archive}" | sha256sum -c -; \
-    tar -xzf "/tmp/${archive}" -C /tmp; \
-    install -m 0755 "/tmp/linux-${helm_arch}/helm" /usr/local/bin/helm; \
-    rm -rf "/tmp/${archive}" "/tmp/linux-${helm_arch}"; \
-    helm version --short | grep -F "${HELM_VERSION}"
+    helm version --short | grep -F "${HELM_BUILD_VERSION}"; \
+    python -c "import hashlib,json; p=json.load(open('/usr/local/share/htp/helm.provenance.json')); assert p['sha256']==hashlib.sha256(open('/usr/local/bin/helm','rb').read()).hexdigest()"
 
 RUN addgroup -g 10001 htp \
     && adduser -D -u 10001 -G htp -h /home/htp htp

@@ -45,6 +45,11 @@
       "module": "golang.org/x/tools",
       "from": "v0.51.0",
       "to": "v0.52.0"
+    },
+    {
+      "module": "github.com/go-jose/go-jose/v4",
+      "from": "v4.1.4",
+      "to": "v4.1.6"
     }
   ]
 }
