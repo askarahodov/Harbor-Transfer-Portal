@@ -61,6 +61,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.services.harbor_settings import EffectiveHarborSettings, HarborSettingsService
 from app.services.retry_policy import RetryBudget, RetryPolicy, is_retryable_message
+from app.utils.process_tree import stop_process_tree
 
 _DIGEST_PATTERN = r"sha256:[a-f0-9]{64}"
 _REPOSITORY_PATTERN = r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*"
@@ -202,19 +203,6 @@ class AsyncioCommandRunner:
         self.temp_root = temp_root.resolve() if temp_root is not None else None
 
     @staticmethod
-    def _signal_process_group(process: asyncio.subprocess.Process, sig: signal.Signals) -> bool:
-        pid = getattr(process, "pid", None)
-        if pid is None:
-            return False
-        try:
-            os.killpg(pid, sig)
-            return True
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return False
-
-    @staticmethod
     def _environment(root: Path) -> dict[str, str]:
         home = root / "home"
         config_home = root / "xdg-config"
@@ -256,16 +244,13 @@ class AsyncioCommandRunner:
         self, process: asyncio.subprocess.Process, *, escalate_after: float = 5.0
     ) -> None:
         # SIGINT lets regctl abort the in-flight transfer without publishing a
-        # partial blob; if it does not exit, SIGKILL the whole group.
-        delivered = self._signal_process_group(process, signal.SIGINT)
-        try:
-            await asyncio.wait_for(process.wait(), escalate_after)
-            return
-        except TimeoutError:
-            pass
-        if not delivered or not self._signal_process_group(process, signal.SIGKILL):
-            process.kill()
-        await process.wait()
+        # partial blob; if it does not exit, the whole process tree is killed.
+        # On Windows taskkill /T /F terminates the tree immediately.
+        await stop_process_tree(
+            process,
+            sig=signal.SIGINT,
+            escalate_after=escalate_after,
+        )
 
     async def run(
         self,

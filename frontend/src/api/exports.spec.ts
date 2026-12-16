@@ -48,6 +48,22 @@ describe('apiErrorInfo', () => {
       status: 409,
     })
   })
+
+  it('recovers a typed registry code from a plain-text body', () => {
+    const error = {
+      isAxiosError: true,
+      response: {
+        status: 422,
+        data: "{'code': 'nexus_command_failed', 'message': 'Nexus завершился с ошибкой'}",
+      },
+    }
+
+    expect(apiErrorInfo(error, 'fallback')).toEqual({
+      code: 'nexus_command_failed',
+      message: 'Nexus завершился с ошибкой',
+      status: 422,
+    })
+  })
 })
 
 

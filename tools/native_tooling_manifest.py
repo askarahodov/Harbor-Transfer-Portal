@@ -20,6 +20,7 @@ It never downloads anything and never needs project dependencies.
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from dataclasses import dataclass
@@ -291,11 +292,49 @@ def check_repository(
             errors.append(
                 f"document has unexpected regctl asset for {platform[0]}/{platform[1]}"
             )
+    # Production repository: official archive pins are provenance only.
+    if dockerfile.resolve() == DEFAULT_DOCKERFILE.resolve():
+        patched = REPOSITORY_ROOT / "deploy/native/helm-security"
+        try:
+            security_pins = json.loads((patched / "pins.json").read_text(encoding="utf-8"))
+            docker_text = dockerfile.read_text(encoding="utf-8")
+            if security_pins["tag"] != pins.helm_version or (
+                f"ARG HELM_BUILD_VERSION={security_pins['build_version']}" not in docker_text
+            ):
+                errors.append("Patched Helm source/build version drift")
+            if not (patched / "go.mod").is_file() or not (patched / "go.sum").is_file():
+                errors.append("Patched Helm module locks missing")
+        except (OSError, ValueError, KeyError) as exc:
+            errors.append(f"Invalid patched Helm pins: {exc}")
     return errors
+
+
+def emit_regctl_asset(os_name: str, arch: str = "amd64") -> str:
+    """Print ``<release asset> <sha256>`` for a pinned regctl platform.
+
+    Used by CI qualification jobs that must install the exact pinned binary
+    (``.github/workflows/native-qualification.yml``) without duplicating the
+    digest in YAML.
+    """
+    platform = (os_name.lower(), arch.lower())
+    if platform not in REGCTL_SHA256:
+        raise ManifestError(f"no pinned regctl asset for {platform[0]}/{platform[1]}")
+    suffix = ".exe" if platform[0] == "windows" else ""
+    return f"regctl-{platform[0]}-{platform[1]}{suffix} {REGCTL_SHA256[platform]}"
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["--regctl-asset"]:
+        if len(argv) < 2:
+            print("native-tooling-manifest: --regctl-asset requires <os> [arch]", file=sys.stderr)
+            return 2
+        try:
+            print(emit_regctl_asset(argv[1], argv[2] if len(argv) > 2 else "amd64"))
+        except ManifestError as exc:
+            print(f"native-tooling-manifest: {exc}", file=sys.stderr)
+            return 1
+        return 0
     dockerfile = Path(argv[0]) if argv else DEFAULT_DOCKERFILE
     document = Path(argv[1]) if len(argv) > 1 else DEFAULT_DOC
     errors = check_repository(dockerfile, document)

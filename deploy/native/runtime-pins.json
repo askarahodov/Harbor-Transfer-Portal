@@ -1,0 +1,21 @@
+{
+  "runtime": "python-build-standalone",
+  "source": "astral-sh/python-build-standalone",
+  "release": "20261211",
+  "python_version": "3.12.16",
+  "note": "Self-contained CPython (stdlib + shared libs) for the Native Edition bundle. build-portable.sh refuses to embed a virtualenv (pyvenv.cfg), so the runtime must come from this exact release asset, verified by SHA-256 before extraction.",
+  "platforms": {
+    "linux-x86_64": {
+      "asset": "cpython-3.12.16+20261211-x86_64-unknown-linux-gnu-install_only.tar.gz",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.12.16+20261211-x86_64-unknown-linux-gnu-install_only.tar.gz",
+      "sha256": "cd959f38722c05b785b263c2514ef9fae32ee0f216de415986e673d6af73dda7",
+      "interpreter": "bin/python3.12"
+    },
+    "windows-x86_64": {
+      "asset": "cpython-3.12.16+20261211-x86_64-pc-windows-msvc-install_only.tar.gz",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.12.16+20261211-x86_64-pc-windows-msvc-install_only.tar.gz",
+      "sha256": "f9dad5bbd14035202bf9598e2032ac15d3036b6ab3e1acaaa13d3f9986168b82",
+      "interpreter": "python.exe"
+    }
+  }
+}

@@ -1,6 +1,8 @@
-# OPTIONAL TEMPLATE - untested. systemd unit shared by the RPM and DEB recipes.
-# The unit runs the portable bundle launcher in foreground mode; the bundle
-# owns its embedded runtime, tools and data directory.
+# systemd unit shared by the RPM and DEB packages (deploy/native/optional).
+# The application tree lives under /opt (replaceable on upgrade); all
+# persistent data (SQLite, secrets, staging, receipts, logs) lives under
+# /var/lib/harbor-transfer-portal and is passed to the launcher via HTP_DATA_DIR
+# so it survives upgrades and uninstall.
 [Unit]
 Description=Harbor Transfer Portal (Native Edition)
 After=network-online.target
@@ -10,19 +12,23 @@ Wants=network-online.target
 Type=simple
 User=harbor-transfer-portal
 Group=harbor-transfer-portal
-EnvironmentFile=-/etc/sysconfig/harbor-transfer-portal
-EnvironmentFile=-/etc/default/harbor-transfer-portal
+# Packaged env file (installed as a conffile, editable by the operator).
+# The DEB and RPM both install the same path so the unit stays identical.
+EnvironmentFile=-/etc/harbor-transfer-portal/harbor-transfer-portal.env
+Environment=HTP_BIND_HOST=127.0.0.1
+Environment=HTP_PORT=8000
+Environment=HTP_DATA_DIR=/var/lib/harbor-transfer-portal
+Environment=PORTAL_HTTP_BIND=127.0.0.1
 WorkingDirectory=/opt/harbor-transfer-portal
 ExecStart=/opt/harbor-transfer-portal/run.sh foreground
 Restart=on-failure
 RestartSec=5
 # Keep the portal loopback-only by default (TLS terminates in front of it).
-Environment=HTP_BIND_HOST=127.0.0.1
-Environment=HTP_PORT=8000
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
-ReadWritePaths=/opt/harbor-transfer-portal/data
+# /opt is read-only for the service; only the data dir is writable.
+ReadWritePaths=/var/lib/harbor-transfer-portal
 
 [Install]
 WantedBy=multi-user.target

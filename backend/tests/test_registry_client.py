@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config import Settings
+from app.config import RegistryTool, Settings
 from app.db.base import Base
 from app.db.session import create_db_engine, create_session_factory
 from app.services.harbor_profiles import HarborProfile, HarborProfileService
@@ -26,7 +26,9 @@ class TestRegistryClientProtocol:
         assert "inspect_target" in dir(RegistryClient)
 
     def test_create_registry_client_harbor(self):
-        client = create_registry_client("harbor", MagicMock(), MagicMock())
+        settings = MagicMock()
+        settings.registry_tool = RegistryTool.SKOPEO
+        client = create_registry_client("harbor", MagicMock(), settings)
         assert isinstance(client, _HarborClientWrapper)
 
     def test_create_registry_client_nexus(self):
@@ -42,6 +44,7 @@ class TestHarborClientWrapper:
     @pytest.mark.asyncio
     async def test_wraps_harbor_client(self):
         mock_settings = MagicMock()
+        mock_settings.registry_tool = RegistryTool.SKOPEO
         mock_settings.harbor_connect_timeout_seconds = 5.0
         mock_settings.harbor_read_timeout_seconds = 20.0
 
@@ -55,14 +58,14 @@ class TestHarborClientWrapper:
             mock_resolved.ca_file = None
             mock_profile_class.return_value.resolve_profile.return_value = mock_resolved
 
-            wrapper = _HarborClientWrapper(MagicMock(), MagicMock(), "profile-1")
-            wrapper.client = AsyncMock()
+            wrapper = _HarborClientWrapper(MagicMock(), mock_settings, "profile-1")
+            wrapper._impl.client = AsyncMock()
 
             mock_image = MagicMock()
             mock_image.repository = "test/repo"
             mock_image.reference = "latest"
 
-            wrapper.client.inspect_image.return_value = MagicMock(
+            wrapper._impl.client.inspect_image.return_value = MagicMock(
                 digest="sha256:abc",
                 media_type="application/vnd.docker.distribution.manifest.v2+json",
                 architecture="amd64",
@@ -184,8 +187,8 @@ def test_default_harbor_profile_keeps_harbor_transport_when_nexus_is_configured(
             selected.registry_type, session, settings, profile_id=selected.id
         )
         assert isinstance(client, _HarborClientWrapper)
-        assert client.client.harbor_profile_id == "default"
-        assert client.client._resolve_harbor().url == "https://harbor.example.test"
+        assert client._impl.client.harbor_profile_id == "default"
+        assert client._impl.client._resolve_harbor().url == "https://harbor.example.test"
 
 
 def test_named_nexus_profile_does_not_inherit_global_or_harbor_credentials(

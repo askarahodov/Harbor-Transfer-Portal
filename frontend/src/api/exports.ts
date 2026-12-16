@@ -440,6 +440,19 @@ export function navigateToExportDownload(
   window.location.assign(expected)
 }
 
+// Some backend paths emit a typed registry error as a plain-text string body
+// (e.g. `{'code': 'nexus_command_failed', 'message': '...'}`) instead of the
+// JSON envelope. Parse a typed code/message out of that so the operator still
+// sees the classified registry error in the SPA rather than a generic fallback.
+function parseTextErrorPayload(body: string): { code: string; message: string } | null {
+  const codeMatch = /["']?code["']?\s*[:=]\s*["']([a-z][a-z0-9_]+)["']/i.exec(body)
+  if (!codeMatch) return null
+  const code = codeMatch[1]
+  const messageMatch = /["']?message["']?\s*[:=]\s*["']((?:[^"'\\]|\\.)*)["']/i.exec(body)
+  const message = messageMatch ? messageMatch[1].replace(/\\"/g, '"').replace(/\\'/g, "'") : code
+  return { code, message }
+}
+
 export function apiErrorInfo(error: unknown, fallback: string): ApiErrorInfo {
   if (!axios.isAxiosError(error)) {
     return { code: 'unexpected_error', message: fallback }
@@ -456,6 +469,10 @@ export function apiErrorInfo(error: unknown, fallback: string): ApiErrorInfo {
     if (typeof candidate.code === 'string' && typeof candidate.message === 'string') {
       return { code: candidate.code, message: candidate.message, status }
     }
+  }
+  if (typeof payload === 'string') {
+    const parsed = parseTextErrorPayload(payload)
+    if (parsed) return { ...parsed, status }
   }
 
   if (status === 403) {

@@ -80,7 +80,7 @@ test-frontend:
 	cd frontend && npm test
 
 test-ci-scope:
-	python3 -m unittest tools.test_ci_scope tools.test_ci_workflow_contract
+	python3 -m unittest tools.test_ci_scope tools.test_ci_workflow_contract tools.test_no_nested_gitlinks tools.test_preflight_git_state
 
 dependency-locks-check:
 	python3 -m unittest tools.test_dependency_locks
@@ -94,6 +94,7 @@ test-native-bundle:
 	@test -f deploy/native/test-build-portable.sh || { echo 'deploy/native/test-build-portable.sh отсутствует'; exit 2; }
 	sh deploy/native/test-build-portable.sh
 	python3 tools/native_tooling_manifest.py
+	python3 -m unittest tools.test_native_runtime_pins tools.test_release_native_workflow
 
 test-registry-integration:
 	sh deploy/smoke-registry-integration.sh
