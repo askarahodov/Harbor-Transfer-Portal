@@ -79,11 +79,17 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clamav clamav-freshclam
-          sudo install -d -o clamav -g clamav "$RUNNER_TEMP/htp-clamdb"
-          printf 'DatabaseOwner clamav\nDatabaseMirror database.clamav.net\nDatabaseDirectory %s\n' "$RUNNER_TEMP/htp-clamdb" > "$RUNNER_TEMP/htp-freshclam.conf"
-          sudo freshclam --config-file="$RUNNER_TEMP/htp-freshclam.conf" --stdout 2>&1 | tee "$RUNNER_TEMP/htp-evidence/freshclam.log"
-          clamscan --database="$RUNNER_TEMP/htp-clamdb" --version | tee "$RUNNER_TEMP/htp-evidence/clam-version.log"
-          clamscan --database="$RUNNER_TEMP/htp-clamdb" --recursive --infected \
+          # Use a directory traversable by the updater's unprivileged user.
+          # The GitHub runner's private temp directory is not an appropriate
+          # database/config location for freshclam after privilege drop.
+          db=$(sudo mktemp -d /var/tmp/htp-clamdb.XXXXXXXX)
+          sudo chown clamav:clamav "$db"
+          sudo chmod 0755 "$db"
+          printf 'DatabaseOwner clamav\nDatabaseMirror database.clamav.net\nDatabaseDirectory %s\n' "$db" | sudo tee "$db/freshclam.conf" >/dev/null
+          sudo chmod 0644 "$db/freshclam.conf"
+          sudo freshclam --config-file="$db/freshclam.conf" --stdout 2>&1 | tee "$RUNNER_TEMP/htp-evidence/freshclam.log"
+          clamscan --database="$db" --version | tee "$RUNNER_TEMP/htp-evidence/clam-version.log"
+          clamscan --database="$db" --recursive --infected \
             --max-filesize=512M --max-scansize=2048M --max-files=100000 \
             --max-recursion=30 --alert-exceeds-max=yes \
             "$RUNNER_TEMP/htp-samples/$ZIP_NAME" "$RUNNER_TEMP/htp-samples/$EXE_NAME" \
@@ -99,8 +105,20 @@ jobs:
           $status = Get-MpComputerStatus
           $status | Select-Object AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AMProductVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | ConvertTo-Json | Set-Content (Join-Path $evidence 'defender-before.json')
           if (-not $status.AMServiceEnabled -or -not $status.AntivirusEnabled) { throw 'Defender unavailable; scan NOT qualified' }
-          Update-MpSignature -ErrorAction Stop
+          try {
+            Update-MpSignature -ErrorAction Stop
+          } catch {
+            Write-Warning "Defender RPC update failed; try Microsoft-supported signature update CLI."
+            $mpcmd = Get-ChildItem (Join-Path $env:ProgramData 'Microsoft/Windows Defender/Platform') -Directory |
+              Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'MpCmdRun.exe' } |
+              Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            if (-not $mpcmd) { $mpcmd = Join-Path $env:ProgramFiles 'Windows Defender/MpCmdRun.exe' }
+            if (-not (Test-Path -LiteralPath $mpcmd)) { throw 'Defender CLI unavailable' }
+            & $mpcmd -SignatureUpdate -MMPC 2>&1 | Tee-Object (Join-Path $evidence 'defender-update-cli.log')
+            if ($LASTEXITCODE -ne 0) { throw 'Defender signature update failed; scan NOT qualified' }
+          }
           $status = Get-MpComputerStatus
+          if (-not $status.AMServiceEnabled -or -not $status.AntivirusEnabled) { throw 'Defender unavailable after update' }
           if ($status.AntivirusSignatureAge -gt 2) { throw 'Defender definitions stale' }
           $status | Select-Object AMServiceEnabled, AntivirusEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | ConvertTo-Json | Set-Content (Join-Path $evidence 'defender-updated.json')
           $start = Get-Date
