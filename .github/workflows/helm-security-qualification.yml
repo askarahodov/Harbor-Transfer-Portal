@@ -5,7 +5,6 @@ on:
     branches: [main]
     paths:
       - "deploy/native/helm-security/**"
-      - ".github/workflows/helm-security-qualification.yml"
   workflow_dispatch:
 
 permissions:
@@ -52,6 +51,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/helm-candidate/bin"
           python3 deploy/native/helm-security/build.py --os "$TARGET_OS" --arch "$TARGET_ARCH" --out "$RUNNER_TEMP/helm-candidate/bin/$BINARY"
           go version -m "$RUNNER_TEMP/helm-candidate/bin/$BINARY"
+          python3 deploy/native/helm-security/verify.py --binary "$RUNNER_TEMP/helm-candidate/bin/$BINARY" --target "$TARGET_OS/$TARGET_ARCH"
       - name: Scan actual candidate binary (HIGH/CRITICAL are blocking)
         env:
           BINARY: ${{ matrix.binary }}
@@ -87,6 +87,24 @@ jobs:
           "$helm" lint htp-smoke
           "$helm" package htp-smoke
           test -s htp-smoke-0.1.0.tgz
+      - name: Real Helm OCI chart push and pull (Linux amd64)
+        if: matrix.os == 'linux' && matrix.arch == 'amd64'
+        run: |
+          set -euo pipefail
+          helm="$RUNNER_TEMP/helm-candidate/bin/helm"
+          docker run -d --name htp-helm-oci -p 127.0.0.1:5000:5000 registry:2
+          trap 'docker rm -f htp-helm-oci' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:5000/v2/; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:5000/v2/
+          cd "$RUNNER_TEMP/helm-smoke"
+          "$helm" push htp-smoke-0.1.0.tgz oci://127.0.0.1:5000/charts --plain-http
+          mkdir received
+          "$helm" pull oci://127.0.0.1:5000/charts/htp-smoke --version 0.1.0 --plain-http --destination received
+          cmp htp-smoke-0.1.0.tgz received/htp-smoke-0.1.0.tgz
+
       - name: Upload candidate and scan evidence
         if: always()
         uses: actions/upload-artifact@v4
