@@ -68,7 +68,7 @@ Backend вызывает Skopeo и Helm как внешние процессы �
 | Инструмент | Версия (Dockerfile) | Откуда в Docker Edition |
 | --- | --- | --- |
 | Skopeo | `1.20.1-r2` (`SKOPEO_ALPINE_VERSION`) | `apk add skopeo` (Alpine community) |
-| Helm | `v4.3.2` (`HELM_VERSION`) | `get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz`, SHA-256 pinned |
+| Helm | `v4.3.3+htp.1` (`HELM_BUILD_VERSION`) | общий source builder (#681), Go 1.27.5, pinned go.mod/go.sum |
 
 ## 2. Что критично для «без установки»
 
@@ -81,12 +81,11 @@ Portable-архив распаковывается в произвольный �
 `darwin/*`, `windows/amd64`. SHA-256 публикуются в `<archive>.sha256sum`.
 Это готовый, надёжный path для обеих целевых платформ.
 
-Факты, проверенные по официальному релизу (`get.helm.sh`, 2026-12-03):
-
-- `helm-v4.3.2-linux-amd64.tar.gz` SHA-256 = `d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983`
-  — совпадает с `HELM_SHA256_AMD64` в Dockerfile;
-- `helm-v4.3.2-windows-amd64.tar.gz` и `.zip` скачиваются успешно
-  (SHA-256 ниже), распакованный `helm.exe` — родной Windows PE, WSL не нужен.
+Для 2.0.1 официальные архивы ниже используются только как reference/provenance.
+Исполняемый Helm собирается из официального v4.3.3 commit с исправленными
+зависимостями и Go 1.27.5; подробности в [helm-security](../deploy/native/helm-security/README.md).
+SHA-256 каждого фактически собранного бинарника и его module locks записываются
+в provenance JSON. CI проверяет их и сканирует реальные release binaries.
 
 ### 2.2 Skopeo — основная сложность
 
@@ -152,8 +151,8 @@ skopeo 1.20.1-r2 [community]
 
 | Инструмент | OS / arch | Способ поставки | Размер (≈) | Зависимости | Риск / статус |
 | --- | --- | --- | --- | --- | --- |
-| Helm | linux/amd64 | официальный `helm-v4.3.2-linux-amd64.tar.gz` | 20.4 MB (tar.gz), ~55 MB бинарник | нет (static Go) | низкий, **рекомендовано** |
-| Helm | windows/amd64 | официальный `helm-v4.3.2-windows-amd64.zip` | 20.9 MB | нет (static Go, `.exe`) | низкий, **рекомендовано** |
+| Helm | linux/amd64 | официальный `helm-v4.3.3-linux-amd64.tar.gz` | 20.4 MB (tar.gz), ~55 MB бинарник | нет (static Go) | низкий, **рекомендовано** |
+| Helm | windows/amd64 | официальный `helm-v4.3.3-windows-amd64.zip` | 20.9 MB | нет (static Go, `.exe`) | низкий, **рекомендовано** |
 | Skopeo | linux/amd64 | **собственная** musl-static сборка v1.20.1 (`CGO_ENABLED=0` + `containers_image_openpgp`) + `containers-common` | ?? (не собрано) | нет внешних, если `gpgme` убран тегом; нужен `policy.json`/`registries.conf` | средний: reproducible build + контроль символов; **не проверено вживую** |
 | Skopeo | linux/amd64 (fallback) | скопировать `skopeo` + нужные `.so` + `ld-musl` из Alpine `v3.24` `.apk` в подкаталог архива | 10.2 MB (skopeo) + ~0.2 MB gpgme + ~0.9 MB sqlite + musl | musl/glibc несовместимость с хостом; ABI-риск | средний-высокий |
 | Skopeo | linux/amd64 (fallback) | `skopeo` + glibc-libs из `quay.io/containers/skopeo:v1.20-immutable` (Fedora 42) | ~112 MB (l0+l1) | glibc, gpgme, sqlite из Fedora | высокий: большой размер, чужой glibc, версия **1.20.0**, не `1.20.1` |
@@ -167,8 +166,8 @@ skopeo 1.20.1-r2 [community]
 
 ### 4.1 Helm
 
-Официальные релиз-бинарники `helm v4.3.2` для `linux/amd64` и `windows/amd64`
-с pinned SHA-256. Это совпадает с тем, что уже делает Dockerfile для `linux/amd64`.
+Docker и Native используют общий source builder Helm `v4.3.3+htp.1` (#681).
+Официальные архивы v4.3.3 в таблице — только проверяемые upstream reference; они не устанавливаются.
 
 ### 4.2 Skopeo, Linux x86_64
 
@@ -222,18 +221,17 @@ Native Edition»:
 ## 5. Таблица поставляемых (pinned) артефактов
 
 Версии Skopeo: Skopeo `v1.20.1` (Dockerfile: `1.20.1-r2` = Alpine-ревизия того же
-1.20.1). Helm: `v4.3.2`. SHA-256 для Helm — из официальных релизов и совпадают
-с Dockerfile; для Skopeo в таблице указан SHA-256 **неизменённого исходного
+1.20.1). Helm upstream reference: `v4.3.3`; фактическая сборка `v4.3.3+htp.1`.
+SHA-256 в таблице для Helm — официальные reference-архивы, не runtime-бинарники; для Skopeo в таблице указан SHA-256 **неизменённого исходного
 Alpine `.apk`** (используется только для fallback и для provenance), а не
 собственной сборки — собственная static-сборка получит свой SHA-256 после
 воспроизводимой сборки (см. «Что не проверено»).
 
 | tool | os | arch | version | файл | sha256 |
 | --- | --- | --- | --- | --- | --- |
-| helm | linux | amd64 | `v4.3.2` | `helm-v4.3.2-linux-amd64.tar.gz` | `d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983` |
-| helm | windows | amd64 | `provenance` | `helm-v4.3.2-windows-amd64.zip` | `77c5c782aaef1abbfafe75b88412d2b6df8e4a36d14522273397f0d02c6ecc29` |
-| helm | windows | amd64 | `provenance` | `helm-v4.3.2-windows-amd64.tar.gz` | `03af0db72f7ba1108065365a21e2a9e581a6fdf9fd8191156373e17aab75e4dc` |
-| helm | linux | arm64 | `v4.3.2` | `helm-v4.3.2-linux-arm64.tar.gz` | `df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0` |
+| helm | linux | amd64 | `v4.3.3` | `helm-v4.3.3-linux-amd64.tar.gz` | `6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656` |
+| helm | windows | amd64 | `provenance` | `helm-v4.3.3-windows-amd64.zip` | `ba71dfd72058f833fdbda342c8679afe934e5685b453c8adb5eea32ed56b8d18` |
+| helm | linux | arm64 | `v4.3.3` | `helm-v4.3.3-linux-arm64.tar.gz` | `4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637` |
 | skopeo | linux | amd64 | `v1.20.1` | `skopeo-1.20.1-r2.apk` | `68655e42022d9ae43bfd87e0fe285c6d1ed03edc7bec7c654209bf73ac66eca5` |
 | skopeo | linux | amd64 | `aux` | `containers-common-0.64.2-r0.apk` | `b8b2ce6e9492c381413b5d01d7402a609253f8f8ea4a6523770dc81958ffe508` |
 | skopeo | linux | amd64 | `aux` | `gpgme-2.3.1-r0.apk` | `1371f20a06716c95f4a4d831e0f7e027595dee6a1be7334effe02a080aeef8e9` |
@@ -259,7 +257,7 @@ Dockerfile: скрипт [`tools/native_tooling_manifest.py`](../tools/native_to
 требует, чтобы SHA-256 совпадал с `REGCTL_SHA256_LINUX_AMD64` и
 `REGCTL_SHA256_WINDOWS_AMD64`, объявленными в самом скрипте, и падает при drift.
 
-`helm-v4.3.2-linux-arm64.tar.gz` в таблице есть (version `v4.3.2`), потому что Dockerfile пинит
+`helm-v4.3.3-linux-arm64.tar.gz` в таблице есть (version `v4.3.3`), потому что Dockerfile пинит
 `HELM_SHA256_ARM64`; скрипт требует наличие primary-строки для каждого
 `HELM_SHA256_<ARCH>`, который собирает Dockerfile.
 

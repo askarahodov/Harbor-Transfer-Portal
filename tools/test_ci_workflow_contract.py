@@ -541,7 +541,7 @@ class RuntimeToolVersionContractTests(unittest.TestCase):
         self.assertIn("SKOPEO_ALPINE_VERSION", args)
         self.assertIn("HELM_VERSION", args)
         skopeo_version = args["SKOPEO_ALPINE_VERSION"].split("-r", 1)[0]
-        helm_version = args["HELM_VERSION"]
+        helm_version = args.get("HELM_BUILD_VERSION", args["HELM_VERSION"])
         for path in ("compose.yaml", "deploy/compose-registry-integration.yml",
                      "deploy/compose-isolated-transfer-acceptance.yml"):
             compose = _load_workflow(root / path)

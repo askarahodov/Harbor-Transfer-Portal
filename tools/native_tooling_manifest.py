@@ -20,6 +20,7 @@ It never downloads anything and never needs project dependencies.
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from dataclasses import dataclass
@@ -291,6 +292,20 @@ def check_repository(
             errors.append(
                 f"document has unexpected regctl asset for {platform[0]}/{platform[1]}"
             )
+    # Production repository: official archive pins are provenance only.
+    if dockerfile.resolve() == DEFAULT_DOCKERFILE.resolve():
+        patched = REPOSITORY_ROOT / "deploy/native/helm-security"
+        try:
+            security_pins = json.loads((patched / "pins.json").read_text(encoding="utf-8"))
+            docker_text = dockerfile.read_text(encoding="utf-8")
+            if security_pins["tag"] != pins.helm_version or (
+                f"ARG HELM_BUILD_VERSION={security_pins['build_version']}" not in docker_text
+            ):
+                errors.append("Patched Helm source/build version drift")
+            if not (patched / "go.mod").is_file() or not (patched / "go.sum").is_file():
+                errors.append("Patched Helm module locks missing")
+        except (OSError, ValueError, KeyError) as exc:
+            errors.append(f"Invalid patched Helm pins: {exc}")
     return errors
 
 
