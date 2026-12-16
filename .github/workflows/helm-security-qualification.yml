@@ -80,7 +80,7 @@ jobs:
         run: |
           set -euo pipefail
           helm="$RUNNER_TEMP/helm-candidate/bin/helm"
-          "$helm" version --short | grep -F 'v4.3.3+htp.1'
+          "$helm" version --short | grep -F 'v4.3.3+htp.2'
           mkdir -p "$RUNNER_TEMP/helm-smoke"
           cd "$RUNNER_TEMP/helm-smoke"
           "$helm" create htp-smoke

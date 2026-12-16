@@ -2,7 +2,7 @@
 
 - **Задачи:** [#645](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/645) (Windows EXE + Portable), [#646](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/646) (Linux RPM/DEB + systemd)
 - **Решение:** [ADR-010](adr/ADR-010-native-simple-2.0.md) §4 — Native Edition = полностью упакованный **portable-архив без установки**
-- **Image-транспорт:** [`regctl`](native-transfer-tooling.md) (v0.11.7), Helm `v4.3.3+htp.1`
+- **Image-транспорт:** [`regctl`](native-transfer-tooling.md) (v0.11.7), Helm `v4.3.3+htp.2`
 
 ## 1. Основной артефакт и ограничение владельца
 
@@ -113,7 +113,7 @@ harbor-transfer-portal-native-<platform>/
 │   └── frontend/            prebuilt frontend/dist (отдаёт сам backend)
 ├── bin/
 │   ├── regctl | regctl.exe  image-транспорт (pinned v0.11.7)
-│   └── helm   | helm.exe    Helm (pinned v4.3.3+htp.1)
+│   └── helm   | helm.exe    Helm (pinned v4.3.3+htp.2)
 └── data/                    SQLite, bundles, logs, secrets (создаётся при запуске)
 ```
 

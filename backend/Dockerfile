@@ -13,7 +13,7 @@ ARG RELEASE_VERSION=dev
 ARG VCS_REF=unknown
 ARG SKOPEO_ALPINE_VERSION=1.20.1-r2
 ARG HELM_VERSION=v4.3.3
-ARG HELM_BUILD_VERSION=v4.3.3+htp.1
+ARG HELM_BUILD_VERSION=v4.3.3+htp.2
 # Official upstream archive hashes are reference/provenance only.
 # Runtime uses the patched source build, never these upstream binaries.
 ARG HELM_SHA256_AMD64=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656

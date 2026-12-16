@@ -135,7 +135,7 @@ if docker compose exec -T frontend wget -q -O /dev/null "${frontend_container_ba
 fi
 docker compose exec -T backend sh -c 'test "$(id -u)" -eq 10001'
 docker compose exec -T backend sh -c "skopeo --version | grep -F '1.20.1' >/dev/null"
-docker compose exec -T backend sh -c "helm version --short | grep -F 'v4.3.3+htp.1' >/dev/null"
+docker compose exec -T backend sh -c "helm version --short | grep -F 'v4.3.3+htp.2' >/dev/null"
 docker compose exec -T backend python -m alembic -c /app/alembic.ini current --check-heads >/dev/null
 
 if docker compose exec -T frontend env | grep -E '^(HARBOR_|JWT_SECRET=|DATABASE_URL=)' >/dev/null; then

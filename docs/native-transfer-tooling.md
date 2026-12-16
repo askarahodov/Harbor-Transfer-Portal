@@ -68,7 +68,7 @@ Backend вызывает Skopeo и Helm как внешние процессы �
 | Инструмент | Версия (Dockerfile) | Откуда в Docker Edition |
 | --- | --- | --- |
 | Skopeo | `1.20.1-r2` (`SKOPEO_ALPINE_VERSION`) | `apk add skopeo` (Alpine community) |
-| Helm | `v4.3.3+htp.1` (`HELM_BUILD_VERSION`) | общий source builder (#681), Go 1.27.5, pinned go.mod/go.sum |
+| Helm | `v4.3.3+htp.2` (`HELM_BUILD_VERSION`) | общий source builder (#681), Go 1.27.5, pinned go.mod/go.sum |
 
 ## 2. Что критично для «без установки»
 
@@ -166,7 +166,7 @@ skopeo 1.20.1-r2 [community]
 
 ### 4.1 Helm
 
-Docker и Native используют общий source builder Helm `v4.3.3+htp.1` (#681).
+Docker и Native используют общий source builder Helm `v4.3.3+htp.2` (#681).
 Официальные архивы v4.3.3 в таблице — только проверяемые upstream reference; они не устанавливаются.
 
 ### 4.2 Skopeo, Linux x86_64
@@ -221,7 +221,7 @@ Native Edition»:
 ## 5. Таблица поставляемых (pinned) артефактов
 
 Версии Skopeo: Skopeo `v1.20.1` (Dockerfile: `1.20.1-r2` = Alpine-ревизия того же
-1.20.1). Helm upstream reference: `v4.3.3`; фактическая сборка `v4.3.3+htp.1`.
+1.20.1). Helm upstream reference: `v4.3.3`; фактическая сборка `v4.3.3+htp.2`.
 SHA-256 в таблице для Helm — официальные reference-архивы, не runtime-бинарники; для Skopeo в таблице указан SHA-256 **неизменённого исходного
 Alpine `.apk`** (используется только для fallback и для provenance), а не
 собственной сборки — собственная static-сборка получит свой SHA-256 после
