@@ -24,6 +24,7 @@ import asyncio
 import base64
 import hashlib
 import os
+import shutil
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -53,6 +54,11 @@ def _source_settings(tmp_path: Path) -> Settings:
         harbor_url="https://unreachable-harbor.invalid",
         operation_workspace_root=data / "tmp" / "operations",
         operation_disk_reserve_bytes=0,
+        # Native Edition runs regctl; the Portal must not silently fall back to
+        # Skopeo in this acceptance.
+        registry_tool="regctl",
+        regctl_binary=os.environ.get("HTP_REGCTL_BINARY", "regctl"),
+        regctl_temp_root=data / "tmp" / "regctl",
         skopeo_payload_root=data,
         skopeo_temp_root=data / "tmp" / "skopeo",
         helm_workspace_root=data / "packages",
@@ -78,6 +84,10 @@ def _helm_service(password: str) -> NexusHelmHttpService:
 
 def test_native_bundle_moves_image_and_helm_chart(tmp_path: Path) -> None:
     password = Path(os.environ["HTP_NEXUS_E2E_PASSWORD_FILE"]).read_text().strip()
+
+    # The Native Edition transport is regctl; Skopeo is only used to *seed* the
+    # disposable Nexus fixture and must not be involved in the transfer itself.
+    assert shutil.which(os.environ.get("HTP_REGCTL_BINARY", "regctl")), "regctl is required"
 
     # --- Seed SOURCE with a real image and a real chart -------------------
     source = _source_settings(tmp_path / "source")

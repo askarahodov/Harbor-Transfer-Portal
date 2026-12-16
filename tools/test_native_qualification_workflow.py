@@ -135,6 +135,21 @@ class NativeQualificationWorkflowTests(unittest.TestCase):
         self.assertIn("upgrade-migration", self.jobs)
         self.assertIn("0013", self._steps("upgrade-migration"))
 
+    def test_transfer_e2e_uses_regctl_not_skopeo(self) -> None:
+        self.assertIn("native-transfer-e2e", self.jobs)
+        text = self._steps("native-transfer-e2e")
+        # The Native transfer must run the pinned regctl binary, not Skopeo;
+        # Skopeo is only the disposable Nexus fixture seeder.
+        self.assertIn("--regctl-asset linux", text)
+        self.assertIn("sha256sum -c -", text)
+        job = self._job("native-transfer-e2e")
+        env = next(
+            step["env"]
+            for step in job["steps"]
+            if "test_native_transfer_e2e.py" in str(step.get("run", ""))
+        )
+        self.assertEqual(env["HTP_REGCTL_BINARY"], "/usr/local/bin/regctl")
+
     def test_no_job_hides_failures(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertNotIn("continue-on-error", text)

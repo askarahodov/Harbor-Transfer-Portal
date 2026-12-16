@@ -8,9 +8,8 @@ dispatched:
 * it is manual + push-to-main + pull_request (a PR run needs no pre-merge) and
   never triggers on its own file;
 * the registry fixture is a real ``registry:2`` service, not a stub;
-* Skopeo is installed so the fault is injected in the actual transport, and
-  ``REGISTRY_TOOL`` is read from env (default ``skopeo``) so a later regctl
-  matrix needs no workflow rewrite;
+* a mandatory ``skopeo``/``regctl`` matrix runs the whole E2E against both
+  supported image transports (both binaries are installed for real);
 * both the API E2E and the browser E2E run as mandatory steps, and the browser
   E2E receives the registry fixture via ``HTP_BROWSER_REGISTRY``;
 * the browser E2E uses a pinned ``@playwright/test`` devDependency, not a bare
@@ -89,28 +88,34 @@ class PortalE2EWorkflowTests(unittest.TestCase):
                     f"sibling workflow path {path} is not allowed in {trigger}",
                 )
 
-    def test_registry_tool_is_configurable(self) -> None:
-        # A later regctl matrix only needs the env value to change; the workflow
-        # must already read REGISTRY_TOOL with a skopeo default.
-        self.assertEqual(
-            self.workflow["env"]["REGISTRY_TOOL"],
-            "${{ vars.REGISTRY_TOOL || 'skopeo' }}",
-        )
+    def test_registry_tool_matrix_is_mandatory(self) -> None:
+        # Both supported image transports must pass the real E2E; a matrix row
+        # is the only way to guarantee neither transport is silently skipped.
+        matrix = self._job()["strategy"]["matrix"]
+        self.assertEqual(sorted(matrix["registry_tool"]), ["regctl", "skopeo"])
+        self.assertEqual(self._job()["env"]["REGISTRY_TOOL"], "${{ matrix.registry_tool }}")
         browser_step = next(
             step for step in self._job()["steps"] if "e2e:browser" in str(step.get("run", ""))
         )
         self.assertIn("REGISTRY_TOOL", browser_step["env"])
         self.assertIn("HTP_BROWSER_REGISTRY", browser_step["env"])
+        upload = next(
+            step for step in self._job()["steps"] if "upload-artifact" in str(step.get("uses", ""))
+        )
+        self.assertIn("matrix.registry_tool", upload["with"]["name"])
 
     def test_registry_is_a_real_service(self) -> None:
         service = self._job()["services"]["registry"]
         self.assertEqual(service["image"], "registry:2")
         self.assertTrue(any(":5000" in str(port) for port in service["ports"]))
 
-    def test_installs_skopeo_for_the_real_transport(self) -> None:
+    def test_installs_both_real_transports(self) -> None:
         steps = self._steps()
         self.assertIn("apt-get install", steps)
         self.assertIn("skopeo", steps)
+        # regctl comes from the pinned release asset, verified by SHA-256.
+        self.assertIn("native_tooling_manifest.py --regctl-asset linux", steps)
+        self.assertIn("sha256sum -c -", steps)
 
     def test_runs_api_and_browser_e2e(self) -> None:
         steps = self._steps()

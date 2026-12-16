@@ -40,15 +40,20 @@ concurrency:
 env:
   PYTHON_VERSION: "3.12"
   NODE_VERSION: "22"
-  # Read from repository/PR configuration with a skopeo default so a later
-  # regctl matrix only has to change the value, not the workflow.
-  REGISTRY_TOOL: ${{ vars.REGISTRY_TOOL || 'skopeo' }}
 
 jobs:
   portal-api-e2e:
-    name: Portal API fault-injection E2E (SOURCE → TARGET)
+    name: Portal API fault-injection E2E (SOURCE → TARGET, ${{ matrix.registry_tool }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Mandatory transport matrix (#671/#672): both image transports the
+        # product supports must pass the real fault-injection E2E.
+        registry_tool: [skopeo, regctl]
+    env:
+      REGISTRY_TOOL: ${{ matrix.registry_tool }}
     services:
       registry:
         image: registry:2
@@ -87,14 +92,23 @@ jobs:
           set -euo pipefail
           python -m pip install --disable-pip-version-check -r backend/requirements-runtime.lock
           sudo apt-get update -qq
-          # skopeo is the default transport; regctl is installed only when the
-          # REGISTRY_TOOL matrix value selects it.
+          # regctl is the pinned release asset (SHA-256 from the manifest), the
+          # same binary the Native Edition ships; Ubuntu has no regctl package.
           case "$REGISTRY_TOOL" in
-            skopeo) sudo apt-get install -y --no-install-recommends skopeo ;;
-            regctl) sudo apt-get install -y --no-install-recommends regctl ;;
+            skopeo)
+              sudo apt-get install -y --no-install-recommends skopeo
+              skopeo --version
+              ;;
+            regctl)
+              read -r asset sha < <(python3 tools/native_tooling_manifest.py --regctl-asset linux)
+              curl -fsSL -o /tmp/regctl \
+                "https://github.com/regclient/regclient/releases/download/v0.11.7/${asset}"
+              echo "${sha}  /tmp/regctl" | sha256sum -c -
+              sudo install -m 0755 /tmp/regctl /usr/local/bin/regctl
+              regctl version
+              ;;
             *) echo "unsupported REGISTRY_TOOL=$REGISTRY_TOOL" >&2; exit 1 ;;
           esac
-          "$REGISTRY_TOOL" --version
 
       - name: E2E contract test
         run: python -m unittest tools.test_portal_e2e_workflow
@@ -144,7 +158,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: portal-e2e-reports
+          name: portal-e2e-reports-${{ matrix.registry_tool }}
           path: |
             portal-e2e-report.json
             portal-browser-e2e-report.json

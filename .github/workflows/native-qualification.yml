@@ -518,6 +518,14 @@ jobs:
           python3 -m pip install --quiet -r backend/requirements-runtime.lock
           sudo apt-get update -qq
           sudo apt-get install -y -qq skopeo
+          # The Native Portal transfer runs regctl; Skopeo is only the fixture
+          # seeder. Install the pinned regctl asset (same as the bundle).
+          read -r asset sha < <(python3 tools/native_tooling_manifest.py --regctl-asset linux)
+          curl -fsSL -o /tmp/regctl \
+            "https://github.com/regclient/regclient/releases/download/v0.11.7/${asset}"
+          echo "${sha}  /tmp/regctl" | sha256sum -c -
+          sudo install -m 0755 /tmp/regctl /usr/local/bin/regctl
+          regctl version
           docker pull "sonatype/nexus3:3.69.0"
           docker run --detach --name htp-nexus-e2e --memory 4g \
             -p 127.0.0.1:8081:8081 -p 127.0.0.1:8082:8082 -p 127.0.0.1:8083:8083 \
@@ -591,6 +599,8 @@ jobs:
           HTP_NEXUS_E2E_PASSWORD_FILE: /tmp/htp-nexus-admin-password
           HTP_NEXUS_TLS_CA_FILE: /tmp/htp-nexus-e2e-tls/server.crt
           HTP_NEXUS_HELM_HTTPS_URL: https://127.0.0.1:8444
+          # The Native transfer must use regctl, not Skopeo (ADR-010 §4).
+          HTP_REGCTL_BINARY: /usr/local/bin/regctl
           # Run the acceptance driver with the bundle's embedded interpreter: no
           # system Python is used for the actual transfer.
           HTP_RUNTIME_PY: ${{ runner.temp }}/runtime-dir/bin/python3.12
@@ -826,4 +836,9 @@ jobs:
         run: |
           # These suites drive a real SQLite database through the 0013 -> 0014
           # upgrade and assert users, profiles, operations and receipts survive.
-          python -m pytest -q tests/test_legacy_signing_migration.py tests/test_per_artifact_migration.py
+          # test_v114_to_201_migration builds a v1.1.4 (0012) database with real
+          # history/users/settings and upgrades it to head (0014).
+          python -m pytest -q \
+            tests/test_v114_to_201_migration.py \
+            tests/test_legacy_signing_migration.py \
+            tests/test_per_artifact_migration.py
