@@ -4,7 +4,7 @@
   "commit": "cd79a8946f4c14b5c153fe988f14d0b2fe32f11c",
   "security_reference": "430dbf06a571c274038ea5ded46f22360a3bc591",
   "go_version": "go1.27.5",
-  "build_version": "v4.3.3+htp.1",
+  "build_version": "v4.3.3+htp.2",
   "upgrades": [
     {
       "module": "golang.org/x/crypto",
@@ -50,6 +50,42 @@
       "module": "github.com/go-jose/go-jose/v4",
       "from": "v4.1.4",
       "to": "v4.1.6"
+    },
+    {
+      "module": "go.opentelemetry.io/otel",
+      "from": "v1.45.0",
+      "to": "v1.47.0"
+    },
+    {
+      "module": "go.opentelemetry.io/otel/log",
+      "from": "v0.21.0",
+      "to": "v1.47.0"
+    },
+    {
+      "module": "go.opentelemetry.io/otel/metric",
+      "from": "v1.45.0",
+      "to": "v1.47.0"
+    },
+    {
+      "module": "go.opentelemetry.io/otel/sdk",
+      "from": "v1.45.0",
+      "to": "v1.47.0"
+    },
+    {
+      "module": "go.opentelemetry.io/otel/sdk/log",
+      "from": "v0.21.0",
+      "to": "v1.47.0"
+    },
+    {
+      "module": "go.opentelemetry.io/otel/sdk/metric",
+      "from": "v1.45.0",
+      "to": "v1.47.0"
+    },
+    {
+      "module": "go.opentelemetry.io/otel/trace",
+      "from": "v1.45.0",
+      "to": "v1.47.0"
     }
-  ]
+  ],
+  "otel_reference": "3c2635de452c8df481f59a1e1246bef1355b7e8d"
 }

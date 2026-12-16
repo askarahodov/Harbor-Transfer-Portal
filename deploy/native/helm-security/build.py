@@ -69,7 +69,7 @@ def build(target_os: str, arch: str, output: Path) -> None:
                 raise RuntimeError(f"Unexpected resolved dependency: {upgrade['module']}")
         prefix = "helm.sh/helm/v4/internal/version"
         ldflags = (f"-s -w -X {prefix}.version={pins['tag']} "
-                   f"-X {prefix}.metadata=htp.1 -X {prefix}.gitCommit={pins['commit']} "
+                   f"-X {prefix}.metadata={pins['build_version'].split('+', 1)[1]} -X {prefix}.gitCommit={pins['commit']} "
                    f"-X {prefix}.gitTreeState=dirty")
         run(["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
              "-ldflags", ldflags, "-o", str(output), "./cmd/helm"], source, env)

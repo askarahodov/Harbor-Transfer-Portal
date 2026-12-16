@@ -20,7 +20,7 @@ class HelmSecurityIntegrationTests(unittest.TestCase):
     def test_locked_source_and_dependency_pins(self) -> None:
         pins = json.loads((HELM / "pins.json").read_text())
         self.assertEqual(pins["go_version"], "go1.27.5")
-        self.assertEqual(pins["build_version"], "v4.3.3+htp.1")
+        self.assertEqual(pins["build_version"], "v4.3.3+htp.2")
         module = (HELM / "go.mod").read_text()
         sums = (HELM / "go.sum").read_text()
         for item in pins["upgrades"]:
