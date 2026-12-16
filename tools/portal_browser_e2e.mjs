@@ -241,6 +241,9 @@ function portalEnv({ contour, root, facadePort, staticDir }) {
     // timeout, so the preview returns a typed error instead of the browser
     // aborting the request and surfacing a generic request_failed.
     SKOPEO_TIMEOUT_SECONDS: '8',
+    // regctl uses its own timeout setting; keep the same 8 s budget so the
+    // timeout fault stays inside the browser request window on that transport.
+    REGCTL_TIMEOUT_SECONDS: '8',
     OPERATION_DISK_RESERVE_BYTES: '0',
     STORAGE_CLEANUP_INTERVAL_SECONDS: '3600',
     HTP_STATIC_DIR: staticDir,

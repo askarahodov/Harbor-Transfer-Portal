@@ -534,6 +534,10 @@ class PortalProcess:
             "REGISTRY_RETRY_BUDGET_SECONDS": "5",
             "REGISTRY_RETRY_MAX_CONCURRENT": "4",
             "SKOPEO_TIMEOUT_SECONDS": os.environ.get("PORTAL_E2E_SKOPEO_TIMEOUT", "30"),
+            # regctl has its own timeout setting (default 300 s). The hang
+            # fault must surface as a typed timeout inside the test budget, so
+            # the E2E lowers it just like the Skopeo one.
+            "REGCTL_TIMEOUT_SECONDS": os.environ.get("PORTAL_E2E_REGCTL_TIMEOUT", "30"),
             "OPERATION_DISK_RESERVE_BYTES": "0",
             "STORAGE_CLEANUP_INTERVAL_SECONDS": "3600",
             # The test registry is a plain HTTP endpoint on loopback; Nexus
