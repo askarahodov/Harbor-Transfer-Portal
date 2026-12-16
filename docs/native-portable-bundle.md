@@ -11,7 +11,7 @@
 любого места без установки, без прав администратора, без Docker, WSL, Nginx и
 системного Python:
 
-| Платформа | Основной артефакт | Опционально (шаблоны, не протестированы) |
+| Платформа | Основной артефакт | Дополнительные форматы |
 | --- | --- | --- |
 | Windows 10/11 x64 | `harbor-transfer-portal-native-windows-x86_64/` + `.zip` | `setup.exe` (Inno Setup), MSI (WiX), служба через NSSM |
 | Linux x86_64 | `harbor-transfer-portal-native-linux-x86_64/` + `.tar.gz` | RPM spec, DEB (`control` + `build-deb.sh`), systemd unit |
@@ -39,7 +39,7 @@ EXE-инсталлер и RPM/DEB — **не единственный и не о
 | `native-transfer-e2e` | `ubuntu-latest` + изолированный Nexus | **реальный перенос image и Helm chart** через Portal API (`/api/exports` → bundle → `/api/imports`), исполняется встроенным интерпретатором bundle |
 | `linux-packages` | `ubuntu-latest` | сборка DEB и RPM (версии N и N+1 из одного bundle), единый layout, для **каждого** пакета: systemd start/status/restart/stop, `/api/health` + SPA, upgrade с сохранением данных, backup/restore, uninstall без потери `/var/lib`; RPM — в контейнере `rockylinux:9` + systemd (§8) |
 | `fault-injection-e2e` | `ubuntu-latest` | изолированный `registry:2`, сценарии сбоев (timeout/DNS/429/5xx/reset/partial/retry/conflict) |
-| `upgrade-migration` | `ubuntu-latest` | миграция 0013 → 0014 без потери данных |
+| `upgrade-migration` | `ubuntu-latest` | миграции 0012 → 0014 на тестовой БД без потери строк |
 
 Локальный `make test-native-bundle` — только контрактная проверка структуры,
 манифеста, пинов runtime и формы workflow; он **не** заменяет запуск на
@@ -230,8 +230,8 @@ Linux-стенде возможен лишь layout (launcher + слоты ин�
 - **Astra Linux и другие glibc-дистрибутивы**: встроенный runtime —
   python-build-standalone `linux-x86_64-gnu`; на Astra не проверялся (ADR-010:
   только после отдельной проверки).
-- **TLS/CA/proxy на реальном registry** через встроенный `regctl` в
-  portable-режиме не проверялись end-to-end (см. [native-transfer-tooling](native-transfer-tooling.md), §8.5).
+- **TLS/CA/proxy в корпоративном registry** через встроенный `regctl` в
+  portable-режиме не подтверждены эксплуатационной приёмкой (см. [native-transfer-tooling](native-transfer-tooling.md), §8.5).
 - **RPM/DEB/EXE/systemd** — сборка и lifecycle в CI, но политика FHS, SELinux,
   подпись пакетов и создание системного пользователя требуют реального
   дистрибутива и ключа.

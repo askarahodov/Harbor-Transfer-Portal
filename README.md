@@ -8,11 +8,21 @@
 
 Портал используется, когда SOURCE и TARGET не имеют прямого сетевого соединения: пакет формируется на SOURCE, переносится разрешённым физическим способом и проверяется перед импортом на TARGET.
 
-> **Статус:** **v2.0.0 (Native & Simple Edition)** — portable Windows ZIP и Linux TAR.GZ без установки, Bundle v2 без подписи, per-artifact retry. Криптографическая подпись bundle и управление trust-ключами удалены (ADR-010). Региональная приёмка Gate A/B/C не подтверждена; production deployment не выполнялся.
+> **Статус:** **v2.0.1 (Native & Simple Edition)** — portable Windows ZIP, Linux TAR.GZ, Windows EXE и RPM/DEB; автономный CPython, regctl и Helm. Bundle v2 без подписи, per-artifact retry. Криптографическая подпись bundle и управление trust-ключами удалены (ADR-010). Региональная приёмка Gate A/B/C не подтверждена; production deployment не выполнялся.
 
 ## Интерфейс
 
 ![Dashboard](docs/img/screenshots/dashboard.png)
+
+## Native Edition — без Docker
+
+После публикации релиза скачайте соответствующий дистрибутив и `SHA256SUMS` со страницы [GitHub Releases](https://github.com/askarahodov/Harbor-Transfer-Portal/releases). Сверьте SHA-256 перед распаковкой или установкой.
+
+- Windows x64: распакуйте ZIP и запустите `run.cmd start`; для разрешённой установки доступен EXE installer.
+- Linux x86_64: распакуйте TAR.GZ и запустите `./run.sh start`; для установки через пакетный менеджер доступны DEB и RPM.
+- По умолчанию Native Edition использует loopback `127.0.0.1:8000`; проверьте свободный порт и адрес, который выводит launcher.
+
+Для запуска не нужны Docker, WSL, системный Python, Node.js или Nginx. Перед обновлением остановите экземпляр и сохраните БД, secrets, настройки, staging, receipts и другие постоянные данные. Подробности и ограничения: [Native Edition](docs/native-portable-bundle.md), [Release notes v2.0.1](docs/release-notes-v2.0.1.md).
 
 ## Запуск из готовых Docker-образов через интернет (Windows/Linux)
 
@@ -66,17 +76,17 @@ cd Harbor-Transfer-Portal
 
 ### Установка из тега релиза
 
-Для проверяемого релиза клонируйте точный тег, а не `main`:
+После публикации v2.0.1 клонируйте точный тег, а не `main` (Docker Edition из исходников):
 
 ```bash
-git clone --branch v2.0.0 --depth 1 https://github.com/askarahodov/Harbor-Transfer-Portal.git
+git clone --branch v2.0.1 --depth 1 https://github.com/askarahodov/Harbor-Transfer-Portal.git
 cd Harbor-Transfer-Portal
 ./run.sh          # Linux
 run.cmd           # Windows CMD
 ```
 
 Если `PORTAL_VERSION` в `.env` остаётся шаблонным `dev`, launcher автоматически
-берёт версию из точного Git-тега (`v2.0.0` → `2.0.0`) и пишет об этом. Поэтому
+берёт версию из точного Git-тега (`v2.0.1` → `2.0.1`) и пишет об этом. Поэтому
 образы и `/api/health` получают релизную идентичность без ручной правки `.env`.
 Не используйте `docker compose build --pull never` — у `build` нет такого флага;
 штатная сборка выполняется через `./run.sh` / `run.cmd`.
@@ -189,7 +199,7 @@ Harbor TARGET
 | Runtime SOURCE/TARGET | [Runtime mode](docs/runtime-mode.md) |
 | Архитектура и разработка | [Windows/Linux development](docs/development.md), [карта документации](docs/README.md), [Architecture](docs/architecture.md), [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Тестирование и CI | [Testing](docs/testing.md) |
-| Релиз | [Release notes v2.0.0](docs/release-notes-v2.0.0.md), [Release notes v1.1.4](docs/release-notes-v1.1.4.md), [Release notes v1.1.3](docs/release-notes-v1.1.3.md), [Release notes v1.1.2](docs/release-notes-v1.1.2.md), [Release notes v1.1.1](docs/release-notes-v1.1.1.md), [Release notes v1.1.0](docs/release-notes-v1.1.0.md), [Release notes v1.0.0](docs/release-notes-v1.0.0.md), [шаблоны приёмки](docs/acceptance-evidence-templates.md), [CHANGELOG.md](CHANGELOG.md) |
+| Релиз | [Release notes v2.0.1](docs/release-notes-v2.0.1.md), [Release notes v2.0.0](docs/release-notes-v2.0.0.md), [Release notes v1.1.4](docs/release-notes-v1.1.4.md), [Release notes v1.1.3](docs/release-notes-v1.1.3.md), [Release notes v1.1.2](docs/release-notes-v1.1.2.md), [Release notes v1.1.1](docs/release-notes-v1.1.1.md), [Release notes v1.1.0](docs/release-notes-v1.1.0.md), [Release notes v1.0.0](docs/release-notes-v1.0.0.md), [шаблоны приёмки](docs/acceptance-evidence-templates.md), [CHANGELOG.md](CHANGELOG.md) |
 
 Исторический `docs/harbor-transfer-portal.md` не определяет текущее runtime, protocol или security behavior.
 
