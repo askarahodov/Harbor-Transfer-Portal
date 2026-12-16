@@ -747,12 +747,17 @@ jobs:
           DOCKERFILE
           docker build -t htp-rpm-base -f "$RUNNER_TEMP/Dockerfile.rpm" "$RUNNER_TEMP" >/dev/null
           # --cgroupns=host + a writable cgroup mount let systemd manage units.
-          docker run -d --name htp-rpm --privileged --cgroupns=host \
+          cid=$(docker run -d --name htp-rpm --privileged --cgroupns=host \
             -v "$RUNNER_TEMP/packages:/pkgs:ro" \
             -v "$(pwd)/deploy/native/optional:/opt/htp-optional:ro" \
             -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
             --entrypoint /usr/sbin/init \
-            htp-rpm-base
+            htp-rpm-base)
+          echo "container=$cid"
+          # If systemd fails to boot, print its state/log instead of a bare exit.
+          if ! docker exec htp-rpm test -d /run/systemd/system; then
+            docker logs htp-rpm || true
+          fi
           trap 'docker rm -f htp-rpm >/dev/null 2>&1 || :' EXIT
           # Probe without hiding errors: a non-zero exit simply means "not ready
           # yet" and the loop retries; failures are still reported by the final
@@ -765,11 +770,15 @@ jobs:
             esac
             sleep 2
           done
-          state=$(docker exec htp-rpm systemctl is-system-running)
+          state=$(docker exec htp-rpm systemctl is-system-running 2>&1) || true
           echo "systemd state: $state"
           case "$state" in
             running|degraded) ;;
-            *) docker exec htp-rpm journalctl --no-pager -n 80; exit 1 ;;
+            *)
+              docker logs htp-rpm || true
+              docker exec htp-rpm journalctl --no-pager -n 80 || true
+              exit 1
+              ;;
           esac
           docker exec htp-rpm bash -lc "dnf -y -q install /pkgs/base/$base_rpm"
           docker exec htp-rpm bash -lc "rpm -q harbor-transfer-portal"
