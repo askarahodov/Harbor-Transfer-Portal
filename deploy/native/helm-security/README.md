@@ -1,24 +1,33 @@
-# Helm security candidate (#681)
+# Patched Helm source build (#681)
 
-Candidate only: **not yet used by Docker or Native release packaging**. Build from
-the exact upstream Helm v4.3.3 release commit
-`cd79a8946f4c14b5c153fe988f14d0b2fe32f11c`. Dependency upgrades and their checksums are taken from the upstream
-security fix [#33059](https://github.com/helm/helm/pull/33059) and its pinned commit
-`430dbf06a571c274038ea5ded46f22360a3bc591`. Only the changed golang.org/x module requirements are transplanted;
-all other upstream requirements remain unchanged. The lock includes the original
-upstream checksums plus the required new checksums. Compiler: Go 1.27.5.
-Build metadata explicitly identifies this as `v4.3.3+htp.1`, not an official
+Docker and Native Edition use this common builder instead of downloading the
+unpatched official Helm binary. Upstream Helm v4.3.3 release commit
+`cd79a8946f4c14b5c153fe988f14d0b2fe32f11c` is pinned; the relevant Go x-module
+requirements and checksums are from upstream security fix
+[#33059](https://github.com/helm/helm/pull/33059) at
+`430dbf06a571c274038ea5ded46f22360a3bc591`. The additional go-jose/v4
+requirement is pinned to 4.1.6 for CVE-2026-116587. Module checksums are
+verified by the Go checksum database; the build requires unchanged go.mod and
+go.sum. Compiler: Go 1.27.5. The version is `v4.3.3+htp.1`, not an official
 upstream binary.
 
-The workflow builds Linux amd64, Linux arm64 and Windows amd64 on a Linux runner
-and scans the actual binaries with the same Trivy HIGH/CRITICAL policy.
-Linux amd64 gets a Helm CLI smoke test. Each candidate has SHA-256, source commit,
-toolchain version and module lock digests in provenance JSON. The build rejects
-a moved upstream tag, unexpected compiler, changed locks and missing fixed
-x/net in the binary.
+Build with Python 3.11+, Git and the exact Go compiler, for example:
 
-Do not publish candidate artifacts as a product release. After the candidate
-passes, wire the common builder into Docker and Native Windows/Linux packaging,
-test chart transfers including on Windows, repeat full qualification and scan
-the actual release images/assets. The release PR remains blocked until those
-checks pass. No CVE exception is allowed.
+    python3 deploy/native/helm-security/build.py --os linux --arch amd64 --out /tmp/helm
+    python3 deploy/native/helm-security/verify.py --binary /tmp/helm --target linux/amd64
+
+The same builder is used by the Docker multi-stage build and native packaging.
+Each output carries a SHA-256, source commit, compiler version, target and
+module-lock hashes in a sibling provenance JSON; the portable manifest covers
+both. Docker retains this JSON under /usr/local/share/htp. Official Helm
+archive hashes in backend/Dockerfile are reference/provenance only.
+
+CI builds and scans the actual binaries for Linux amd64/arm64 and Windows
+amd64. Linux amd64 gets a real OCI chart push/pull round trip. Release
+packaging checks the extracted portable binaries and compares the installed
+Windows EXE binary to its input portable. The final image scan and
+native release scan must pass HIGH/CRITICAL without exclusions.
+
+No artifact is published by this builder. Release #680 remains blocked until
+all required checks pass at the final SHA. End-user machines do not need Go,
+Git or Python to run Native Edition.

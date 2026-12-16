@@ -4,6 +4,7 @@
 
 ## Главное
 
+- Helm `v4.3.3+htp.1` (#681): общий locked-source builder для Docker и Native, Go 1.27.5, x/net 0.64.0, go-jose/v4 4.1.6; фактические бинарники и provenance проверяются CI, выпуск только после зелёной квалификации.
 - Фактический выбор regctl/Skopeo по `REGISTRY_TOOL` для Harbor и Nexus Docker v2; Native по умолчанию regctl, Docker Edition — Skopeo.
 - Автономный CPython (python-build-standalone), закреплённые версии и SHA-256 инструментов. Portable ZIP/TAR.GZ проверены в отдельных окружениях без системного Python.
 - Windows EXE, Linux RPM и DEB; единые пути пакетной установки, systemd lifecycle, backup/restore и сохранение данных при обычном удалении.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a narrowly patched Helm from a verified upstream Git commit and locked modules.
 
-This is a candidate builder, not a publisher. No automatic fallback to an upstream
+Shared Docker/Native builder; it never publishes artifacts. No automatic fallback to an upstream
 binary, Go toolchain upgrade, mutable ref, or unlocked dependency resolution.
 """
 from __future__ import annotations

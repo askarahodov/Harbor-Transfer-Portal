@@ -7,6 +7,7 @@
 
 ### Исправлено
 
+- Безопасность Helm (#681): общий source builder на Go 1.27.5, golang.org/x/net 0.64.0 и go-jose/v4 4.1.6; версия `v4.3.3+htp.1`. CI проверяет provenance и сканирует реальные release binaries без исключений HIGH/CRITICAL.
 - Выбор image-транспорта по `REGISTRY_TOOL` для Harbor и Nexus Docker v2: Native Edition использует regctl, Docker Edition по умолчанию Skopeo. Проверены OCI digest parity и отмена процессов на Windows.
 - Временные ошибки registry не должны разрушать сессию Portal; browser/API E2E проверяют reconnect, partial transfer, retry отдельного артефакта и сохранение состояния.
 - Native runtime использует закреплённый python-build-standalone вместо копирования venv; Windows и Linux проверяются отдельно от сборки без системного Python.

@@ -229,7 +229,7 @@ def _classify_path(path_text: str) -> tuple[set[str], bool]:
         PurePosixPath("tools/ci_scope.py"),
         # Every product version change requires full release qualification.
         PurePosixPath("backend/app/__init__.py"),
-    }
+    } or _starts_with(path, "deploy", "native", "helm-security")
 
     if _under(path, "backend") or path_text == "Makefile":
         areas.add("backend")
