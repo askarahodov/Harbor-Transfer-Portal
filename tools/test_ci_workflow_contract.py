@@ -505,7 +505,14 @@ class PeriodicSecurityWorkflowTests(unittest.TestCase):
         self.assertEqual(set(triggers), {"schedule", "workflow_dispatch", "pull_request", "push"})
         for event in ("pull_request", "push"):
             self.assertEqual(triggers[event]["branches"], ["main"])
-            self.assertEqual(triggers[event]["paths"], ["backend/app/__init__.py"])
+            self.assertEqual(
+                triggers[event]["paths"],
+                [
+                    "backend/app/__init__.py",
+                    "backend/Dockerfile",
+                    "deploy/native/helm-security/**",
+                ],
+            )
         self.assertTrue(triggers["schedule"])
         self.assertEqual(workflow["permissions"], {"contents": "read"})
         jobs = workflow["jobs"]
