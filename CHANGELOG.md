@@ -3,15 +3,21 @@
 Все заметные пользователю изменения Harbor Transfer Portal документируются здесь.
 Проект следует Semantic Versioning для продуктовых релизов.
 
-## Unreleased — 2.0 (in progress)
+## 2.0.1 - 2026-12-16
 
-### Изменено
+### Исправлено
 
-- Экспорт/импорт переведены на **Bundle v2 (unsigned)** по [ADR-010](docs/adr/ADR-010-native-simple-2.0.md): `.tar.gz` + canonical `manifest.json` с per-artifact SHA-256, media type, размером и payload path. Подпись, trust fingerprint, key metadata и signed handoff в новом формате отсутствуют (#635).
-- Повреждённый `manifest.json` отклоняет весь пакет; повреждённый payload одного артефакта помечается `invalid`, остальные валидные артефакты импортируются (#635).
-- Импорт подписанного Bundle v1 отклоняется типизированной ошибкой `legacy_bundle_unsupported`; legacy signature не показывается как подтверждённая (#635).
-- Внешний `.sha256` sidecar архива сохранён как дополнительная проверка копирования (#635).
-- Per-artifact retry для SOURCE export: `POST /api/exports/{operation_id}/artifacts/{artifact_id}/retry` повторяет только выбранный failed артефакт в той же операции/delivery, переиспользуя успешные payload и сохранённый profile snapshot; SOURCE digest перепроверяется (drift требует нового export), permanent ошибки не ретраятся, а в ExportView рядом с каждой failed строкой появляется кнопка «Повторить» (#638).
+- Безопасность Helm (#681): общий source builder на Go 1.27.5, golang.org/x/net 0.64.0 и go-jose/v4 4.1.6; версия `v4.3.3+htp.1`. CI проверяет provenance и сканирует реальные release binaries без исключений HIGH/CRITICAL.
+- Выбор image-транспорта по `REGISTRY_TOOL` для Harbor и Nexus Docker v2: Native Edition использует regctl, Docker Edition по умолчанию Skopeo. Проверены OCI digest parity и отмена процессов на Windows.
+- Временные ошибки registry не должны разрушать сессию Portal; browser/API E2E проверяют reconnect, partial transfer, retry отдельного артефакта и сохранение состояния.
+- Native runtime использует закреплённый python-build-standalone вместо копирования venv; Windows и Linux проверяются отдельно от сборки без системного Python.
+- RPM/DEB используют единый layout, постоянные данные хранятся отдельно в `/var/lib/harbor-transfer-portal`. Проверены systemd lifecycle, upgrade, backup/restore и обычное удаление без потери данных.
+- Windows EXE installer собирается Inno Setup; release workflow требует все пять Native форматов, SHA256SUMS, manifest и точное совпадение SHA тега.
+- Усилены Gitflow guards и CI; добавлена проверка миграции схемы v1.1.4 (0012) до 0014 на тестовой БД.
+
+### Проверки и ограничения
+
+Интеграционный PR [#679](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/679) квалифицирован на `ad15ebfe`: CI 11/11, Native 9/9, Portal E2E 2/2 и release packaging SUCCESS. Финальная квалификация релизного SHA и публикация выполняются отдельно. Корпоративная приёмка и ручная миграция рабочей БД не подтверждены. Подробнее: [Release notes v2.0.1](docs/release-notes-v2.0.1.md).
 
 ## 2.0.0 - 2026-12-04
 
@@ -37,6 +43,14 @@
 - Импорт подписанного Bundle v1 отклоняется типизированной ошибкой.
 - `run.sh`/`run.cmd` ждут реальной готовности API и корректно останавливают
   процесс.
+### Дополнительные изменения Bundle v2
+
+- Экспорт/импорт переведены на **Bundle v2 (unsigned)** по [ADR-010](docs/adr/ADR-010-native-simple-2.0.md): `.tar.gz` + canonical `manifest.json` с per-artifact SHA-256, media type, размером и payload path. Подпись, trust fingerprint, key metadata и signed handoff в новом формате отсутствуют (#635).
+- Повреждённый `manifest.json` отклоняет весь пакет; повреждённый payload одного артефакта помечается `invalid`, остальные валидные артефакты импортируются (#635).
+- Импорт подписанного Bundle v1 отклоняется типизированной ошибкой `legacy_bundle_unsupported`; legacy signature не показывается как подтверждённая (#635).
+- Внешний `.sha256` sidecar архива сохранён как дополнительная проверка копирования (#635).
+- Per-artifact retry для SOURCE export: `POST /api/exports/{operation_id}/artifacts/{artifact_id}/retry` повторяет только выбранный failed артефакт в той же операции/delivery, переиспользуя успешные payload и сохранённый profile snapshot; SOURCE digest перепроверяется (drift требует нового export), permanent ошибки не ретраятся, а в ExportView рядом с каждой failed строкой появляется кнопка «Повторить» (#638).
+
 ## 1.1.4 - опубликован 2026-12-01
 
 [GitHub Release v1.1.4](https://github.com/askarahodov/Harbor-Transfer-Portal/releases/tag/v1.1.4) · tag `v1.1.4` → `bdf4306ba0d962974667f1be44e407381fe65378` · offline kit SHA-256 `9010abd53cffa31dd42657f6ea804892a660d250a4f6020a374ab4042b025a70`.

@@ -23,6 +23,8 @@ on:
     paths:
       - "deploy/native/**"
       - "backend/Dockerfile"
+      # Version bumps must qualify the exact release revision.
+      - "backend/app/__init__.py"
       - "tools/native_tooling_manifest.py"
 
 permissions:
@@ -51,6 +53,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.27.5'
+          check-latest: false
+          cache: false
 
       - name: Tool pins are consistent
         run: python3 tools/native_tooling_manifest.py
@@ -254,6 +262,12 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           architecture: x64
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.27.5'
+          check-latest: false
+          cache: false
 
       - name: Tool pins are consistent
         run: python tools/native_tooling_manifest.py
@@ -499,6 +513,18 @@ jobs:
           npm ci
           npm run build
 
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.27.5'
+          check-latest: false
+          cache: false
+      - name: Build patched Helm for Native transfer
+        run: |
+          set -euo pipefail
+          python3 deploy/native/helm-security/build.py --os linux --arch amd64 --out "$RUNNER_TEMP/htp-helm/helm"
+          python3 deploy/native/helm-security/verify.py --binary "$RUNNER_TEMP/htp-helm/helm" --target linux/amd64
+          "$RUNNER_TEMP/htp-helm/helm" version --short | grep -F 'v4.3.3+htp.1'
+
       - name: Provision embedded CPython runtime with backend deps
         run: |
           ./deploy/native/provision-runtime.sh \
@@ -601,6 +627,7 @@ jobs:
           HTP_NEXUS_HELM_HTTPS_URL: https://127.0.0.1:8444
           # The Native transfer must use regctl, not Skopeo (ADR-010 §4).
           HTP_REGCTL_BINARY: /usr/local/bin/regctl
+          HTP_HELM_BINARY: ${{ runner.temp }}/htp-helm/helm
           # Run the acceptance driver with the bundle's embedded interpreter: no
           # system Python is used for the actual transfer.
           HTP_RUNTIME_PY: ${{ runner.temp }}/runtime-dir/bin/python3.12

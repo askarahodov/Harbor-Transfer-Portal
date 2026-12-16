@@ -2,7 +2,7 @@
 
 - **Задачи:** [#645](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/645) (Windows EXE + Portable), [#646](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/646) (Linux RPM/DEB + systemd)
 - **Решение:** [ADR-010](adr/ADR-010-native-simple-2.0.md) §4 — Native Edition = полностью упакованный **portable-архив без установки**
-- **Image-транспорт:** [`regctl`](native-transfer-tooling.md) (v0.11.7), Helm `v4.3.2`
+- **Image-транспорт:** [`regctl`](native-transfer-tooling.md) (v0.11.7), Helm `v4.3.3+htp.1`
 
 ## 1. Основной артефакт и ограничение владельца
 
@@ -11,7 +11,7 @@
 любого места без установки, без прав администратора, без Docker, WSL, Nginx и
 системного Python:
 
-| Платформа | Основной артефакт | Опционально (шаблоны, не протестированы) |
+| Платформа | Основной артефакт | Дополнительные форматы |
 | --- | --- | --- |
 | Windows 10/11 x64 | `harbor-transfer-portal-native-windows-x86_64/` + `.zip` | `setup.exe` (Inno Setup), MSI (WiX), служба через NSSM |
 | Linux x86_64 | `harbor-transfer-portal-native-linux-x86_64/` + `.tar.gz` | RPM spec, DEB (`control` + `build-deb.sh`), systemd unit |
@@ -39,16 +39,19 @@ EXE-инсталлер и RPM/DEB — **не единственный и не о
 | `native-transfer-e2e` | `ubuntu-latest` + изолированный Nexus | **реальный перенос image и Helm chart** через Portal API (`/api/exports` → bundle → `/api/imports`), исполняется встроенным интерпретатором bundle |
 | `linux-packages` | `ubuntu-latest` | сборка DEB и RPM (версии N и N+1 из одного bundle), единый layout, для **каждого** пакета: systemd start/status/restart/stop, `/api/health` + SPA, upgrade с сохранением данных, backup/restore, uninstall без потери `/var/lib`; RPM — в контейнере `rockylinux:9` + systemd (§8) |
 | `fault-injection-e2e` | `ubuntu-latest` | изолированный `registry:2`, сценарии сбоев (timeout/DNS/429/5xx/reset/partial/retry/conflict) |
-| `upgrade-migration` | `ubuntu-latest` | миграция 0013 → 0014 без потери данных |
+| `upgrade-migration` | `ubuntu-latest` | миграции 0012 → 0014 на тестовой БД без потери строк |
 
 Локальный `make test-native-bundle` — только контрактная проверка структуры,
 манифеста, пинов runtime и формы workflow; он **не** заменяет запуск на
 раннерах и не собирает артефакты.
 
-Пины: Helm (Linux и **отдельно** Windows-архив) — в `backend/Dockerfile`
-(`HELM_SHA256_AMD64`, `HELM_SHA256_WINDOWS_AMD64`), regctl — в
-`tools/native_tooling_manifest.py`. Windows-архив проверяется по своему digest
-до распаковки; распаковка безопасная (без traversal/links).
+Helm собирается общим [source builder](../deploy/native/helm-security/README.md)
+из pinned upstream commit, go.mod/go.sum и Go 1.27.5; SHA-256 фактического
+бинарника записывается в provenance JSON и bundle manifest. Regctl использует
+закреплённые release-asset SHA-256 из `tools/native_tooling_manifest.py`.
+В `backend/Dockerfile` SHA официальных Helm-архивов оставлены для reference,
+они не используются для поставки. Build host должен иметь Go 1.27.5 и Git;
+целевому хосту они не нужны.
 
 ## 1b. Автономный Python runtime (python-build-standalone)
 
@@ -110,7 +113,7 @@ harbor-transfer-portal-native-<platform>/
 │   └── frontend/            prebuilt frontend/dist (отдаёт сам backend)
 ├── bin/
 │   ├── regctl | regctl.exe  image-транспорт (pinned v0.11.7)
-│   └── helm   | helm.exe    Helm (pinned v4.3.2)
+│   └── helm   | helm.exe    Helm (pinned v4.3.3+htp.1)
 └── data/                    SQLite, bundles, logs, secrets (создаётся при запуске)
 ```
 
@@ -177,7 +180,7 @@ deploy/native/build-portable.sh --platform windows-x86_64 \
 Ключи: `--platform linux-x86_64|windows-x86_64`, `--out DIR`,
 `--python-runtime-dir DIR` | `--download-runtime`, `--runtime-pins FILE`,
 `--runtime-cache DIR`, `--skip-frontend`, `--archive zip|tar.gz`, `--download`
-(требует `--allow-network`; проверяет SHA-256 regctl, Helm-архива и runtime).
+(требует `--allow-network`; проверяет SHA-256 regctl/runtime и provenance собранного Helm).
 
 Каталог с `pyvenv.cfg` (venv) **отклоняется**: такой runtime ссылается на
 build-хост и не автономен. Флага `--skip-runtime` больше нет.
@@ -190,8 +193,8 @@ build-хост и не автономен. Флага `--skip-runtime` боль�
 
 | Платформа | Структура | Манифест | Runtime запуск | Инструменты |
 | --- | --- | --- | --- | --- |
-| Linux x86_64 | ✅ собрано | ✅ проверено | ✅ build + acceptance на чистом `debian:bookworm-slim` без Python (`/api/health`, SPA, API 404, restart, stop) | ✅ `regctl`/`helm` скачаны, SHA-256 сверен, `--version` запущен |
-| Windows x86_64 | ✅ layout (`run.cmd`, `.exe` слоты) | ✅ проверено | ✅ build + acceptance на `windows-latest` после удаления всех Python | ✅ `regctl.exe`/`helm.exe` по SHA-256 |
+| Linux x86_64 | ✅ собрано | ✅ проверено | ✅ build + acceptance на чистом `debian:bookworm-slim` без Python (`/api/health`, SPA, API 404, restart, stop) | ✅ regctl скачан, Helm собран из pinned source; SHA-256 и версия проверяются |
+| Windows x86_64 | ✅ layout (`run.cmd`, `.exe` слоты) | ✅ проверено | ✅ build + acceptance на `windows-latest` после удаления всех Python | ✅ regctl.exe по release SHA-256, helm.exe из pinned source |
 | EXE/MSI/RPM/DEB/systemd | ✅ собираются в CI | — | ✅ DEB на `ubuntu-latest`, RPM в `rockylinux:9` | — |
 
 Приёмка Linux выполняется **в отдельном job на образе `debian:bookworm-slim`**,
@@ -230,8 +233,8 @@ Linux-стенде возможен лишь layout (launcher + слоты ин�
 - **Astra Linux и другие glibc-дистрибутивы**: встроенный runtime —
   python-build-standalone `linux-x86_64-gnu`; на Astra не проверялся (ADR-010:
   только после отдельной проверки).
-- **TLS/CA/proxy на реальном registry** через встроенный `regctl` в
-  portable-режиме не проверялись end-to-end (см. [native-transfer-tooling](native-transfer-tooling.md), §8.5).
+- **TLS/CA/proxy в корпоративном registry** через встроенный `regctl` в
+  portable-режиме не подтверждены эксплуатационной приёмкой (см. [native-transfer-tooling](native-transfer-tooling.md), §8.5).
 - **RPM/DEB/EXE/systemd** — сборка и lifecycle в CI, но политика FHS, SELinux,
   подпись пакетов и создание системного пользователя требуют реального
   дистрибутива и ключа.

@@ -1,3 +1,7 @@
 # Linux container scripts must keep LF on Windows with core.autocrlf=true.
 *.sh text eol=lf
 Dockerfile text eol=lf
+
+# Patched Helm provenance hashes these exact module-lock bytes on all platforms.
+deploy/native/helm-security/go.mod text eol=lf
+deploy/native/helm-security/go.sum text eol=lf

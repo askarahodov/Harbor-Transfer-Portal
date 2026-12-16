@@ -61,6 +61,7 @@ def _source_settings(tmp_path: Path) -> Settings:
         regctl_temp_root=data / "tmp" / "regctl",
         skopeo_payload_root=data,
         skopeo_temp_root=data / "tmp" / "skopeo",
+        helm_binary=os.environ.get("HTP_HELM_BINARY", "helm"),
         helm_workspace_root=data / "packages",
         helm_temp_root=data / "tmp" / "helm",
         bundle_payload_root=data,

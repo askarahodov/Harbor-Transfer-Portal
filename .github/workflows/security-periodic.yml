@@ -8,10 +8,14 @@ on:
     branches: [main]
     paths:
       - backend/app/__init__.py
+      - backend/Dockerfile
+      - 'deploy/native/helm-security/**'
   push:
     branches: [main]
     paths:
       - backend/app/__init__.py
+      - backend/Dockerfile
+      - 'deploy/native/helm-security/**'
 
 permissions:
   contents: read

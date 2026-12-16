@@ -171,7 +171,7 @@ verify_install() {
   docker compose --env-file "$kit/.env" -f "$kit/compose.yaml" \
     exec -T backend sh -c "skopeo --version | grep -F '1.20.1' >/dev/null"
   docker compose --env-file "$kit/.env" -f "$kit/compose.yaml" \
-    exec -T backend sh -c "helm version --short | grep -F 'v4.3.2' >/dev/null"
+    exec -T backend sh -c "helm version --short | grep -F 'v4.3.3+htp.1' >/dev/null"
 }
 
 qualify_contour() {
