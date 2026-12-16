@@ -34,6 +34,8 @@ on:
     paths:
       - "deploy/native/**"
       - "backend/Dockerfile"
+      # Version bumps must qualify the exact release revision.
+      - "backend/app/__init__.py"
       - "tools/native_tooling_manifest.py"
 
 permissions:

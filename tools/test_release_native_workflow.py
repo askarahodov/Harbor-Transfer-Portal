@@ -56,6 +56,7 @@ class ReleaseNativeWorkflowTests(unittest.TestCase):
         # Manual (after merge) and PR verification must both be possible.
         self.assertIn("workflow_dispatch", triggers)
         self.assertIn("pull_request", triggers)
+        self.assertIn("backend/app/__init__.py", triggers["pull_request"]["paths"])
         self.assertNotIn("push", triggers)
         inputs = triggers["workflow_dispatch"]["inputs"]
         self.assertIn("version", inputs)

@@ -161,6 +161,7 @@ class NativeQualificationWorkflowTests(unittest.TestCase):
         triggers = self.workflow.get("on") or self.workflow.get(True) or {}
         push_paths = (triggers.get("push") or {}).get("paths") or []
         self.assertNotIn(".github/workflows/native-qualification.yml", push_paths)
+        self.assertIn("backend/app/__init__.py", push_paths)
 
 
 if __name__ == "__main__":
