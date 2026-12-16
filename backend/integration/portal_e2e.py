@@ -407,6 +407,13 @@ class FaultFacade:
                     self.send_response(rule.status)
                     self.send_header("Content-Type", "text/plain")
                     self.send_header("Docker-Distribution-Api-Version", "registry/2.0")
+                    if rule.status == 401:
+                        # A real registry sends an auth challenge on 401; regctl
+                        # reports "empty challenge" without it and the auth
+                        # failure is misclassified as a generic command error.
+                        self.send_header(
+                            "WWW-Authenticate", 'Basic realm="portal-e2e"'
+                        )
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)

@@ -836,8 +836,13 @@ async function run(browser) {
       [401, 'registry_401_is_typed', 'unauthorized: authentication required (facade)'],
       [403, 'registry_403_is_typed', 'requested access to the resource is denied (facade)'],
     ]) {
+      // Real registries send a WWW-Authenticate challenge on 401: regctl
+      // reports "empty challenge" without it, which hides the auth failure.
+      const headers = status === 401
+        ? { 'www-authenticate': `Basic realm="portal-e2e"` }
+        : {}
       result = await runFaultCase(
-        fault({ mode: 'status', status, limit: 1000, body: phrase }),
+        fault({ mode: 'status', status, limit: 1000, body: phrase, headers }),
       )
       if (/nexus_auth_failed|nexus_permission_denied|harbor_auth_failed|harbor_forbidden|auth|forbidden|401|403|доступ|запрещ|аутентификац|недейств|denied/i.test(result.text)) {
         pass(checkName, `SPA surfaced a typed ${status} auth error: ${result.text.slice(0, 120)}`)
