@@ -952,7 +952,15 @@ def run(stack: Stack) -> list[CheckResult]:
     # (1b) Typed registry failures in the real transport: 401/403/429/5xx,
     #      connection reset and timeout must be classified, never a false
     #      success. Runs after the baseline so fixtures and bundle stay intact.
+    source_session = source.token
     error_cases, _ = _export_error_cases(source, facade, artifacts)
+    stack.check(
+        "source_registry_faults_preserve_portal_session",
+        source_session is not None
+        and source.token == source_session
+        and source.request("GET", "/api/auth/me").status_code == 200,
+        "original SOURCE bearer remains authenticated after all registry faults",
+    )
     stack.results.extend(error_cases)
     facade.clear()
     facade.rules.clear()
@@ -986,6 +994,7 @@ def run(stack: Stack) -> list[CheckResult]:
         json={"container_image_project": TARGET_PROJECT},
     ).json()
     plan_id = plan["plan_id"]
+    target_session = target.token
 
     # (3) Hard transport fault (connection reset) on one artifact -> partial.
     facade.clear()
@@ -1052,6 +1061,19 @@ def run(stack: Stack) -> list[CheckResult]:
         f"partial receipt HTTP {partial_receipt.status_code}",
     )
     failed_artifact_id = _import_artifact_id(target, import_id, FAULTED_REPOSITORY)
+    # No fresh login, discover or upload is allowed before checking the
+    # original durable intake and retrying against its original plan.
+    facade.rules.clear()
+    retained_preview = target.expect("GET", f"/api/imports/{import_id}/preview", 200).json()
+    stack.check(
+        "target_fault_preserves_session_and_bundle",
+        target_session is not None
+        and target.token == target_session
+        and target.request("GET", "/api/auth/me").status_code == 200
+        and retained_preview["bundle_sha256"] == preview["bundle_sha256"]
+        and retained_preview["source_delivery_id"] == preview["source_delivery_id"],
+        "original TARGET bearer, operation and bundle digest retained after partial failure",
+    )
 
     # (4) Retry only the failed artifact through the Portal retry endpoint.
     facade.rules.clear()
@@ -1518,6 +1540,11 @@ def _export_error_cases(
                 ok,
                 f"HTTP {response.status_code} code={code}",
             )
+        record(
+            f"portal_session_survives_registry_{label}",
+            api.request("GET", "/api/auth/me").status_code == 200,
+            "original bearer remains valid after registry failure",
+        )
         # A ``hang`` rule stalls a worker thread; drop every rule before the
         # next case so it cannot leak into a later step.
         facade.rules.clear()

@@ -129,7 +129,7 @@ async function httpJson(url, options = {}) {
 // ---------------------------------------------------------------------------
 // Fault facade: forwards to the registry fixture and injects real faults.
 // ---------------------------------------------------------------------------
-function startFacade(upstream, port) {
+function startFacade(upstream, port, { harborRestFixture = false } = {}) {
   const state = { rules: [], log: [] }
   const server = http.createServer((req, res) => {
     const chunks = []
@@ -161,6 +161,39 @@ function startFacade(upstream, port) {
             ...(rule.headers || {}),
           })
           res.end(body)
+          return
+        }
+      }
+      // Test-only Harbor REST surface; the actual OCI reads/writes below
+      // still reach registry:2. Never claim this is a live Harbor installation.
+      if (harborRestFixture && req.method === 'GET') {
+        const requested = new URL(path, 'http://fixture.invalid')
+        const json = (body, extra = {}) => {
+          res.writeHead(200, { 'content-type': 'application/json', ...extra })
+          res.end(JSON.stringify(body))
+        }
+        if (requested.pathname === '/api/v2.0/systeminfo') {
+          json({ harbor_version: 'fixture', auth_mode: 'db_auth' })
+          return
+        }
+        if (requested.pathname === '/api/v2.0/projects') {
+          json([{ project_id: 1, name: 'browser-target', public: false }], { 'x-total-count': '1' })
+          return
+        }
+        if (requested.pathname === '/service/token') {
+          const scope = requested.searchParams.get('scope') || ''
+          const match = /^repository:(browser-target\/[^:]+):pull,push$/.exec(scope)
+          if (!match) {
+            res.writeHead(403)
+            res.end()
+            return
+          }
+          // Synthetic capability response for the test validator only, not a
+          // registry login or valid production credential.
+          const payload = Buffer.from(JSON.stringify({
+            access: [{ type: 'repository', name: match[1], actions: ['pull', 'push'] }],
+          })).toString('base64url')
+          json({ token: 'fixture.' + payload + '.fixture' })
           return
         }
       }
@@ -363,7 +396,7 @@ async function loginViaApi(base, username = 'admin', password = 'admin') {
   return token
 }
 
-async function installProfile(base, token, name, url) {
+async function installProfile(base, token, name, url, registryType = 'nexus') {
   const created = await httpJson(`${base}/api/settings/harbor/profiles`, {
     method: 'POST',
     headers: { authorization: `Bearer ${token}` },
@@ -376,8 +409,8 @@ async function installProfile(base, token, name, url) {
       // protocol (/v2/...) but not the Harbor REST surface (/api/v2.0/...).
       // The Nexus Docker profile drives the same v2 transport (skopeo) the API
       // E2E already proves, so the SPA inspects and exports through it.
-      registry_type: 'nexus',
-      nexus_format: 'docker',
+      registry_type: registryType,
+      ...(registryType === 'nexus' ? { nexus_format: 'docker' } : {}),
     }),
   })
   if (created.status !== 201) {
@@ -545,6 +578,8 @@ async function run(browser) {
   const facade = await startFacade(registry, facadePort)
   const sourcePort = await freePort()
   let source
+  let target
+  let targetFacade
   try {
     source = await startPortal({
       contour: 'SOURCE',
@@ -570,6 +605,12 @@ async function run(browser) {
     // Capture the export preview/inspect HTTP outcomes so a fault check can
     // report the real status and typed code the backend returned.
     const apiOutcomes = []
+    const previewRequests = []
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/exports/preview') {
+        previewRequests.push(request.postDataJSON())
+      }
+    })
     page.on('response', async (response) => {
       const url = response.url()
       if (!/\/api\//.test(url)) return
@@ -771,7 +812,13 @@ async function run(browser) {
     async function runFaultCase(rule) {
       facade.clear()
       apiOutcomes.length = 0
-      await openExportAndSelect().catch(() => {})
+      await openExportAndSelect()
+      const before = {
+        token: await page.evaluate((key) => window.sessionStorage.getItem(key), ACCESS_TOKEN_KEY),
+        profile: await page.locator('#export-harbor-profile').inputValue(),
+        selection: await page.locator('.selection-summary').innerText(),
+      }
+      const requestCount = previewRequests.length
       const previewButton = page.getByRole('button', { name: /Проверить выбранное/ }).first()
       const preState = await previewButton
         .evaluate((el) => ({
@@ -788,6 +835,23 @@ async function run(browser) {
         .catch(() => {})
       await wait(500)
       const text = await previewErrorCode()
+      const after = {
+        token: await page.evaluate((key) => window.sessionStorage.getItem(key), ACCESS_TOKEN_KEY),
+        profile: await page.locator('#export-harbor-profile').inputValue(),
+        selection: await page.locator('.selection-summary').innerText(),
+      }
+      const sameState = Boolean(before.token)
+        && before.token === after.token
+        && before.profile === profileId && after.profile === profileId
+        && before.selection === after.selection
+        && !new URL(page.url()).pathname.startsWith('/login')
+        && previewRequests.length > requestCount
+      const checkName = 'registry_fault_preserves_session_and_selection_' + (rule[0].status ?? rule[0].mode)
+      if (sameState) {
+        pass(checkName, 'exact browser token, profile and selected artifact summary retained')
+      } else {
+        fail(checkName, 'registry fault changed session or selection, or no preview request occurred')
+      }
       const outcomes =
         `previewDisabled=${preState.disabled} summary="${preState.summary}" :: ` +
         apiOutcomes.map((o) => `${o.status} [${o.ct}] ${o.url} ${o.body}`).join(' | ')
@@ -856,9 +920,22 @@ async function run(browser) {
     // COMPLETED the wizard advances to step 4 ("Bundle готов к физическому
     // переносу") with the "Скачать bundle" action, so observe the whole export
     // page, not only the step-3 progress card.
+    // Recover directly from the last fault on the existing wizard state:
+    // no navigation, cache clearing, re-login or re-selecting artifacts.
+    const failedPreview = previewRequests.at(-1)
+    const previewCount = previewRequests.length
+    const recoveryToken = await page.evaluate((key) => window.sessionStorage.getItem(key), ACCESS_TOKEN_KEY)
     facade.clear()
-    await openExportAndSelect()
     await runExportInUi('browser-e2e recovery')
+    const recoveredPreview = previewRequests.at(-1)
+    const afterRecoveryToken = await page.evaluate((key) => window.sessionStorage.getItem(key), ACCESS_TOKEN_KEY)
+    if (failedPreview && previewRequests.length > previewCount
+      && JSON.stringify(recoveredPreview) === JSON.stringify(failedPreview)
+      && recoveryToken && afterRecoveryToken === recoveryToken) {
+      pass('registry_reconnect_same_preview_payload', 'retry reused the exact selection/profile payload and bearer')
+    } else {
+      fail('registry_reconnect_same_preview_payload', 'preview payload or session changed during recovery')
+    }
     let completed = false
     try {
       await waitFor(
@@ -920,6 +997,145 @@ async function run(browser) {
       }
     } else {
       fail('bundle_operation_persisted', 'no export operation id in session storage')
+    }
+
+    // -- 5e. Physical bundle handoff and TARGET recovery in a real browser. --
+    // The operator harness is the only bridge between contours: download the
+    // immutable SOURCE archive and then upload the two physical files to TARGET.
+    if (!completed || !opId) throw new Error('SOURCE bundle required for TARGET recovery')
+    const sourceHeaders = { authorization: `Bearer ${token}` }
+    const meta = await httpJson(`${source.base}/api/exports/${opId}/bundle`, { headers: sourceHeaders })
+    const ticket = await httpJson(`${source.base}/api/exports/${opId}/download-ticket`, {
+      method: 'POST', headers: sourceHeaders,
+    })
+    if (meta.status !== 200 || ticket.status !== 200) throw new Error('bundle download metadata unavailable')
+    const filename = meta.body.archive_name
+    if (typeof filename !== 'string' || !/^[a-zA-Z0-9._-]+\.htp\.tar\.gz$/.test(filename)) {
+      throw new Error('unexpected test bundle name')
+    }
+    const download = await fetch(new URL(ticket.body.download_url, source.base), { headers: sourceHeaders })
+    if (!download.ok) throw new Error('SOURCE bundle download failed')
+    const archive = Buffer.from(await download.arrayBuffer())
+    const { createHash } = await import('node:crypto')
+    const bundleDigest = createHash('sha256').update(archive).digest('hex')
+    if (bundleDigest !== meta.body.sha256) throw new Error('physical bundle checksum mismatch')
+
+    targetFacade = await startFacade(registry, await freePort(), { harborRestFixture: true })
+    target = await startPortal({
+      contour: 'TARGET', port: await freePort(), root: targetRoot,
+      facadePort: targetFacade.port, staticDir,
+    })
+    const targetToken = await loginViaApi(target.base)
+    if (!targetToken) throw new Error('TARGET fixture login failed')
+    const targetProfile = await installProfile(
+      target.base, targetToken, 'browser-e2e-target-harbor',
+      `http://127.0.0.1:${targetFacade.port}`, 'harbor',
+    )
+
+    // Exercise HarborClient's real HTTP boundary, not a mocked Portal reply.
+    // These are synthetic Harbor REST responses, not a running Harbor server.
+    const targetHeaders = { authorization: `Bearer ${targetToken}` }
+    const connectionUrl = `${target.base}/api/harbor/connection?profile_id=${targetProfile}`
+    for (const [status, portalStatus, code] of [
+      [401, 502, 'harbor_auth_failed'],
+      [403, 502, 'harbor_forbidden'],
+      [429, 503, 'harbor_rate_limited'],
+      [503, 503, 'harbor_unavailable'],
+    ]) {
+      targetFacade.clear()
+      targetFacade.set([{ mode: 'status', status, needle: '/api/v2.0/systeminfo', limit: 100 }])
+      const error = await httpJson(connectionUrl, { headers: targetHeaders })
+      const me = await httpJson(`${target.base}/api/auth/me`, { headers: targetHeaders })
+      const name = `harbor_rest_${status}_preserves_portal_bearer`
+      if (targetFacade.taken('/api/v2.0/systeminfo').length > 0
+        && error.status === portalStatus && error.body?.error?.code === code && me.status === 200) {
+        pass(name, 'real HTTP Harbor fault mapped to registry error; original Portal bearer still valid')
+      } else {
+        fail(name, `HTTP ${error.status}, code=${error.body?.error?.code}, auth/me=${me.status}`)
+      }
+    }
+    targetFacade.clear()
+    const connection = await httpJson(connectionUrl, { headers: targetHeaders })
+    if (connection.status !== 200 || !connection.body?.connected) throw new Error('Harbor REST fixture did not recover')
+
+    const targetContext = await browser.newContext()
+    try {
+      const targetPage = await targetContext.newPage()
+      const uploadRequests = []
+      const planRequests = []
+      targetPage.on('request', (request) => {
+        const pathname = new URL(request.url()).pathname
+        if (request.method() === 'POST' && pathname === '/api/imports/upload') uploadRequests.push(pathname)
+        if (request.method() === 'PUT' && /^\/api\/imports\/\d+\/destination-plan$/.test(pathname)) {
+          planRequests.push({ pathname, body: request.postDataJSON() })
+        }
+      })
+      await targetPage.goto(`${target.base}/login`, { waitUntil: 'networkidle' })
+      await targetPage.locator('#username').fill('admin')
+      await targetPage.locator('#password').fill(PORTAL_PASSWORD)
+      await targetPage.locator('button.submit-button[type="submit"]').click()
+      await targetPage.waitForURL((url) => !url.pathname.startsWith('/login'), { timeout: 30000 })
+      await targetPage.goto(`${target.base}/import`, { waitUntil: 'networkidle' })
+      const profile = targetPage.locator('#import-harbor-profile')
+      await profile.waitFor({ timeout: 30000 })
+      await profile.selectOption(targetProfile)
+      await targetPage.locator('input[type="file"][multiple]').setInputFiles([
+        { name: filename, mimeType: 'application/gzip', buffer: archive },
+        { name: filename + '.sha256', mimeType: 'text/plain', buffer: Buffer.from(`${bundleDigest}  ${filename}\n`) },
+      ])
+      await targetPage.locator('#preview-title').waitFor({ timeout: 120000 })
+      const mapping = targetPage.getByLabel('Container images → TARGET project', { exact: false })
+      await mapping.locator('option[value="browser-target"]').waitFor({ state: 'attached', timeout: 30000 })
+      await mapping.selectOption('browser-target')
+      const snapshot = async () => ({
+        token: await targetPage.evaluate((key) => window.sessionStorage.getItem(key), ACCESS_TOKEN_KEY),
+        operation: await targetPage.evaluate((key) => window.sessionStorage.getItem(key), IMPORT_OPERATION_KEY),
+        profile: await profile.inputValue(),
+        mapping: await mapping.inputValue(),
+        digest: await targetPage.locator('dd[title="' + bundleDigest + '"]').getAttribute('title'),
+      })
+      const before = await snapshot()
+      if (!before.token || !before.operation || before.profile !== targetProfile
+        || before.mapping !== 'browser-target' || before.digest !== bundleDigest || uploadRequests.length !== 1) {
+        throw new Error('initial TARGET intake/plan state invalid')
+      }
+      const planPath = `/api/imports/${before.operation}/destination-plan`
+      const validate = async () => {
+        const response = targetPage.waitForResponse((response) =>
+          new URL(response.url()).pathname === planPath && response.request().method() === 'PUT',
+          { timeout: 60000 })
+        await targetPage.getByRole('button', { name: 'Проверить TARGET', exact: true }).click()
+        const result = await response
+        return { status: result.status(), body: await result.json() }
+      }
+      for (const status of [401, 503]) {
+        targetFacade.clear()
+        targetFacade.set([{ mode: 'status', status, needle: '/api/v2.0/projects', limit: 100 }])
+        const rejected = await validate()
+        const after = await snapshot()
+        const denied = rejected.status === 200 ? rejected.body?.valid === false : rejected.status >= 400 && rejected.status !== 401
+        if (denied && targetFacade.taken('/api/v2.0/projects').length > 0
+          && JSON.stringify(after) === JSON.stringify(before)
+          && uploadRequests.length === 1 && !new URL(targetPage.url()).pathname.startsWith('/login')) {
+          pass(`target_browser_harbor_${status}_retains_intake`, 'same bearer, profile, mapping, operation and bundle digest retained')
+        } else {
+          fail(`target_browser_harbor_${status}_retains_intake`, 'fault did not block plan or changed retained state')
+        }
+      }
+      targetFacade.clear()
+      const recovered = await validate()
+      const after = await snapshot()
+      if (recovered.status === 200 && recovered.body?.valid === true
+        && JSON.stringify(after) === JSON.stringify(before)
+        && uploadRequests.length === 1 && planRequests.length === 3
+        && planRequests.every((request) => request.pathname === planPath
+          && JSON.stringify(request.body) === JSON.stringify(planRequests[0].body))) {
+        pass('target_browser_reconnect_same_bundle_and_mapping', 'exact plan replay succeeded without upload, re-login or navigation')
+      } else {
+        fail('target_browser_reconnect_same_bundle_and_mapping', 'TARGET recovery did not retain the exact plan/intake')
+      }
+    } finally {
+      await targetContext.close()
     }
 
     // -- 6. Operation restart mid-flight is reconciled to a terminal state. -
@@ -1020,6 +1236,12 @@ async function run(browser) {
   } finally {
     if (source) {
       source.child.kill('SIGKILL')
+    }
+    if (target) {
+      target.child.kill('SIGKILL')
+    }
+    if (targetFacade) {
+      await new Promise((r) => targetFacade.server.close(r))
     }
     await new Promise((r) => facade.server.close(r))
     rmSync(workdir, { recursive: true, force: true })
