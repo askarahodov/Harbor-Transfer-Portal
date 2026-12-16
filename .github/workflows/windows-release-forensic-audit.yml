@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/windows-release-forensic-audit.yml'
       - 'tools/audit_windows_release_v201.py'
+      - 'tools/audit_windows_release_dependencies.py'
   workflow_dispatch:
 
 permissions:
@@ -72,6 +73,16 @@ jobs:
             --upstream "$RUNNER_TEMP/htp-samples/$PYTHON_ASSET" \
             --source release-source --dest "$RUNNER_TEMP/htp-extracted" \
             --report "$RUNNER_TEMP/htp-evidence"
+      - name: Compare installed Python wheels and startup hooks with official upstream bytes
+        if: matrix.engine == 'clamav'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/audit_windows_release_dependencies.py \
+            --extracted "$RUNNER_TEMP/htp-extracted" \
+            --upstream "$RUNNER_TEMP/htp-samples/$PYTHON_ASSET" \
+            --source release-source --cache "$RUNNER_TEMP/htp-wheel-cache" \
+            --report "$RUNNER_TEMP/htp-evidence" 2>&1 | tee "$RUNNER_TEMP/htp-evidence/python-provenance.log"
       - name: Updated ClamAV signatures and archive / extracted malware scan
         if: always() && matrix.engine == 'clamav'
         shell: bash
