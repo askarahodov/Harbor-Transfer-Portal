@@ -754,10 +754,6 @@ jobs:
             --entrypoint /usr/sbin/init \
             htp-rpm-base)
           echo "container=$cid"
-          # If systemd fails to boot, print its state/log instead of a bare exit.
-          if ! docker exec htp-rpm test -d /run/systemd/system; then
-            docker logs htp-rpm || true
-          fi
           trap 'docker rm -f htp-rpm >/dev/null 2>&1 || :' EXIT
           # Probe without hiding errors: a non-zero exit simply means "not ready
           # yet" and the loop retries; failures are still reported by the final
@@ -770,13 +766,15 @@ jobs:
             esac
             sleep 2
           done
-          state=$(docker exec htp-rpm systemctl is-system-running 2>&1) || true
-          echo "systemd state: $state"
+          if state=$(docker exec htp-rpm systemctl is-system-running 2>&1); then
+            echo "systemd state: $state"
+          else
+            echo "systemd state: $state" >&2
+            exit 1
+          fi
           case "$state" in
             running|degraded) ;;
             *)
-              docker logs htp-rpm || true
-              docker exec htp-rpm journalctl --no-pager -n 80 || true
               exit 1
               ;;
           esac
