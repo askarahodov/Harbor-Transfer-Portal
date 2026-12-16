@@ -32,7 +32,11 @@ def verify(binary: Path, target: str) -> None:
         "upgrades": pins["upgrades"],
     }
     if provenance != expected:
-        raise ValueError(f"{binary}: invalid or mismatched Helm provenance")
+        mismatches = sorted(
+            key for key in expected.keys() | provenance.keys()
+            if key not in expected or key not in provenance or expected[key] != provenance[key]
+        )
+        raise ValueError(f"{binary}: invalid or mismatched Helm provenance fields: {mismatches}")
     print(f"Verified Helm {target}: {expected['sha256']}")
 
 
@@ -68,6 +72,9 @@ def extract_portables(dist: Path, out: Path) -> None:
                     with bundle.extractfile(members[0]) as source, (directory / name).open("xb") as dest:
                         shutil.copyfileobj(source, dest)
         verify(directory / binary_name, target)
+        # Trivy must inspect the extracted Go executable, not skip a regular
+        # non-executable file. chmod changes permissions, never payload bytes.
+        (directory / binary_name).chmod(0o755)
 
 
 def main() -> None:

@@ -29,6 +29,15 @@ class HelmSecurityIntegrationTests(unittest.TestCase):
             self.assertIn(f"{item['module']} {item['to']}/go.mod h1:", sums)
         self.assertNotIn("github.com/go-jose/go-jose/v4 v4.1.4", module)
 
+    def test_cross_platform_module_lock_bytes_are_canonical(self) -> None:
+        attrs = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+        for name in ("go.mod", "go.sum"):
+            self.assertIn(f"deploy/native/helm-security/{name} text eol=lf", attrs)
+            self.assertNotIn(b"\r", (HELM / name).read_bytes())
+        builder = (HELM / "build.py").read_text(encoding="utf-8")
+        self.assertIn('"core.autocrlf=false"', builder)
+        self.assertIn("expected canonical LF checkout", builder)
+
     def test_docker_and_native_use_common_source_builder(self) -> None:
         docker = (ROOT / "backend/Dockerfile").read_text()
         portable = (ROOT / "deploy/native/build-portable.sh").read_text()
@@ -70,8 +79,16 @@ class HelmSecurityIntegrationTests(unittest.TestCase):
             }
             binary.with_name("helm.provenance.json").write_text(json.dumps(provenance))
             VERIFIER.verify(binary, "linux/amd64")
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "target"):
                 VERIFIER.verify(binary, "windows/amd64")
+            wrong_locks = {**provenance, "module_locks": {
+                name: hashlib.sha256((HELM / name).read_bytes().replace(b"\n", b"\r\n")).hexdigest()
+                for name in ("go.mod", "go.sum")
+            }}
+            binary.with_name("helm.provenance.json").write_text(json.dumps(wrong_locks))
+            with self.assertRaisesRegex(ValueError, "module_locks"):
+                VERIFIER.verify(binary, "linux/amd64")
+            binary.with_name("helm.provenance.json").write_text(json.dumps(provenance))
             binary.write_bytes(b"tampered")
             with self.assertRaises(ValueError):
                 VERIFIER.verify(binary, "linux/amd64")

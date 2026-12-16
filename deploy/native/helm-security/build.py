@@ -53,9 +53,13 @@ def build(target_os: str, arch: str, output: Path) -> None:
              f"refs/tags/{pins['tag']}"], source, env)
         if run(["git", "rev-parse", "FETCH_HEAD^{commit}"], source, env, capture=True) != pins["commit"]:
             raise RuntimeError("Upstream release tag no longer matches pinned source commit")
-        run(["git", "checkout", "--detach", "-q", pins["commit"]], source, env)
+        run(["git", "-c", "core.autocrlf=false", "checkout", "--detach", "-q",
+             pins["commit"]], source, env)
         for name in ("go.mod", "go.sum"):
-            shutil.copyfile(ROOT / name, source / name)
+            locked = ROOT / name
+            if b"\r" in locked.read_bytes():
+                raise RuntimeError(f"{name}: expected canonical LF checkout; check .gitattributes")
+            shutil.copyfile(locked, source / name)
         expected = {name: sha256(source / name) for name in ("go.mod", "go.sum")}
         run(["go", "mod", "download"], source, env)
         run(["go", "mod", "verify"], source, env)
