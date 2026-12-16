@@ -570,6 +570,12 @@ async function run(browser) {
     // Capture the export preview/inspect HTTP outcomes so a fault check can
     // report the real status and typed code the backend returned.
     const apiOutcomes = []
+    const previewRequests = []
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/exports/preview') {
+        previewRequests.push(request.postDataJSON())
+      }
+    })
     page.on('response', async (response) => {
       const url = response.url()
       if (!/\/api\//.test(url)) return
@@ -771,7 +777,13 @@ async function run(browser) {
     async function runFaultCase(rule) {
       facade.clear()
       apiOutcomes.length = 0
-      await openExportAndSelect().catch(() => {})
+      await openExportAndSelect()
+      const before = {
+        token: await page.evaluate((key) => window.sessionStorage.getItem(key), ACCESS_TOKEN_KEY),
+        profile: await page.locator('#export-harbor-profile').inputValue(),
+        selection: await page.locator('.selection-summary').innerText(),
+      }
+      const requestCount = previewRequests.length
       const previewButton = page.getByRole('button', { name: /Проверить выбранное/ }).first()
       const preState = await previewButton
         .evaluate((el) => ({
@@ -788,6 +800,23 @@ async function run(browser) {
         .catch(() => {})
       await wait(500)
       const text = await previewErrorCode()
+      const after = {
+        token: await page.evaluate((key) => window.sessionStorage.getItem(key), ACCESS_TOKEN_KEY),
+        profile: await page.locator('#export-harbor-profile').inputValue(),
+        selection: await page.locator('.selection-summary').innerText(),
+      }
+      const sameState = Boolean(before.token)
+        && before.token === after.token
+        && before.profile === profileId && after.profile === profileId
+        && before.selection === after.selection
+        && !new URL(page.url()).pathname.startsWith('/login')
+        && previewRequests.length > requestCount
+      const checkName = 'registry_fault_preserves_session_and_selection_' + (rule[0].status ?? rule[0].mode)
+      if (sameState) {
+        pass(checkName, 'exact browser token, profile and selected artifact summary retained')
+      } else {
+        fail(checkName, 'registry fault changed session or selection, or no preview request occurred')
+      }
       const outcomes =
         `previewDisabled=${preState.disabled} summary="${preState.summary}" :: ` +
         apiOutcomes.map((o) => `${o.status} [${o.ct}] ${o.url} ${o.body}`).join(' | ')
@@ -856,9 +885,22 @@ async function run(browser) {
     // COMPLETED the wizard advances to step 4 ("Bundle готов к физическому
     // переносу") with the "Скачать bundle" action, so observe the whole export
     // page, not only the step-3 progress card.
+    // Recover directly from the last fault on the existing wizard state:
+    // no navigation, cache clearing, re-login or re-selecting artifacts.
+    const failedPreview = previewRequests.at(-1)
+    const previewCount = previewRequests.length
+    const recoveryToken = await page.evaluate((key) => window.sessionStorage.getItem(key), ACCESS_TOKEN_KEY)
     facade.clear()
-    await openExportAndSelect()
     await runExportInUi('browser-e2e recovery')
+    const recoveredPreview = previewRequests.at(-1)
+    const afterRecoveryToken = await page.evaluate((key) => window.sessionStorage.getItem(key), ACCESS_TOKEN_KEY)
+    if (failedPreview && previewRequests.length > previewCount
+      && JSON.stringify(recoveredPreview) === JSON.stringify(failedPreview)
+      && recoveryToken && afterRecoveryToken === recoveryToken) {
+      pass('registry_reconnect_same_preview_payload', 'retry reused the exact selection/profile payload and bearer')
+    } else {
+      fail('registry_reconnect_same_preview_payload', 'preview payload or session changed during recovery')
+    }
     let completed = false
     try {
       await waitFor(
