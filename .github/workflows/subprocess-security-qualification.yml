@@ -1,0 +1,37 @@
+name: Subprocess security qualification
+
+# Synthetic processes only; no release download, registry, secrets or publish.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "backend/app/utils/process_tree.py"
+      - "backend/app/services/regctl_service.py"
+      - "backend/app/services/helm_oci_service.py"
+      - "backend/app/services/skopeo_service.py"
+      - "backend/app/services/nexus_service.py"
+      - "tools/qualify_process_tree_os.py"
+      - ".github/workflows/subprocess-security-qualification.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  real-process-teardown:
+    name: Real process teardown (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: "3.12"
+      - name: Confirm real child and descendant exit and independent process survival
+        run: python tools/qualify_process_tree_os.py

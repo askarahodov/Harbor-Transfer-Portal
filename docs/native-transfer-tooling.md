@@ -541,6 +541,12 @@ Docker/Compose Edition продолжает работать через `SkopeoS
   ожидается уже начатая ограниченная по времени очистка; её ошибка имеет
   приоритет над сообщением об отмене. Принудительный exit процесса Portal
   и гарантированное завершение всех потомков требуют отдельной OS containment.
+  Отдельный CI workflow `subprocess-security-qualification.yml` выполняет
+  синтетический сценарий на Windows и Linux: остановка своего процесса и
+  одного обычного потомка, EOF и сохранение независимого контрольного процесса.
+  Windows проверяет исходный process handle, Linux — PID/starttime и состояние.
+  Это не проверка detached descendants, PID reuse races, аварийного выхода
+  Portal или реального transfer tool; независимая приёмка остаётся обязательной.
   Транзиентные (`*_timeout`, `*_connection_failed`) ретраятся через общий
   `RetryPolicy`, как и у Skopeo.
 - **Cancellation**: процесс запускается в отдельной session; при отмене
