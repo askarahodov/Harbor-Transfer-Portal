@@ -87,7 +87,17 @@ deploy/native/provision-runtime.sh --platform linux-x86_64 \
   symlink-и, ведущие за пределы каталога;
 - ставит runtime-зависимости (`requirements-runtime.lock`, `--no-deps`,
   `--only-binary`) в собственный site-packages встроенного интерпретатора;
-- отказывается от venv (наличие `pyvenv.cfg` → ошибка).
+- отказывается от venv (наличие `pyvenv.cfg` → ошибка);
+- хранит build cache отдельно от поставляемого runtime: по умолчанию в соседнем
+  каталоге `<out>.runtime-cache`, либо в явно заданном `--cache-dir`.
+  Каталоги cache и runtime не могут совпадать или содержать друг друга.
+
+При переходе со старого provisioner используйте новый чистый `--out`.
+Существующий проверенный upstream archive можно заранее поместить во внешний
+`--cache-dir` для offline build; provisioner всё равно проверит SHA-256.
+`build-portable.sh` отклоняет runtime с вложенным `.runtime-cache` вместо
+неявного удаления файлов. Это ограничение состава новой сборки, не исключение
+из проверки целостности и не изменение уже опубликованных артефактов (#694).
 
 `build-portable.sh` принимает **`--python-runtime-dir <dir>`** (готовая
 распакованная runtime) **или `--download-runtime`** (провижининг через общий

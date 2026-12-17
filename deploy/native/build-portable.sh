@@ -234,11 +234,12 @@ mkdir -p "$BUNDLE/python"
 RUNTIME_SRC=
 if [ "$DOWNLOAD_RUNTIME" = 1 ]; then
   RUNTIME_SRC="$STAGE/provisioned-runtime"
-  PROVISION_ARGS="--platform $PLATFORM --out $RUNTIME_SRC --pins $RUNTIME_PINS \
-    --requirements $BUNDLE/app/requirements-runtime.lock --download"
-  [ -n "$RUNTIME_CACHE" ] && PROVISION_ARGS="$PROVISION_ARGS --cache-dir $RUNTIME_CACHE"
-  # shellcheck disable=SC2086
-  sh "$ROOT/deploy/native/provision-runtime.sh" $PROVISION_ARGS
+  set -- --platform "$PLATFORM" --out "$RUNTIME_SRC" --pins "$RUNTIME_PINS" \
+    --requirements "$BUNDLE/app/requirements-runtime.lock" --download
+  if [ -n "$RUNTIME_CACHE" ]; then
+    set -- "$@" --cache-dir "$RUNTIME_CACHE"
+  fi
+  sh "$ROOT/deploy/native/provision-runtime.sh" "$@"
 elif [ -n "$PYTHON_RUNTIME_DIR" ]; then
   [ -d "$PYTHON_RUNTIME_DIR" ] || fail "python runtime dir not found: $PYTHON_RUNTIME_DIR"
   # A virtualenv (or anything with pyvenv.cfg) is NOT autonomous.
@@ -253,7 +254,16 @@ else
   fail 'no embedded Python runtime: pass --python-runtime-dir <dir> or --download-runtime'
 fi
 
+# A build cache in a supplied runtime is a packaging defect, not an
+# ignorable manifest entry. Refuse the tree; never silently strip files from it.
+check_runtime_cache() {
+  cache_member=$(find -L "$1" -iname .runtime-cache -print -quit) \
+    || fail "cannot inspect runtime tree for build cache: $1"
+  [ -z "$cache_member" ] || fail "build cache inside runtime: $cache_member; provision into a clean runtime directory"
+}
+check_runtime_cache "$RUNTIME_SRC"
 cp -RL "$RUNTIME_SRC/." "$BUNDLE/python/runtime/"
+check_runtime_cache "$BUNDLE/python/runtime"
 if [ "$PLATFORM" = windows-x86_64 ]; then
   RUNTIME_PY="$BUNDLE/python/runtime/python.exe"
   [ -e "$RUNTIME_PY" ] || RUNTIME_PY="$BUNDLE/python/runtime/Scripts/python.exe"

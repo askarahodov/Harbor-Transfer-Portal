@@ -98,6 +98,28 @@ fi
 grep -qi 'pyvenv' "$TMP/venv.log" || fail 'virtualenv rejection did not explain pyvenv.cfg'
 pass 'virtualenv runtime (pyvenv.cfg) is refused with an explanation'
 
+# --- Build cache boundary (SEC-06 / #694) -----------------------------------
+PROVISION="$ROOT/deploy/native/provision-runtime.sh"
+CACHE_OUT="$TMP/cache boundary/runtime with spaces"
+# An explicitly nested cache must fail before download or creation.
+if sh "$PROVISION" --platform linux-x86_64 --out "$CACHE_OUT" \
+  --cache-dir "$CACHE_OUT/cache" >"$TMP/nested-cache.log" 2>&1; then
+  fail 'provisioner accepted cache inside runtime'
+fi
+grep -q 'runtime and build cache must be disjoint directories' "$TMP/nested-cache.log" \
+  || fail 'nested cache refusal did not identify the boundary'
+[ ! -e "$CACHE_OUT/cache" ] || fail 'nested cache was created before rejection'
+# Without a pre-seeded archive the provisioner must fail, but the default
+# cache must be a sibling, not a child of the runtime.
+if sh "$PROVISION" --platform linux-x86_64 --out "$CACHE_OUT" \
+  >"$TMP/default-cache.log" 2>&1; then
+  fail 'provisioner unexpectedly found an offline archive'
+fi
+grep -q 'runtime archive not found' "$TMP/default-cache.log" || fail 'unexpected default-cache failure'
+[ -d "$CACHE_OUT.runtime-cache" ] || fail 'default cache is not outside the runtime'
+[ ! -e "$CACHE_OUT/.runtime-cache" ] || fail 'default cache polluted the runtime'
+pass 'provisioner isolates default cache and refuses a nested cache'
+
 # --- Linux, structure only (fake standalone runtime, no download) -----------
 # A minimal directory with the standalone interpreter path satisfies the runtime
 # contract; this validates the tree/manifest without provisioning Python or the
@@ -110,6 +132,19 @@ cat > "$FAKE_RUNTIME/bin/python3.12" <<'EOF'
 exit 0
 EOF
 chmod +x "$FAKE_RUNTIME/bin/python3.12"
+
+# Preserve contaminated input for diagnosis; reject rather than delete it.
+mkdir -p "$FAKE_RUNTIME/.runtime-cache"
+printf 'build-only input\n' > "$FAKE_RUNTIME/.runtime-cache/upstream.tar.gz"
+if "$ROOT/deploy/native/build-portable.sh" --python-runtime-dir "$FAKE_RUNTIME" \
+  --out "$TMP/contaminated" >"$TMP/cache-build.log" 2>&1; then
+  fail 'builder accepted runtime with embedded build cache'
+fi
+grep -q 'build cache inside runtime' "$TMP/cache-build.log" || fail 'builder did not explain build cache rejection'
+[ -f "$FAKE_RUNTIME/.runtime-cache/upstream.tar.gz" ] || fail 'builder modified the input runtime'
+[ ! -e "$TMP/contaminated/harbor-transfer-portal-native-linux-x86_64" ] || fail 'contaminated bundle published'
+rm -rf "$FAKE_RUNTIME/.runtime-cache"
+pass 'builder refuses a runtime containing a build cache'
 
 LINUX_OUT="$TMP/linux"
 "$ROOT/deploy/native/build-portable.sh" --python-runtime-dir "$FAKE_RUNTIME" \

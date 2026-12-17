@@ -98,7 +98,20 @@ URL=$3
 SHA=$4
 INTERPRETER=$5
 
-[ -n "$CACHE_DIR" ] || CACHE_DIR="$OUT/.runtime-cache"
+# Build cache is not part of the installed runtime. Keep it separate even
+# for a caller-supplied path, resolving aliases before any download or write.
+[ -n "$CACHE_DIR" ] || CACHE_DIR="${OUT%/}.runtime-cache"
+python3 - "$OUT" "$CACHE_DIR" <<'PY_CACHE'
+from pathlib import Path
+import sys
+
+out, cache = (Path(arg).resolve() for arg in sys.argv[1:])
+if out == cache or out in cache.parents or cache in out.parents:
+    raise SystemExit("ERROR: runtime and build cache must be disjoint directories")
+legacy = out / ".runtime-cache"
+if legacy.exists() or legacy.is_symlink():
+    raise SystemExit("ERROR: legacy build cache inside runtime; provision into a clean --out")
+PY_CACHE
 mkdir -p "$CACHE_DIR"
 ARCHIVE="$CACHE_DIR/$ASSET"
 
@@ -107,8 +120,7 @@ if [ "$DOWNLOAD" = 1 ]; then
   printf '==> downloading %s (release %s)\n' "$ASSET" "$RELEASE"
   curl -fL --retry 3 --retry-delay 2 -o "$ARCHIVE.part" "$URL"
   [ -s "$ARCHIVE.part" ] || fail "download failed or empty: $URL"
-  # Overwrite in place (no rename): on Windows the runtime cache lives inside
-  # the output dir and a cross-dir rename can be refused.
+  # Keep the existing Windows-compatible write sequence within the build cache.
   cat "$ARCHIVE.part" > "$ARCHIVE"
   rm -f "$ARCHIVE.part"
 elif [ ! -f "$ARCHIVE" ]; then
