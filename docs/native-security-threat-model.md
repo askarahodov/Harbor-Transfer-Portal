@@ -52,6 +52,24 @@ Native Edition обеспечивает офлайн перенос container im
 | `backend/app/services/harbor_client.py:186–191`, `nexus_helm_http.py:246–257` | Registry HTTP clients | Profile credentials, CA, connect/read timeout | Default connect 5 s/read 20 s; classic Helm disables redirects/trust_env; all clients require full destination-policy review |
 | `deploy/native/provision-runtime.sh:185–205`, `build-portable.sh`, `.github/workflows/release-native.yml` | CI build/provision/package/publish | Build-only network; artifact store; publish permission | No `--require-hashes` in reviewed wheel installation; exact artifact gate #694/#695 |
 
+### 2.1. Дополнительный инвентарь сетевых и процессных границ
+
+Срез исходников на том же baseline; строки относятся к нему. Это статическое обследование, не полный runtime trace.
+
+| Компонент / source lines | Действия | Действующие меры и незакрытые вопросы |
+|---|---|---|
+| `registry_probe.py:84–167` | GET /v2/, Bearer challenge, token request, повторный GET /v2/ | Явно follow_redirects=False и trust_env=False; realm проверяется на тот же scheme/netloc, исключаются embedded credentials; проверить adversarial realm, timeout и response bounds в #693 |
+| `nexus_discovery.py:110–114,195–230,333–337,420–424,495–506,593–603` | Nexus UI discovery, group membership, repository/search queries | AsyncClient с explicit TLS/timeout, follow_redirects=False, trust_env=False; проверить политику origin/credentials, pagination и bounded response |
+| `nexus_transport.py` | Общий fail-closed transport policy Nexus | Проверка URL/TLS перед запросами; покрытие всех callers требует review |
+| `harbor_client.py:182–194,402–437` | Harbor API с profile BasicAuth, TLS/CA, retries | connect/read timeout; параметры trust_env/follow_redirects явно не заданы. Не утверждать, что proxy policy эквивалентна Nexus; зафиксировать политику и тесты в #693 |
+| `harbor_destination_validator.py:125–165` | GET /service/token с repository pull/push scope, оценка permissions | BasicAuth, explicit TLS/timeout; параметры trust_env/follow_redirects не заданы; preflight не заменяет authorization на registry |
+| `nexus_destination_validator.py:81–92` | GET /v2/ | Explicit follow_redirects=False, trust_env=False, TLS и timeout |
+| `nexus_helm_http.py:246–257,325,478,557,709` | Classic Helm HTTP discovery/download/upload | Отдельный async client, explicit no redirects/no ambient proxy, TLS/timeout; review URLs из index и лимиты стримов |
+| `nexus_service.py:208–292` | Отдельный subprocess runner Skopeo/Nexus, isolated cwd/env | create_subprocess_exec, bounded initial wait; timeout/cancel затем process.wait без явного deadline, stdout/stderr gather. Включить в #691, а не только regctl/Helm |
+| `frontend/src/api/client.ts:75–123`, `router/index.ts:82–85`, `stores/runtime.ts:100,130` | Same-origin /api; bearer token; auth bootstrap, /health, explicit runtime mode update | Не доверять клиентскому RBAC; проверять startup polling и реальные сетевые адреса в браузере; #640/#693 |
+
+Контракт egress должен явно различать loopback health, configured registry/token endpoints, site-approved proxy и build-only network. Текущие различия HTTP-клиентов не являются доказательством утечки credentials или SSRF. Полный inventory frontend/offline lifecycle и actual OS process/file/network traces остаются обязательными.
+
 ## 3. Целевой контракт разрешённого поведения
 
 | Действие | Разрешено | Не допускается |
@@ -86,7 +104,10 @@ Severity предварительная, с учётом ожидаемого im
 | F11 | R/T | Optional Docker offline install CMD uses ExecutionPolicy Bypass independently of Native; source/Native/legacy entrypoints must not be conflated | Review / #690 |
 | F12 | R | docs/README.md:23–25 describes obsolete signed v1 and v1.1.4 status; AGENTS.md baseline also stale vs ADR-010 | Medium documentation drift / #689 |
 | F13 | T/E | Temporary bootstrap admin must change password; review exposure before first-run setup, non-loopback and API guard | Review / #693 |
-| F14 | T/E/R | Forensic provenance predicate ignores upstream differences; unmatched EXE and bytecode attribution remain incomplete | High control gap / #698 |
+| F14 | T/E/R | Historical forensic provenance predicate ignored upstream differences; fix in PR #687, unmatched EXE/bytecode attribution remains incomplete | High control gap / #698 |
+| F15 | T/R | provision-runtime.sh default cache inside runtime, whole-tree copy includes upstream archive and intermediate requirements in v2.0.1 | Medium control gap / #694 |
+| F16 | D/R | Additional Nexus subprocess runner has unbounded post-termination wait; full runner coverage required | High control gap / #691 |
+| F17 | I/T | Harbor HTTP clients do not explicitly set proxy/redirect policy unlike Nexus; review deployment-specific intended policy | Review / #693 |
 
 Threats not yet fully audited: auth/IDOR, XSS/CSRF, SSRF, unsafe registry auth redirects, archive bombs, import/export TOCTOU, config symlinks/reparse, malicious runtime hooks, CI workflow injection. Track concrete issues when source review confirms them.
 
@@ -109,6 +130,16 @@ Forensic run [49824544426](https://github.com/askarahodov/Harbor-Transfer-Portal
 Точная причина `REVIEW_REQUIRED` в историческом run 49824544426: 14 неатрибутированных EXE. Список `upstream_differences` из 493 записей не включён в итоговое условие отказа в `tools/audit_windows_release_dependencies.py` на прежнем PR #687 head `5abc5e9b8a7a25ef871d6321bf4190562a469449`. Это отдельный дефект контроля, а не доказательство вредоносного bytecode. Требуется закрыть [#698](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/698): полный двусторонний inventory, подтверждение происхождения bytecode/console scripts, remapped members, fail-closed regression tests. Нельзя разрешать файлы по расширению или имени без доказательства их происхождения. Оба статических AV результата не отменяют поведенческий детект Kaspersky. HOLD.
 
 Обновление: [PR #687](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/687), commit `5126da3e5cee934ec7c3456cbad0af6d59e5a558`, расширяет fail-closed проверку; в [run 49997581193](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/49997581193) synthetic regression tests прошли на обоих OS, но сравнение реального runtime завершилось ошибкой. Полная атрибуция ещё не доказана.
+
+### 5.1. Повторный forensic run
+
+[Run 49997581193](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/49997581193), exact PR #687 head `5126da3e5cee934ec7c3456cbad0af6d59e5a558`; сохранённый evidence artifact `windows-v201-forensic-clamav` ID 17090400639 разобран как данные, без запуска образца. Synthetic regression checks PASS на обеих ОС, общий forensic verdict FAILED.
+
+- 48 пакетов, ноль расхождений среди сравниваемых wheel members, ноль ошибок lookup, ноль unexpected distributions. 2 968 upstream matches, 493 upstream differences (подмножество незакрытого инвентаря, не суммировать повторно).
+- 2 245 файлов без полной атрибуции: 2 084 .pyc, 14 EXE, 144 metadata files (48 INSTALLER, 48 RECORD, 48 REQUESTED), 2 build-cache files, 1 greenlet header. 2 098 из них классифицированы проверкой как активное содержимое. 0 startup hooks в отчёте; это не подтверждает полноту анализа runtime behavior.
+- Four blockers: remapped_wheel_members:greenlet, unattributed_executables_or_scripts, unattributed_runtime_files, upstream_differences. Не использовать исключения по suffix/path; для каждого нужен проверяемый source-to-artifact mapping.
+- Вложенный `.runtime-cache/cpython-3.12.16+20261211-x86_64-pc-windows-msvc-install_only.tar.gz` имеет SHA-256 `f9dad5bbd14035202bf9598e2032ac15d3036b6ab3e1acaaa13d3f9986168b82`, совпадающий с Windows pin в runtime-pins.json. Второй файл — `.runtime-cache/requirements-windows-x86_64.txt`. Источник включения: default CACHE_DIR внутри OUT в provision-runtime.sh и cp -RL всего runtime tree в build-portable.sh. Требование #694: cache вне runtime, fail closed при build-cache в candidate; не менять опубликованные bytes и не ослаблять проверку старой поставки.
+- ClamAV 1.5.5: 7 251 файлов, 0 infected, 213.731 s, предупреждения invalid icon entries. Static report: 122 source matches, 55 CPython PE matches, 103 PE inventory. Не является поведенческим verdict KES.
 
 ## 6. Evidence and acceptance
 

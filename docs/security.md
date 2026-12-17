@@ -1,15 +1,15 @@
 # Безопасность Harbor Transfer Portal
 
-**Статус:** актуальная security/trust model для текущей разработки v1.
+**Статус:** текущие защитные механизмы 2.0; Native lifecycle и supply-chain security находятся на review в [#688](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/688). [Проект Native Threat Model](native-security-threat-model.md) не является принятым нормативным контрактом. Релиз v2.0.1 расследуется в [#686](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/686).
 
-Этот документ описывает границы доверия, основные угрозы и уже реализованные защитные механизмы Harbor Transfer Portal. Он не переопределяет protocol-critical контракты: точный формат и порядок проверки переносимого пакета задаёт [Offline Bundle Protocol v1](offline-bundle-v1.md), архитектурные решения — [ADR](decisions.md).
+Этот документ описывает границы доверия, основные угрозы и уже реализованные защитные механизмы Harbor Transfer Portal. Он не переопределяет protocol-critical контракты: точный формат и порядок проверки переносимого пакета задаёт [Offline Bundle Protocol v2](offline-bundle-v2.md), архитектурные решения — [ADR](decisions.md).
 
 ## 1. Модель безопасности продукта
 
 Harbor Transfer Portal работает в двух независимых сетево изолированных контурах:
 
-- `SOURCE` взаимодействует только со своим локальным Harbor и создаёт подписанный Offline Bundle;
-- `TARGET` взаимодействует только со своим локальным Harbor и принимает физически перенесённый Bundle;
+- `SOURCE` взаимодействует только со своим локальным registry (Harbor/Nexus) и создаёт unsigned Offline Bundle v2 с per-artifact SHA-256;
+- `TARGET` взаимодействует только со своим локальным registry и принимает физически перенесённый Bundle;
 - между SOURCE и TARGET нет прямого сетевого соединения;
 - одна установка не хранит credentials противоположного контура;
 - прямой Harbor-to-Harbor replication через границу изоляции нет.
@@ -57,9 +57,9 @@ selection или installation-wide **Legacy fallback Harbor** не может п
 persisted operation на другой registry. Legacy fallback используется только для старых
 callers/operations без explicit profile binding.
 
-### 3.3. Backend ↔ Skopeo / Helm
+### 3.3. Backend ↔ regctl / Skopeo / Helm
 
-Граница недоверенных repository/reference/path values, subprocess argv, environment и temporary workspace.
+Граница недоверенных repository/reference/path values, subprocess argv, environment и temporary workspace. Native Edition использует regctl для image transport; Skopeo остаётся в опциональном Docker Edition. Проверки полного lifecycle, subprocess ownership и cancellation отслеживаются в #690/#691.
 
 ### 3.4. SOURCE ↔ Offline Bundle
 
