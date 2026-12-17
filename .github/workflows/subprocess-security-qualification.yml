@@ -11,7 +11,7 @@ on:
       - "backend/app/services/skopeo_service.py"
       - "backend/app/services/nexus_service.py"
       - "tools/qualify_process_tree_os.py"
-      - ".github/workflows/subprocess-security-qualification.yml"
+      # Workflow-only edits use manual dispatch after merge; no self-trigger.
   workflow_dispatch:
 
 permissions:
