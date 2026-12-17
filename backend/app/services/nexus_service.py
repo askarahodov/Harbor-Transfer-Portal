@@ -30,7 +30,13 @@ from app.services.regctl_service import (
     RegctlServiceError,
 )
 from app.services.retry_policy import RetryPolicy
-from app.utils.process_tree import terminate_process_tree
+from app.utils.process_tree import (
+    ProcessTreeStopError,
+    collect_process_output,
+    finish_cleanup,
+    stop_and_collect,
+    stop_process_tree,
+)
 
 # regctl error codes -> stable Nexus codes the API/orchestrators already know.
 # Digest/payload mismatches keep the shared ``*_digest_mismatch`` code because
@@ -44,6 +50,7 @@ _REGCTL_TO_NEXUS_CODE = {
     "regctl_tls_failed": "nexus_tls_failed",
     "regctl_not_found": "nexus_not_found",
     "regctl_timeout": "nexus_timeout",
+    "regctl_process_stop_failed": "nexus_process_stop_failed",
     "regctl_registry_connect_timeout": "nexus_registry_connect_timeout",
     "regctl_registry_connection_failed": "nexus_registry_connection_failed",
     "regctl_digest_preservation_failed": "nexus_digest_preservation_failed",
@@ -189,10 +196,6 @@ class AsyncioCommandRunner:
         self.temp_root = temp_root.resolve() if temp_root is not None else None
 
     @staticmethod
-    def _terminate_process_group(process: asyncio.subprocess.Process) -> None:
-        terminate_process_tree(process)
-
-    @staticmethod
     def _environment(root: Path) -> dict[str, str]:
         home = root / "home"
         config_home = root / "xdg-config"
@@ -246,46 +249,41 @@ class AsyncioCommandRunner:
                 start_new_session=True,
             )
             if process.stdout is None or process.stderr is None:
-                process.kill()
-                await process.wait()
+                try:
+                    await finish_cleanup(stop_process_tree(process))
+                except ProcessTreeStopError as exc:
+                    raise NexusServiceError(
+                        "nexus_process_stop_failed", "Не удалось подтвердить остановку Nexus"
+                    ) from exc
                 raise NexusServiceError("nexus_io_error", "Не удалось открыть каналы Nexus")
             stdout_task = asyncio.create_task(_drain_limited(process.stdout, output_limit_bytes))
             stderr_task = asyncio.create_task(_drain_limited(process.stderr, output_limit_bytes))
+            async def cleanup() -> None:
+                try:
+                    await stop_and_collect(process, stdout_task, stderr_task)
+                except ProcessTreeStopError as exc:
+                    raise NexusServiceError(
+                        "nexus_process_stop_failed", "Не удалось подтвердить остановку Nexus"
+                    ) from exc
+
             try:
                 await asyncio.wait_for(process.wait(), timeout_seconds)
             except TimeoutError as exc:
-                # Skopeo/Nexus may spawn helpers that inherit stderr pipes.
-                # Kill the whole process group so pipe readers do not remain
-                # blocked forever after the parent process exits.
-                self._terminate_process_group(process)
-                await process.wait()
-                try:
-                    await asyncio.wait_for(
-                        asyncio.gather(stdout_task, stderr_task), timeout=5
-                    )
-                except TimeoutError:
-                    stdout_task.cancel()
-                    stderr_task.cancel()
+                await finish_cleanup(cleanup())
                 raise NexusServiceError(
                     "nexus_timeout",
                     "Операция Nexus превысила допустимое время выполнения",
                 ) from exc
             except asyncio.CancelledError:
-                # Skopeo/Nexus may spawn helpers that inherit stderr pipes.
-                # Kill the whole process group so pipe readers do not remain
-                # blocked forever after the parent process exits.
-                self._terminate_process_group(process)
-                await process.wait()
-                try:
-                    await asyncio.wait_for(
-                        asyncio.gather(stdout_task, stderr_task), timeout=5
-                    )
-                except TimeoutError:
-                    stdout_task.cancel()
-                    stderr_task.cancel()
+                await finish_cleanup(cleanup())
                 raise
 
-            stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
+            try:
+                stdout, stderr = await collect_process_output(stdout_task, stderr_task)
+            except ProcessTreeStopError as exc:
+                raise NexusServiceError(
+                    "nexus_process_stop_failed", "Не удалось подтвердить вывод Nexus"
+                ) from exc
             return CommandResult(
                 returncode=process.returncode or 0,
                 stdout=_redact(stdout, redact_values),

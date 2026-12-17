@@ -19,7 +19,13 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.services.harbor_settings import EffectiveHarborSettings, HarborSettingsService
 from app.services.retry_policy import RetryBudget, RetryPolicy, is_retryable_message
-from app.utils.process_tree import terminate_process_tree
+from app.utils.process_tree import (
+    ProcessTreeStopError,
+    collect_process_output,
+    finish_cleanup,
+    stop_and_collect,
+    stop_process_tree,
+)
 
 _DIGEST_PATTERN = r"sha256:[a-f0-9]{64}"
 _REPOSITORY_PATTERN = r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*"
@@ -130,6 +136,8 @@ def skopeo_retry_verdict(exc: BaseException) -> tuple[str, str] | None:
     """Retry only transient Skopeo network failures; digest/TLS/auth stay fatal."""
     if not isinstance(exc, SkopeoServiceError):
         return None
+    if exc.code == "skopeo_process_stop_failed":
+        return None
     if exc.code in _TRANSIENT_SKOPEO_CODES or exc.retryable:
         return exc.code, exc.message
     if is_retryable_message(exc.message):
@@ -151,10 +159,6 @@ class CommandRunner(Protocol):
 class AsyncioCommandRunner:
     def __init__(self, temp_root: Path | None = None) -> None:
         self.temp_root = temp_root.resolve() if temp_root is not None else None
-
-    @staticmethod
-    def _terminate_process_group(process: asyncio.subprocess.Process) -> None:
-        terminate_process_tree(process)
 
     @staticmethod
     def _environment(root: Path) -> dict[str, str]:
@@ -214,47 +218,42 @@ class AsyncioCommandRunner:
                 start_new_session=True,
             )
             if process.stdout is None or process.stderr is None:
-                process.kill()
-                await process.wait()
+                try:
+                    await finish_cleanup(stop_process_tree(process))
+                except ProcessTreeStopError as exc:
+                    raise SkopeoServiceError(
+                        "skopeo_process_stop_failed", "Не удалось подтвердить остановку Skopeo"
+                    ) from exc
                 raise SkopeoServiceError("skopeo_io_error", "Не удалось открыть каналы Skopeo")
 
             stdout_task = asyncio.create_task(_drain_limited(process.stdout, output_limit_bytes))
             stderr_task = asyncio.create_task(_drain_limited(process.stderr, output_limit_bytes))
+            async def cleanup() -> None:
+                try:
+                    await stop_and_collect(process, stdout_task, stderr_task)
+                except ProcessTreeStopError as exc:
+                    raise SkopeoServiceError(
+                        "skopeo_process_stop_failed", "Не удалось подтвердить остановку Skopeo"
+                    ) from exc
+
             try:
                 await asyncio.wait_for(process.wait(), timeout_seconds)
             except TimeoutError as exc:
-                # Skopeo/Nexus may spawn helpers that inherit stderr pipes.
-                # Kill the whole process group so pipe readers do not remain
-                # blocked forever after the parent process exits.
-                self._terminate_process_group(process)
-                await process.wait()
-                try:
-                    await asyncio.wait_for(
-                        asyncio.gather(stdout_task, stderr_task), timeout=5
-                    )
-                except TimeoutError:
-                    stdout_task.cancel()
-                    stderr_task.cancel()
+                await finish_cleanup(cleanup())
                 raise SkopeoServiceError(
                     "skopeo_timeout",
                     "Операция Skopeo превысила допустимое время выполнения",
                 ) from exc
             except asyncio.CancelledError:
-                # Skopeo/Nexus may spawn helpers that inherit stderr pipes.
-                # Kill the whole process group so pipe readers do not remain
-                # blocked forever after the parent process exits.
-                self._terminate_process_group(process)
-                await process.wait()
-                try:
-                    await asyncio.wait_for(
-                        asyncio.gather(stdout_task, stderr_task), timeout=5
-                    )
-                except TimeoutError:
-                    stdout_task.cancel()
-                    stderr_task.cancel()
+                await finish_cleanup(cleanup())
                 raise
 
-            stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
+            try:
+                stdout, stderr = await collect_process_output(stdout_task, stderr_task)
+            except ProcessTreeStopError as exc:
+                raise SkopeoServiceError(
+                    "skopeo_process_stop_failed", "Не удалось подтвердить вывод Skopeo"
+                ) from exc
             return CommandResult(
                 returncode=process.returncode or 0,
                 stdout=_redact(stdout, redact_values),

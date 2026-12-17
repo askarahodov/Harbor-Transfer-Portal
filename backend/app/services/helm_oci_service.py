@@ -20,6 +20,13 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.services.harbor_settings import EffectiveHarborSettings, HarborSettingsService
+from app.utils.process_tree import (
+    ProcessTreeStopError,
+    collect_process_output,
+    finish_cleanup,
+    stop_and_collect,
+    stop_process_tree,
+)
 
 _REPOSITORY_PATTERN = r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*"
 _CHART_NAME_PATTERN = r"[a-z0-9]+(?:[._-][a-z0-9]+)*"
@@ -152,40 +159,58 @@ class AsyncioHelmCommandRunner:
             stderr=asyncio.subprocess.PIPE,
             cwd=cwd,
             env=dict(env),
+            start_new_session=True,
         )
-        if process.stdout is None or process.stderr is None:
-            process.kill()
-            await process.wait()
+        if process.stdout is None or process.stderr is None or (
+            stdin_bytes is not None and process.stdin is None
+        ):
+            try:
+                await finish_cleanup(stop_process_tree(process))
+            except ProcessTreeStopError as exc:
+                raise HelmServiceError(
+                    "helm_process_stop_failed", "Не удалось подтвердить остановку Helm"
+                ) from exc
             raise HelmServiceError("helm_io_error", "Не удалось открыть каналы Helm")
-
-        if stdin_bytes is not None:
-            if process.stdin is None:
-                process.kill()
-                await process.wait()
-                raise HelmServiceError("helm_io_error", "Не удалось открыть stdin Helm")
-            process.stdin.write(stdin_bytes)
-            await process.stdin.drain()
-            process.stdin.close()
 
         stdout_task = asyncio.create_task(_drain_limited(process.stdout, output_limit_bytes))
         stderr_task = asyncio.create_task(_drain_limited(process.stderr, output_limit_bytes))
+
+        async def cleanup() -> None:
+            try:
+                await stop_and_collect(process, stdout_task, stderr_task)
+            except ProcessTreeStopError as exc:
+                raise HelmServiceError(
+                    "helm_process_stop_failed", "Не удалось подтвердить остановку Helm"
+                ) from exc
+
         try:
-            await asyncio.wait_for(process.wait(), timeout_seconds)
+            async with asyncio.timeout(timeout_seconds):
+                if stdin_bytes is not None and process.stdin is not None:
+                    try:
+                        process.stdin.write(stdin_bytes)
+                        await process.stdin.drain()
+                    finally:
+                        process.stdin.close()
+                await process.wait()
         except TimeoutError as exc:
-            process.kill()
-            await process.wait()
-            await asyncio.gather(stdout_task, stderr_task)
+            await finish_cleanup(cleanup())
             raise HelmServiceError(
                 "helm_timeout",
                 "Операция Helm превысила допустимое время выполнения",
             ) from exc
         except asyncio.CancelledError:
-            process.kill()
-            await process.wait()
-            await asyncio.gather(stdout_task, stderr_task)
+            await finish_cleanup(cleanup())
             raise
+        except OSError as exc:
+            await finish_cleanup(cleanup())
+            raise HelmServiceError("helm_io_error", "Ошибка каналов Helm") from exc
 
-        stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
+        try:
+            stdout, stderr = await collect_process_output(stdout_task, stderr_task)
+        except ProcessTreeStopError as exc:
+            raise HelmServiceError(
+                "helm_process_stop_failed", "Не удалось подтвердить завершение вывода Helm"
+            ) from exc
         return HelmCommandResult(
             returncode=process.returncode or 0,
             stdout=_redact(stdout, redact_values),

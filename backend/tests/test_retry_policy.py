@@ -582,7 +582,8 @@ def test_skopeo_cancel_aborts_retry_before_next_attempt(
 def test_asyncio_runner_terminates_child_on_cancel(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    from app.services.skopeo_service import AsyncioCommandRunner, SkopeoServiceError
+    from app.services.skopeo_service import AsyncioCommandRunner
+    from app.utils import process_tree
 
     killed: list[int] = []
     observed: dict[str, asyncio.Future] = {}
@@ -593,14 +594,14 @@ def test_asyncio_runner_terminates_child_on_cancel(
         observed["process"] = process
         return process
 
-    def terminate(process) -> None:
+    original_terminate = process_tree.terminate_process_tree
+
+    def terminate(process, sig=None) -> bool:
         killed.append(process.pid)
-        process.kill()
+        return original_terminate(process, sig)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
-    monkeypatch.setattr(
-        AsyncioCommandRunner, "_terminate_process_group", staticmethod(terminate)
-    )
+    monkeypatch.setattr(process_tree, "terminate_process_tree", terminate)
 
     async def scenario() -> None:
         runner = AsyncioCommandRunner(tmp_path)
@@ -610,8 +611,9 @@ def test_asyncio_runner_terminates_child_on_cancel(
         while "process" not in observed:
             await _REAL_SLEEP(0)
         task.cancel()
-        with pytest.raises((asyncio.CancelledError, SkopeoServiceError)):
+        with pytest.raises(asyncio.CancelledError):
             await task
+        assert observed["process"].returncode is not None
 
     asyncio.run(scenario())
     assert killed == [observed["process"].pid]
