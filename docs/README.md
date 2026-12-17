@@ -11,7 +11,7 @@
 | Запуск source checkout (Windows/Linux) | [Development](development.md) |
 | Установка готового offline kit | [Offline installation](../deploy/offline/README.md) |
 | Диагностика ошибок | [Troubleshooting](troubleshooting.md) |
-| Оценка безопасности | [Security](security.md) |
+| Оценка безопасности | [Security](security.md), [Native Threat Model (проект)](native-security-threat-model.md) |
 | Архитектура и сопровождение | [Architecture](architecture.md), [Testing](testing.md) |
 | Внешняя приёмка: evidence и подписи | [Шаблоны evidence](acceptance-evidence-templates.md), [статус v1.1.4](production-acceptance-v1.1.4.md) |
 | Текущий backlog и release decision | [ROADMAP](../ROADMAP.md), [GitHub Issues](https://github.com/askarahodov/Harbor-Transfer-Portal/issues) |
@@ -20,14 +20,15 @@
 
 ## Статус возможностей — не путать ветки
 
-- **Поддерживается в `main`:** Harbor SOURCE/TARGET, signed Offline Bundle v1, browser/physical handoff, verify-before-import, роли, сессия по **действиям** пользователя, история и аудит.
-- **Текущий релиз v1.1.4 опубликован:** Harbor и Nexus Docker v2 + classic Helm HTTP (история реализации Nexus — [PR #503](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/503)). Инженерная квалификация linux/amd64 подтверждена; независимые Gate A/B/C для v1.1.4 остаются `BLOCKED/NOT RUN` до фактических стендов и подписей. Исторический owner-attested результат v1.1.0 — исторический и не переносится автоматически на v1.1.4. См. [production acceptance status](production-acceptance-v1.1.4.md), [шаблоны evidence](acceptance-evidence-templates.md) и [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575).
-- **В `main`:** безопасный первый запуск исходного checkout ([#481](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/481), [#482](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/482)): Linux `./run.sh`, Windows CMD `run.cmd`, автоматическая подготовка `.env` и сохранение `JWT_SECRET`; на пустой базе временный `admin/admin` с обязательной сменой пароля от 12 символов. Это не замена offline release kit, а для переноса нужен реальный Harbor profile.
+- **Поддерживается в `main`:** Harbor SOURCE/TARGET, Nexus Docker v2 + classic Helm HTTP, unsigned Offline Bundle v2 с SHA-256, browser/physical handoff, verify-before-import, роли, сессия по **действиям** пользователя, история и аудит. Native Edition — по [ADR-010](adr/ADR-010-native-simple-2.0.md).
+- **Исторический релиз v1.1.4:** Harbor и Nexus Docker v2 + classic Helm HTTP (история реализации Nexus — [PR #503](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/503)). Инженерная квалификация linux/amd64 подтверждена; независимые Gate A/B/C для v1.1.4 остаются `BLOCKED/NOT RUN` до фактических стендов и подписей. Исторический owner-attested результат v1.1.0 — исторический и не переносится автоматически на v1.1.4. См. [production acceptance status](production-acceptance-v1.1.4.md), [шаблоны evidence](acceptance-evidence-templates.md) и [#575](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/575).
+- **Релиз v2.0.1 опубликован, но выпуск следующего кандидата заблокирован:** расследование [#686](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/686), Security Epic [#688](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/688). Факт публикации не является подтверждением безопасности или production GO.
+- **В `main`:** первый запуск исходного checkout ([#481](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/481), [#482](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/482)): Linux `./run.sh`, Windows CMD `run.cmd`, автоматическая подготовка `.env` и сохранение `JWT_SECRET`; на пустой базе временный `admin/admin` с обязательной сменой пароля от 12 символов. Это не замена offline release kit, а для переноса нужен реальный Harbor profile.
 - **Историческая неопределённость:** исправление ошибки экспорта внедрено, но первопричина инцидента 03.11.2026 не доказана ([#422](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/422)).
 
 ## Нормативные источники и порядок доверия
 
-1. **Формат/подпись:** [Offline Bundle v1](offline-bundle-v1.md), `docs/schema/` и protocol tests. Текстовые примеры не переопределяют schema.
+1. **Формат/целостность:** [Offline Bundle v2](offline-bundle-v2.md), schema и protocol tests. [Offline Bundle v1](offline-bundle-v1.md) — исторический формат. Текстовые примеры не переопределяют schema.
 2. **Принятые решения:** [ADR registry](decisions.md), [ADR-004](adr/ADR-004-auth-session.md), [ADR-005](adr/ADR-005-harbor-secrets-tls.md), [ADR-008](adr/ADR-008-frontend-ui-kit.md), [ADR-009](adr/ADR-009-oci-layout-payload.md), [ADR-010](adr/ADR-010-native-simple-2.0.md).
 3. **Текущее поведение:** code/tests + [Architecture](architecture.md) + специализированные инструкции.
 4. **Установка:** [deploy/README](../deploy/README.md) (source Compose), [offline kit](../deploy/offline/README.md) (готовая поставка). Это разные сценарии.
@@ -38,7 +39,7 @@
 - [User guide](user-guide.md), [Export orchestration](export-orchestration.md), [Import orchestration](import-orchestration.md)
 - [Browser transport](browser-transport.md), [Offline Bundle v2](offline-bundle-v2.md), [Destination plan integrity](destination-plan-integrity.md)
 - [Package service](package-service.md), [Skopeo service](skopeo-service.md), [Helm OCI service](helm-oci-service.md)
-- [Native transfer tooling](native-transfer-tooling.md) — Skopeo/Helm в portable-архиве без Docker (Native Edition, [#643](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/643))
+- [Native transfer tooling](native-transfer-tooling.md) — regctl/Helm в portable-архиве без Docker (Native Edition, [#643](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/643))
 - [Native portable bundle](native-portable-bundle.md) — portable ZIP/каталог без установки (Windows/Linux, [#645](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/645), [#646](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/646))
 - [Operation manager](operation-manager.md), [Deterministic import retry](deterministic-import-retry.md)
 - [Offline Bundle v1](offline-bundle-v1.md), [Reports/receipts](reports-receipts.md)

@@ -4,7 +4,7 @@
 
 ## Цель и границы
 
-Harbor Transfer Portal обеспечивает **офлайн** перенос container images / Helm charts через физически изолированные SOURCE и TARGET. Нельзя добавлять прямой SOURCE↔TARGET network flow, переносить private signing keys / противоположные credentials, обходить TLS/ACL или незаметно перезаписывать конфликтующие артефакты. Harbor v1.0.0 и Nexus Docker v2 + classic Helm HTTP в v1.1.x (v1.1.3) — текущий baseline (`main`). Региональная приёмка подтверждена владельцем (owner-attested, Windows); независимые evidence/sign-offs фиксируются по `docs/acceptance-evidence-templates.md`.
+Harbor Transfer Portal обеспечивает **офлайн** перенос container images / Helm charts через физически изолированные SOURCE и TARGET. Нельзя добавлять прямой SOURCE↔TARGET network flow, переносить private signing keys / противоположные credentials, обходить TLS/ACL или незаметно перезаписывать конфликтующие артефакты. Текущий baseline (`main`) — Native Edition 2.0, Harbor/Nexus Docker v2 + classic Helm HTTP и unsigned Bundle v2 по ADR-010. Историческая owner-attested приёмка Windows не распространяется автоматически на v2.0.1. Security Epic #688 и инцидент #686 блокируют новый release до независимых evidence/sign-offs по `docs/acceptance-evidence-templates.md`.
 
 ## Перед началом задачи (обязательно)
 
