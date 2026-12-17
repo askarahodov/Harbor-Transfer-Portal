@@ -121,6 +121,75 @@ def inspect_package(dist: Path, cache: Path) -> dict:
     return min(attempts, key=lambda x: len(x["differences"]))
 
 
+
+def inventory_runtime(runtime: Path, attributed: set[str]) -> tuple[list[dict], list[dict], list[dict]]:
+    """Account for every runtime file; file names alone never establish provenance."""
+    require(runtime.is_dir() and not runtime.is_symlink(), "invalid runtime root")
+    startup: list[dict] = []
+    active: list[dict] = []
+    unexplained: list[dict] = []
+    for path in sorted(runtime.rglob("*")):
+        require(not path.is_symlink(), "unexpected runtime symlink")
+        if path.is_dir():
+            continue
+        require(path.is_file(), "unexpected non-regular runtime member")
+        rel = path.relative_to(runtime).as_posix()
+        suffix = path.suffix.lower()
+        hook = suffix in {".pth", "._pth"} or path.name.lower() in {
+            "sitecustomize.py", "usercustomize.py",
+        }
+        with path.open("rb") as stream:
+            mz = stream.read(2) == b"MZ"
+        sensitive = hook or mz or suffix in PE_SUFFIXES or suffix in {
+            ".py", ".pyc", ".pyo", ".pyw", ".cmd", ".bat", ".ps1", ".zip",
+        }
+        if hook or rel not in attributed:
+            record = {"path": rel, "sha256": digest(path)}
+            if hook:
+                startup.append({**record, "attributed": rel in attributed})
+            if rel not in attributed:
+                unexplained.append(record)
+                if sensitive:
+                    active.append(record)
+    return startup, active, unexplained
+
+
+def provenance_blockers(report: dict, expected: dict[str, str]) -> list[str]:
+    """An incomplete report is a failure, never an implicit empty result."""
+    required_lists = (
+        "errors", "upstream_differences", "packages", "unexpected_distributions",
+        "startup_hooks", "unattributed_executables_or_scripts", "unattributed_runtime_files",
+    )
+    blockers = [f"missing_or_invalid:{key}" for key in required_lists
+                if not isinstance(report.get(key), list)]
+    if blockers:
+        return blockers
+    if not isinstance(report.get("upstream_matched_count"), int) or report["upstream_matched_count"] <= 0:
+        blockers.append("no_upstream_match_evidence")
+    for key in ("errors", "upstream_differences", "unexpected_distributions",
+                "unattributed_executables_or_scripts", "unattributed_runtime_files"):
+        if report[key]:
+            blockers.append(key)
+    seen: dict[str, str] = {}
+    for package in report["packages"]:
+        if not isinstance(package, dict) or not isinstance(package.get("name"), str) or not isinstance(package.get("version"), str):
+            blockers.append("invalid_package_report")
+            continue
+        name = normalize(package["name"])
+        if name in seen:
+            blockers.append(f"duplicate_package_report:{name}")
+        seen[name] = package["version"]
+        for key in ("differences", "remapped_wheel_members"):
+            if not isinstance(package.get(key), list) or package[key]:
+                blockers.append(f"{key}:{name}")
+    if seen != expected:
+        blockers.append("locked_package_report_mismatch")
+    if any(not isinstance(hook, dict) or hook.get("attributed") is not True
+           for hook in report["startup_hooks"]):
+        blockers.append("unattributed_startup_hook")
+    return sorted(set(blockers))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("extracted", "upstream", "source", "report", "cache"):
@@ -162,15 +231,28 @@ def main() -> None:
             ) if normalize(name) != "uvloop"
         )
         seen: dict[str, Path] = {}
+        all_names: set[str] = set()
+        unexpected = []
         for dist in runtime.rglob("*.dist-info"):
-            if not dist.is_dir():
-                continue
+            require(dist.is_dir() and not dist.is_symlink(), "invalid distribution directory")
             meta = metadata(dist / "METADATA")
+            require(isinstance(meta["Name"], str) and isinstance(meta["Version"], str),
+                    "invalid distribution metadata")
             name = normalize(meta["Name"])
+            require(name not in all_names, f"duplicate distribution {name}")
+            all_names.add(name)
             if name in expected:
-                require(name not in seen, f"duplicate locked distribution {name}")
                 require(meta["Version"] == expected[name], f"installed version mismatch {name}")
                 seen[name] = dist
+            else:
+                # CPython may ship its own distributions (e.g. pip). Accept
+                # their identity only by exact upstream attribution, not name.
+                # The reverse inventory below must still account for every file.
+                if not all((dist / member).relative_to(runtime).as_posix() in attributed
+                           for member in ("METADATA", "WHEEL")):
+                    unexpected.append({"name": name, "version": meta["Version"],
+                                       "path": dist.relative_to(runtime).as_posix()})
+        report["unexpected_distributions"] = unexpected
         missing = sorted(set(expected) - set(seen))
         require(not missing, f"missing locked distributions: {missing}")
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -187,29 +269,15 @@ def main() -> None:
                 except Exception as exc:
                     report["errors"].append({"package": name, "error": str(exc)})
         report["packages"].sort(key=lambda x: x["name"].lower())
-        # Unattributed PE/startup code is not silently allowed. Generated
-        # entrypoint launchers, .pth and customizations need explicit review too.
-        startup = []
-        unexplained = []
-        for path in sorted(runtime.rglob("*")):
-            if not path.is_file():
-                continue
-            rel = path.relative_to(runtime).as_posix()
-            with path.open("rb") as stream:
-                mz = stream.read(2) == b"MZ"
-            sensitive = (mz or path.suffix.lower() in PE_SUFFIXES
-                         or path.suffix.lower() in {".pth", "._pth", ".cmd", ".bat", ".ps1", ".pyw"}
-                         or path.name.lower() in {"sitecustomize.py", "usercustomize.py"})
-            if path.suffix.lower() in {".pth", "._pth"} or path.name.lower() in {"sitecustomize.py", "usercustomize.py"}:
-                startup.append({"path": rel, "sha256": digest(path), "attributed": rel in attributed})
-            if sensitive and rel not in attributed:
-                unexplained.append({"path": rel, "sha256": digest(path)})
+        # Forward checks alone miss files added to the released payload.
+        startup, active, unexplained = inventory_runtime(runtime, attributed)
         report["startup_hooks"] = startup
-        report["unattributed_executables_or_scripts"] = unexplained
-        report["status"] = "REVIEW_REQUIRED" if (report["errors"] or unexplained
-                            or any(p["differences"] for p in report["packages"])) else "PROVENANCE_MATCHED"
-        require(report["status"] == "PROVENANCE_MATCHED",
-                "wheel mismatch, upstream lookup failure or unattributed active content; review evidence")
+        report["unattributed_executables_or_scripts"] = active
+        report["unattributed_runtime_files"] = unexplained
+        blockers = provenance_blockers(report, expected)
+        report["blockers"] = blockers
+        report["status"] = "REVIEW_REQUIRED" if blockers else "PROVENANCE_MATCHED"
+        require(not blockers, "unresolved runtime provenance; review evidence: " + ", ".join(blockers))
     except Exception as exc:
         report["error"] = str(exc)
         raise
