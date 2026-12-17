@@ -61,7 +61,12 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.services.harbor_settings import EffectiveHarborSettings, HarborSettingsService
 from app.services.retry_policy import RetryBudget, RetryPolicy, is_retryable_message
-from app.utils.process_tree import ProcessTreeStopError, collect_process_output, stop_process_tree
+from app.utils.process_tree import (
+    ProcessTreeStopError,
+    collect_process_output,
+    finish_cleanup,
+    stop_process_tree,
+)
 
 _DIGEST_PATTERN = r"sha256:[a-f0-9]{64}"
 _REPOSITORY_PATTERN = r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*"
@@ -298,7 +303,7 @@ class AsyncioCommandRunner:
                 start_new_session=True,
             )
             if process.stdout is None or process.stderr is None:
-                await self._stop(process, escalate_after=0)
+                await finish_cleanup(self._stop(process, escalate_after=0))
                 raise RegctlServiceError("regctl_io_error", "Не удалось открыть каналы regctl")
 
             stdout_task = asyncio.create_task(_drain_limited(process.stdout, output_limit_bytes))
@@ -326,13 +331,13 @@ class AsyncioCommandRunner:
             try:
                 await asyncio.wait_for(process.wait(), timeout_seconds)
             except TimeoutError as exc:
-                await cleanup()
+                await finish_cleanup(cleanup())
                 raise RegctlServiceError(
                     "regctl_timeout",
                     "Операция regctl превысила допустимое время выполнения",
                 ) from exc
             except asyncio.CancelledError:
-                await cleanup()
+                await finish_cleanup(cleanup())
                 raise
 
             stdout, stderr = await collect()

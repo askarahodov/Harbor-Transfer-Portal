@@ -23,6 +23,7 @@ from app.services.harbor_settings import EffectiveHarborSettings, HarborSettings
 from app.utils.process_tree import (
     ProcessTreeStopError,
     collect_process_output,
+    finish_cleanup,
     stop_and_collect,
     stop_process_tree,
 )
@@ -164,7 +165,7 @@ class AsyncioHelmCommandRunner:
             stdin_bytes is not None and process.stdin is None
         ):
             try:
-                await stop_process_tree(process)
+                await finish_cleanup(stop_process_tree(process))
             except ProcessTreeStopError as exc:
                 raise HelmServiceError(
                     "helm_process_stop_failed", "Не удалось подтвердить остановку Helm"
@@ -192,16 +193,16 @@ class AsyncioHelmCommandRunner:
                         process.stdin.close()
                 await process.wait()
         except TimeoutError as exc:
-            await cleanup()
+            await finish_cleanup(cleanup())
             raise HelmServiceError(
                 "helm_timeout",
                 "Операция Helm превысила допустимое время выполнения",
             ) from exc
         except asyncio.CancelledError:
-            await cleanup()
+            await finish_cleanup(cleanup())
             raise
         except OSError as exc:
-            await cleanup()
+            await finish_cleanup(cleanup())
             raise HelmServiceError("helm_io_error", "Ошибка каналов Helm") from exc
 
         try:

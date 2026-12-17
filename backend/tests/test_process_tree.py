@@ -260,3 +260,113 @@ def test_regctl_unconfirmed_output_is_not_success(
         assert regctl_retry_verdict(exc.value) is None
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("group, session", [(4321, 1234), (1234, 4321)])
+def test_posix_group_mismatch_is_not_signalled(
+    monkeypatch: pytest.MonkeyPatch, group: int, session: int
+) -> None:
+    monkeypatch.setattr(process_tree.os, "getpgid", Mock(return_value=group), raising=False)
+    monkeypatch.setattr(process_tree.os, "getsid", Mock(return_value=session), raising=False)
+    kill = Mock()
+    monkeypatch.setattr(process_tree.os, "killpg", kill, raising=False)
+    assert not process_tree._posix_kill_group(1234, 9)
+    kill.assert_not_called()
+
+
+def test_posix_expected_session_is_signalled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(process_tree.os, "getpgid", Mock(return_value=1234), raising=False)
+    monkeypatch.setattr(process_tree.os, "getsid", Mock(return_value=1234), raising=False)
+    kill = Mock()
+    monkeypatch.setattr(process_tree.os, "killpg", kill, raising=False)
+    assert process_tree._posix_kill_group(1234, 9)
+    kill.assert_called_once_with(1234, 9)
+
+
+def test_reaped_posix_parent_is_not_targeted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(process_tree.sys, "platform", "linux")
+    kill = Mock(return_value=True)
+    monkeypatch.setattr(process_tree, "_posix_kill_group", kill)
+    assert not process_tree.terminate_process_tree(Mock(pid=1234, returncode=0))
+    kill.assert_not_called()
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_repeated_cancel_does_not_detach_cleanup(fails: bool) -> None:
+    async def scenario() -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def cleanup() -> None:
+            started.set()
+            await release.wait()
+            finished.set()
+            if fails:
+                raise process_tree.ProcessTreeStopError("stop failed")
+
+        caller = asyncio.create_task(process_tree.finish_cleanup(cleanup()))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        for _ in range(2):
+            caller.cancel()
+            await asyncio.sleep(0)
+            assert not caller.done()
+            assert not finished.is_set()
+        release.set()
+        if fails:
+            with pytest.raises(process_tree.ProcessTreeStopError, match="stop failed"):
+                await asyncio.wait_for(caller, timeout=1)
+        else:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(caller, timeout=1)
+        assert finished.is_set()
+
+    asyncio.run(scenario())
+
+
+def test_regctl_repeated_cancel_waits_for_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def scenario() -> None:
+        stdout = asyncio.StreamReader()
+        stderr = asyncio.StreamReader()
+        waiting = asyncio.Event()
+        stopping = asyncio.Event()
+        release = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def wait() -> int:
+            waiting.set()
+            await asyncio.Event().wait()
+            return 0
+
+        child = Mock(stdout=stdout, stderr=stderr, wait=wait, returncode=None)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=child))
+
+        async def stop(_child, **_kwargs) -> None:
+            stopping.set()
+            await release.wait()
+            child.returncode = -9
+            stdout.feed_eof()
+            stderr.feed_eof()
+            finished.set()
+
+        monkeypatch.setattr("app.services.regctl_service.stop_process_tree", stop)
+        caller = asyncio.create_task(
+            AsyncioCommandRunner(tmp_path).run(
+                ("regctl", "version"), timeout_seconds=30, output_limit_bytes=32,
+            )
+        )
+        await asyncio.wait_for(waiting.wait(), timeout=1)
+        caller.cancel()
+        await asyncio.wait_for(stopping.wait(), timeout=1)
+        caller.cancel()
+        await asyncio.sleep(0)
+        assert not caller.done()
+        assert not finished.is_set()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(caller, timeout=1)
+        assert finished.is_set()
+
+    asyncio.run(scenario())

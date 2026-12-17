@@ -33,6 +33,7 @@ from app.services.retry_policy import RetryPolicy
 from app.utils.process_tree import (
     ProcessTreeStopError,
     collect_process_output,
+    finish_cleanup,
     stop_and_collect,
     stop_process_tree,
 )
@@ -249,7 +250,7 @@ class AsyncioCommandRunner:
             )
             if process.stdout is None or process.stderr is None:
                 try:
-                    await stop_process_tree(process)
+                    await finish_cleanup(stop_process_tree(process))
                 except ProcessTreeStopError as exc:
                     raise NexusServiceError(
                         "nexus_process_stop_failed", "Не удалось подтвердить остановку Nexus"
@@ -268,13 +269,13 @@ class AsyncioCommandRunner:
             try:
                 await asyncio.wait_for(process.wait(), timeout_seconds)
             except TimeoutError as exc:
-                await cleanup()
+                await finish_cleanup(cleanup())
                 raise NexusServiceError(
                     "nexus_timeout",
                     "Операция Nexus превысила допустимое время выполнения",
                 ) from exc
             except asyncio.CancelledError:
-                await cleanup()
+                await finish_cleanup(cleanup())
                 raise
 
             try:

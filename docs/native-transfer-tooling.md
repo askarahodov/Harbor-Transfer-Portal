@@ -529,12 +529,18 @@ Docker/Compose Edition продолжает работать через `SkopeoS
   Windows taskkill дополнительно имеет собственный timeout 10 с и проверку
   exit code; путь к системному taskkill.exe определяется через Windows API
   GetSystemDirectoryW, без поиска по PATH или переменной SystemRoot. Это не доказательство завершения всех потомков: полноценная
-  OS containment/ownership отслеживается в #691. Для Helm/Skopeo/Nexus
+  OS containment/ownership отслеживается в #691. На POSIX перед сигналом
+  проверяется, что PID ещё не завершён и является лидером ожидаемых session
+  и process group. Это проверка наблюдаемого состояния, не защита от всех
+  PID reuse/TOCTOU. Для Helm/Skopeo/Nexus
   применяются тот же bounded stop и отдельный лимит ожидания EOF 5 с
   (для regctl также); отсутствие EOF является ошибкой, а не успехом;
   ошибки `helm_process_stop_failed`, `skopeo_process_stop_failed`,
   `nexus_process_stop_failed` не означают успешную отмену. В Helm запись
-  credentials в stdin входит в timeout команды.
+  credentials в stdin входит в timeout команды. При повторной отмене
+  ожидается уже начатая ограниченная по времени очистка; её ошибка имеет
+  приоритет над сообщением об отмене. Принудительный exit процесса Portal
+  и гарантированное завершение всех потомков требуют отдельной OS containment.
   Транзиентные (`*_timeout`, `*_connection_failed`) ретраятся через общий
   `RetryPolicy`, как и у Skopeo.
 - **Cancellation**: процесс запускается в отдельной session; при отмене

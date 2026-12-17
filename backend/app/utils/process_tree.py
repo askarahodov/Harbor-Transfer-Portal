@@ -20,7 +20,9 @@ import os
 import signal
 import subprocess
 import sys
+from collections.abc import Coroutine
 from pathlib import Path
+from typing import Any
 
 
 class ProcessTreeStopError(RuntimeError):
@@ -38,6 +40,10 @@ def _kill_signal() -> int:
 
 def _posix_kill_group(pid: int, sig: int) -> bool:
     try:
+        # The runner starts its child in a new session. Refuse an observed
+        # mismatch instead of signalling an arbitrary existing group.
+        if os.getpgid(pid) != pid or os.getsid(pid) != pid:
+            return False
         os.killpg(pid, sig)
         return True
     except (ProcessLookupError, PermissionError):
@@ -101,11 +107,12 @@ def terminate_process_tree(
         return False
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
+    # A reaped parent PID is not an ownership token on either platform.
+    # Refuse the request, even if a descendant might still be alive.
+    # This check reduces risk but cannot eliminate PID reuse/TOCTOU.
+    if process.returncode is not None:
+        return False
     if sys.platform == "win32":
-        # A reaped parent PID is not an ownership token. Do not send a new
-        # taskkill request for it. Stronger OS containment is tracked in #691.
-        if process.returncode is not None:
-            return False
         return _windows_taskkill_tree(pid)
     return _posix_kill_group(pid, _kill_signal() if sig is None else sig)
 
@@ -197,3 +204,23 @@ async def stop_and_collect(
                 task.cancel()
             elif not task.cancelled():
                 task.exception()
+
+
+async def finish_cleanup(cleanup: Coroutine[Any, Any, None]) -> None:
+    """Await a bounded cleanup even if its caller is cancelled again.
+
+    Callers must supply a cleanup with its own deadlines. Keep a strong
+    reference to the task and do not leave it detached on repeated cancel.
+    A cleanup failure takes precedence over cancellation: the caller must
+    not mistake an unconfirmed stop for a successful cancellation.
+    """
+    task = asyncio.create_task(cleanup)
+    interrupted = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            interrupted = True
+    task.result()
+    if interrupted:
+        raise asyncio.CancelledError
