@@ -11,6 +11,7 @@ on:
       - "backend/app/services/skopeo_service.py"
       - "backend/app/services/nexus_service.py"
       - "tools/qualify_process_tree_os.py"
+      - "tools/qualify_windows_job_object.py"
       # Workflow-only edits use manual dispatch after merge; no self-trigger.
   workflow_dispatch:
 
@@ -35,3 +36,6 @@ jobs:
           python-version: "3.12"
       - name: Confirm real child and descendant exit and independent process survival
         run: python tools/qualify_process_tree_os.py
+      - name: Windows Job Object feasibility — detached descendant after parent exit
+        if: runner.os == 'Windows'
+        run: python tools/qualify_windows_job_object.py

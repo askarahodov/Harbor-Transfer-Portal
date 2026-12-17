@@ -547,6 +547,35 @@ Docker/Compose Edition продолжает работать через `SkopeoS
   Windows проверяет исходный process handle, Linux — PID/starttime и состояние.
   Это не проверка detached descendants, PID reuse races, аварийного выхода
   Portal или реального transfer tool; независимая приёмка остаётся обязательной.
+
+  **Проект OS containment (#691, не принят).** Windows: отдельный unnamed
+  Job Object для каждой команды, без наследования job handle и breakaway,
+  с KILL_ON_JOB_CLOSE. Production launch должен связывать процесс с job
+  до выполнения пользовательского кода; предпочтительный кандидат —
+  PROC_THREAD_ATTRIBUTE_JOB_LIST при CreateProcessW, с проверкой поддержки
+  целевых Windows и nested jobs. При отказе containment — явная ошибка,
+  не автоматическое ослабление режима. Job Objects не являются sandbox
+  для файлов, сети или credentials.
+
+  Proof of concept `tools/qualify_windows_job_object.py` проверяет закрытие
+  последнего job handle после выхода родителя: отдельный потомок с
+  DETACHED_PROCESS/CREATE_NEW_PROCESS_GROUP должен завершиться, независимый
+  процесс — остаться живым. Синтетический родитель ждёт stdin barrier до
+  assignment. Это не race-free production launch, не crash qualification
+  и не изменение работающего runner.
+
+  Linux: кандидат — отдельная заранее делегированная cgroup v2 для команды,
+  помещение процесса до exec, cgroup.kill и подтверждение populated=0 в
+  cgroup.events. Нельзя автоматически повышать привилегии, изменять host
+  cgroup hierarchy или обещать, что делегация доступна во всех portable
+  deployments. Проверить systemd/Docker/portable, отсутствие делегации,
+  запрет миграции за границу, crash cleanup владельцем cgroup и совместимость.
+  POSIX PGID/SID остаётся текущим ограниченным механизмом, не эквивалентом
+  полной containment. Решение требует независимого review #690/#692.
+
+  Источники: [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects),
+  [UpdateProcThreadAttribute](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute),
+  [Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html).
   Транзиентные (`*_timeout`, `*_connection_failed`) ретраятся через общий
   `RetryPolicy`, как и у Skopeo.
 - **Cancellation**: процесс запускается в отдельной session; при отмене
