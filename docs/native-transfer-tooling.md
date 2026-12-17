@@ -522,6 +522,13 @@ Docker/Compose Edition продолжает работать через `SkopeoS
   `regctl_registry_connect_timeout`, `regctl_registry_connection_failed`,
   `regctl_digest_preservation_failed`, `regctl_invalid_output`,
   `regctl_output_truncated`, `regctl_timeout`, `regctl_command_failed`.
+  Если остановка transport process не подтверждена, возвращается отдельная
+  ошибка `regctl_process_stop_failed` (для Nexus — `nexus_process_stop_failed`);
+  автоматический retry regctl для неё запрещён. После запроса принудительной
+  остановки ожидание непосредственного дочернего процесса ограничено 10 с;
+  Windows taskkill дополнительно имеет собственный timeout 10 с и проверку
+  exit code. Это не доказательство завершения всех потомков: полноценная
+  OS containment/ownership и остальные runners отслеживаются в #691.
   Транзиентные (`*_timeout`, `*_connection_failed`) ретраятся через общий
   `RetryPolicy`, как и у Skopeo.
 - **Cancellation**: процесс запускается в отдельной session; при отмене

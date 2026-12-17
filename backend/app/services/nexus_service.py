@@ -44,6 +44,7 @@ _REGCTL_TO_NEXUS_CODE = {
     "regctl_tls_failed": "nexus_tls_failed",
     "regctl_not_found": "nexus_not_found",
     "regctl_timeout": "nexus_timeout",
+    "regctl_process_stop_failed": "nexus_process_stop_failed",
     "regctl_registry_connect_timeout": "nexus_registry_connect_timeout",
     "regctl_registry_connection_failed": "nexus_registry_connection_failed",
     "regctl_digest_preservation_failed": "nexus_digest_preservation_failed",

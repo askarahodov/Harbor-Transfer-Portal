@@ -8,18 +8,21 @@ pipes open, which would otherwise block the drain readers forever).
   group) so ``os.killpg`` reaches every descendant at once.
 * Windows: ``start_new_session`` does not create a group usable by
   ``killpg``. ``taskkill /T /F`` walks the parent/child tree via the OS and
-  terminates it, which is the only reliable tree kill available from Python's
-  standard library without extra dependencies.
+  requests termination. Its exit code must be checked. Neither the command
+  nor a successful parent wait proves ownership or exit of every descendant.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
 import signal
 import subprocess
 import sys
+
+
+class ProcessTreeStopError(RuntimeError):
+    """The runner could not confirm termination and reap of its child."""
 
 
 def _kill_signal() -> int:
@@ -41,14 +44,14 @@ def _posix_kill_group(pid: int, sig: int) -> bool:
 
 def _windows_taskkill_tree(pid: int) -> bool:
     try:
-        subprocess.run(
+        result = subprocess.run(
             ["taskkill", "/PID", str(pid), "/T", "/F"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
             timeout=10,
         )
-        return True
+        return result.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -73,9 +76,26 @@ def terminate_process_tree(
             kill()
             return True
         return False
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
     if sys.platform == "win32":
+        # A reaped parent PID is not an ownership token. Do not send a new
+        # taskkill request for it. Stronger OS containment is tracked in #691.
+        if process.returncode is not None:
+            return False
         return _windows_taskkill_tree(pid)
     return _posix_kill_group(pid, _kill_signal() if sig is None else sig)
+
+
+async def _force_and_reap(
+    process: asyncio.subprocess.Process, sig: int, timeout: float
+) -> None:
+    if not terminate_process_tree(process, sig):
+        raise ProcessTreeStopError("process tree termination request failed")
+    try:
+        await asyncio.wait_for(process.wait(), timeout=timeout)
+    except (TimeoutError, ProcessLookupError) as exc:
+        raise ProcessTreeStopError("child termination could not be confirmed") from exc
 
 
 async def stop_process_tree(
@@ -84,31 +104,30 @@ async def stop_process_tree(
     sig: int | None = None,
     escalate_after: float = 0.0,
     hard_sig: int | None = None,
+    reap_timeout: float = 10.0,
 ) -> None:
-    """Terminate the process tree, optionally escalating, and reap the child.
+    """Request termination and bound the wait for the direct child.
 
-    ``escalate_after`` > 0 first delivers ``sig`` (e.g. ``SIGINT`` for a clean
-    regctl abort), waits up to that many seconds, then force-kills the tree.
-    The hard kill always runs when the graceful wait does not finish, even if
-    the group signal could not be delivered, so the child can never survive the
-    teardown (and the awaiting caller can never hang). Cancelling the caller is
-    honoured: the tree is force-killed and the cancellation is re-raised.
+    A failed tree signal or reap is an explicit error, not a successful stop.
+    On POSIX a graceful signal may be tried before escalation. Windows uses a
+    forceful taskkill request. This is not a process-containment guarantee:
+    PID reuse, escaped descendants and executable ownership still require
+    platform-specific lifecycle controls (#691).
     """
+    if not 0 < reap_timeout < float("inf"):
+        raise ValueError("reap_timeout must be finite and positive")
     hard_sig = _kill_signal() if hard_sig is None else hard_sig
     if escalate_after > 0 and sys.platform != "win32":
-        terminate_process_tree(process, _kill_signal() if sig is None else sig)
-        try:
-            await asyncio.wait_for(process.wait(), escalate_after)
-            return
-        except TimeoutError:
-            pass
-        except asyncio.CancelledError:
-            terminate_process_tree(process, hard_sig)
-            with contextlib.suppress(ProcessLookupError):
-                await process.wait()
-            raise
-        terminate_process_tree(process, hard_sig)
-    else:
-        terminate_process_tree(process, hard_sig)
-    with contextlib.suppress(ProcessLookupError):
-        await process.wait()
+        delivered = terminate_process_tree(process, _kill_signal() if sig is None else sig)
+        if delivered:
+            try:
+                await asyncio.wait_for(process.wait(), timeout=escalate_after)
+                return
+            except TimeoutError:
+                pass
+            except asyncio.CancelledError:
+                await _force_and_reap(process, hard_sig, reap_timeout)
+                raise
+            except ProcessLookupError as exc:
+                raise ProcessTreeStopError("child termination could not be confirmed") from exc
+    await _force_and_reap(process, hard_sig, reap_timeout)
