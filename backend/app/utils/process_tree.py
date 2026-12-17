@@ -131,3 +131,46 @@ async def stop_process_tree(
             except ProcessLookupError as exc:
                 raise ProcessTreeStopError("child termination could not be confirmed") from exc
     await _force_and_reap(process, hard_sig, reap_timeout)
+
+
+async def collect_process_output(
+    stdout_task: asyncio.Task[str],
+    stderr_task: asyncio.Task[str],
+    *,
+    timeout: float = 5.0,
+) -> tuple[str, str]:
+    """Bound pipe drain independently of direct child exit."""
+    tasks = (stdout_task, stderr_task)
+    try:
+        _, pending = await asyncio.wait(tasks, timeout=timeout)
+        if pending:
+            raise ProcessTreeStopError("process output drain did not complete")
+        if any(task.cancelled() for task in tasks):
+            raise ProcessTreeStopError("process output drain was cancelled")
+        try:
+            return stdout_task.result(), stderr_task.result()
+        except Exception as exc:
+            raise ProcessTreeStopError("process output drain failed") from exc
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+            elif not task.cancelled():
+                task.exception()
+
+
+async def stop_and_collect(
+    process: asyncio.subprocess.Process,
+    stdout_task: asyncio.Task[str],
+    stderr_task: asyncio.Task[str],
+) -> None:
+    """Stop the child and require bounded pipe EOF on cancellation."""
+    try:
+        await stop_process_tree(process)
+        await collect_process_output(stdout_task, stderr_task)
+    finally:
+        for task in (stdout_task, stderr_task):
+            if not task.done():
+                task.cancel()
+            elif not task.cancelled():
+                task.exception()

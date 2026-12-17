@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from app.services.helm_oci_service import AsyncioHelmCommandRunner, HelmServiceError
+from app.services.nexus_service import AsyncioCommandRunner as NexusRunner
+from app.services.nexus_service import NexusServiceError
 from app.services.regctl_service import (
     AsyncioCommandRunner,
     RegctlServiceError,
     regctl_retry_verdict,
 )
+from app.services.skopeo_service import AsyncioCommandRunner as SkopeoRunner
+from app.services.skopeo_service import SkopeoServiceError, skopeo_retry_verdict
 from app.utils import process_tree
 
 
@@ -92,3 +98,99 @@ def test_regctl_stop_failure_is_not_retryable(monkeypatch: pytest.MonkeyPatch) -
         asyncio.run(AsyncioCommandRunner()._stop(Mock()))
     assert exc.value.code == "regctl_process_stop_failed"
     assert regctl_retry_verdict(exc.value) is None
+
+
+def test_pipe_eof_has_deadline() -> None:
+    async def scenario() -> None:
+        async def stuck() -> str:
+            await asyncio.Event().wait()
+            return ""
+
+        stdout = asyncio.create_task(stuck())
+        stderr = asyncio.create_task(stuck())
+        with pytest.raises(process_tree.ProcessTreeStopError, match="drain did not complete"):
+            await asyncio.wait_for(
+                process_tree.collect_process_output(stdout, stderr, timeout=0.01), timeout=1
+            )
+        await asyncio.gather(stdout, stderr, return_exceptions=True)
+        assert stdout.cancelled() and stderr.cancelled()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["helm", "skopeo", "nexus"])
+def test_runner_stop_failure_is_explicit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str
+) -> None:
+    async def scenario() -> None:
+        stdout = asyncio.StreamReader()
+        stderr = asyncio.StreamReader()
+        stdout.feed_eof()
+        stderr.feed_eof()
+
+        async def stuck() -> int:
+            await asyncio.Event().wait()
+            return 0
+
+        child = Mock(stdout=stdout, stderr=stderr, stdin=None, wait=stuck)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=child))
+        monkeypatch.setattr(
+            process_tree,
+            "stop_process_tree",
+            AsyncMock(side_effect=process_tree.ProcessTreeStopError("request failed")),
+        )
+        if kind == "helm":
+            with pytest.raises(HelmServiceError) as helm_exc:
+                await AsyncioHelmCommandRunner().run(
+                    ("helm", "version"), timeout_seconds=0.01, output_limit_bytes=32,
+                    env={}, cwd=tmp_path,
+                )
+            assert helm_exc.value.code == "helm_process_stop_failed"
+        elif kind == "skopeo":
+            with pytest.raises(SkopeoServiceError) as skopeo_exc:
+                await SkopeoRunner(tmp_path).run(
+                    ("skopeo", "--version"), timeout_seconds=0.01, output_limit_bytes=32,
+                )
+            assert skopeo_exc.value.code == "skopeo_process_stop_failed"
+            assert skopeo_retry_verdict(skopeo_exc.value) is None
+        else:
+            with pytest.raises(NexusServiceError) as nexus_exc:
+                await NexusRunner(tmp_path).run(
+                    ("skopeo", "--version"), timeout_seconds=0.01, output_limit_bytes=32,
+                )
+            assert nexus_exc.value.code == "nexus_process_stop_failed"
+
+    asyncio.run(scenario())
+
+
+def test_helm_stdin_is_inside_command_deadline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def scenario() -> None:
+        stdout = asyncio.StreamReader()
+        stderr = asyncio.StreamReader()
+        stdout.feed_eof()
+        stderr.feed_eof()
+
+        async def stuck() -> None:
+            await asyncio.Event().wait()
+
+        stdin = Mock(drain=stuck)
+        child = Mock(stdout=stdout, stderr=stderr, stdin=stdin, wait=AsyncMock())
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=child))
+        stop = AsyncMock()
+        monkeypatch.setattr(process_tree, "stop_process_tree", stop)
+        with pytest.raises(HelmServiceError) as exc:
+            await asyncio.wait_for(
+                AsyncioHelmCommandRunner().run(
+                    ("helm", "registry", "login"), timeout_seconds=0.01, output_limit_bytes=32,
+                    env={}, cwd=tmp_path, stdin_bytes=b"synthetic",
+                ),
+                timeout=1,
+            )
+        assert exc.value.code == "helm_timeout"
+        stdin.close.assert_called_once()
+        stop.assert_awaited_once_with(child)
+        child.wait.assert_not_awaited()
+
+    asyncio.run(scenario())

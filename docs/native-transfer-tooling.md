@@ -528,7 +528,11 @@ Docker/Compose Edition продолжает работать через `SkopeoS
   остановки ожидание непосредственного дочернего процесса ограничено 10 с;
   Windows taskkill дополнительно имеет собственный timeout 10 с и проверку
   exit code. Это не доказательство завершения всех потомков: полноценная
-  OS containment/ownership и остальные runners отслеживаются в #691.
+  OS containment/ownership отслеживается в #691. Для Helm/Skopeo/Nexus
+  применяются тот же bounded stop и отдельный лимит ожидания EOF 5 с;
+  ошибки `helm_process_stop_failed`, `skopeo_process_stop_failed`,
+  `nexus_process_stop_failed` не означают успешную отмену. В Helm запись
+  credentials в stdin входит в timeout команды.
   Транзиентные (`*_timeout`, `*_connection_failed`) ретраятся через общий
   `RetryPolicy`, как и у Skopeo.
 - **Cancellation**: процесс запускается в отдельной session; при отмене
