@@ -24,16 +24,21 @@ from app.utils import process_tree
 
 @pytest.mark.parametrize("returncode, expected", [(0, True), (1, False), (128, False)])
 def test_windows_taskkill_checks_exit_code(
-    monkeypatch: pytest.MonkeyPatch, returncode: int, expected: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, returncode: int, expected: bool
 ) -> None:
-    run = Mock(return_value=subprocess.CompletedProcess(["taskkill"], returncode))
+    executable = tmp_path / "taskkill.exe"
+    monkeypatch.setattr(process_tree, "_windows_taskkill_path", lambda: executable)
+    run = Mock(return_value=subprocess.CompletedProcess([str(executable)], returncode))
     monkeypatch.setattr(process_tree.subprocess, "run", run)
     assert process_tree._windows_taskkill_tree(1234) is expected
-    assert run.call_args.args[0] == ["taskkill", "/PID", "1234", "/T", "/F"]
+    assert run.call_args.args[0] == [str(executable), "/PID", "1234", "/T", "/F"]
     assert run.call_args.kwargs["timeout"] == 10
 
 
-def test_windows_taskkill_timeout_is_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_windows_taskkill_timeout_is_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(process_tree, "_windows_taskkill_path", lambda: tmp_path / "taskkill.exe")
     run = Mock(side_effect=subprocess.TimeoutExpired("taskkill", 10))
     monkeypatch.setattr(process_tree.subprocess, "run", run)
     assert not process_tree._windows_taskkill_tree(1234)
@@ -192,5 +197,66 @@ def test_helm_stdin_is_inside_command_deadline(
         stdin.close.assert_called_once()
         stop.assert_awaited_once_with(child)
         child.wait.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_system_taskkill_resolution_ignores_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    system = tmp_path / "system"
+    system.mkdir()
+    executable = system / "taskkill.exe"
+    executable.touch()
+
+    def get_directory(buffer, size: int) -> int:
+        assert size > len(str(system))
+        buffer.value = str(system)
+        return len(str(system))
+
+    api = Mock(GetSystemDirectoryW=Mock(side_effect=get_directory))
+    loader = Mock(return_value=api)
+    monkeypatch.setattr(process_tree.ctypes, "WinDLL", loader, raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "untrusted"))
+    monkeypatch.setenv("SystemRoot", str(tmp_path / "untrusted"))
+    assert process_tree._windows_taskkill_path() == executable
+    loader.assert_called_once_with("kernel32.dll", use_last_error=True, winmode=0x00000800)
+
+
+def test_missing_system_taskkill_never_falls_back_to_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = Mock(side_effect=OSError("system directory unavailable"))
+    run = Mock()
+    monkeypatch.setattr(process_tree, "_windows_taskkill_path", path)
+    monkeypatch.setattr(process_tree.subprocess, "run", run)
+    assert not process_tree._windows_taskkill_tree(1234)
+    run.assert_not_called()
+
+
+def test_regctl_unconfirmed_output_is_not_success(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def scenario() -> None:
+        stdout = asyncio.StreamReader()
+        stderr = asyncio.StreamReader()
+        child = Mock(stdout=stdout, stderr=stderr, wait=AsyncMock(return_value=0), returncode=0)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=child))
+
+        async def collect(stdout_task, stderr_task):
+            return await process_tree.collect_process_output(
+                stdout_task, stderr_task, timeout=0.01
+            )
+
+        monkeypatch.setattr("app.services.regctl_service.collect_process_output", collect)
+        with pytest.raises(RegctlServiceError) as exc:
+            await asyncio.wait_for(
+                AsyncioCommandRunner(tmp_path).run(
+                    ("regctl", "version"), timeout_seconds=0.1, output_limit_bytes=32,
+                ),
+                timeout=1,
+            )
+        assert exc.value.code == "regctl_process_stop_failed"
+        assert regctl_retry_verdict(exc.value) is None
 
     asyncio.run(scenario())

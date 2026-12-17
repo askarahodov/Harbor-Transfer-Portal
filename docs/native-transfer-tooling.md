@@ -527,9 +527,11 @@ Docker/Compose Edition продолжает работать через `SkopeoS
   автоматический retry regctl для неё запрещён. После запроса принудительной
   остановки ожидание непосредственного дочернего процесса ограничено 10 с;
   Windows taskkill дополнительно имеет собственный timeout 10 с и проверку
-  exit code. Это не доказательство завершения всех потомков: полноценная
+  exit code; путь к системному taskkill.exe определяется через Windows API
+  GetSystemDirectoryW, без поиска по PATH или переменной SystemRoot. Это не доказательство завершения всех потомков: полноценная
   OS containment/ownership отслеживается в #691. Для Helm/Skopeo/Nexus
-  применяются тот же bounded stop и отдельный лимит ожидания EOF 5 с;
+  применяются тот же bounded stop и отдельный лимит ожидания EOF 5 с
+  (для regctl также); отсутствие EOF является ошибкой, а не успехом;
   ошибки `helm_process_stop_failed`, `skopeo_process_stop_failed`,
   `nexus_process_stop_failed` не означают успешную отмену. В Helm запись
   credentials в stdin входит в timeout команды.

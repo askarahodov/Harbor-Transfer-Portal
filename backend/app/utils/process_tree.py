@@ -15,10 +15,12 @@ pipes open, which would otherwise block the drain readers forever).
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import os
 import signal
 import subprocess
 import sys
+from pathlib import Path
 
 
 class ProcessTreeStopError(RuntimeError):
@@ -42,10 +44,31 @@ def _posix_kill_group(pid: int, sig: int) -> bool:
         return False
 
 
+def _windows_taskkill_path() -> Path:
+    """Resolve the OS system directory without trusting PATH or SystemRoot."""
+    loader = getattr(ctypes, "WinDLL", None)
+    if loader is None:
+        raise OSError("Windows system directory API unavailable")
+    # LOAD_LIBRARY_SEARCH_SYSTEM32; do not load a DLL from the current directory.
+    kernel32 = loader("kernel32.dll", use_last_error=True, winmode=0x00000800)
+    get_directory = kernel32.GetSystemDirectoryW
+    get_directory.argtypes = [ctypes.POINTER(ctypes.c_wchar), ctypes.c_uint]
+    get_directory.restype = ctypes.c_uint
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = get_directory(buffer, len(buffer))
+    if not 0 < length < len(buffer):
+        raise OSError("Windows system directory lookup failed")
+    executable = Path(buffer.value) / "taskkill.exe"
+    if not executable.is_absolute() or not executable.is_file():
+        raise OSError("system taskkill.exe unavailable")
+    return executable
+
+
 def _windows_taskkill_tree(pid: int) -> bool:
     try:
+        executable = _windows_taskkill_path()
         result = subprocess.run(
-            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            [str(executable), "/PID", str(pid), "/T", "/F"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,

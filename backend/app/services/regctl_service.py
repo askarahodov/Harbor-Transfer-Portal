@@ -61,7 +61,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.services.harbor_settings import EffectiveHarborSettings, HarborSettingsService
 from app.services.retry_policy import RetryBudget, RetryPolicy, is_retryable_message
-from app.utils.process_tree import ProcessTreeStopError, stop_process_tree
+from app.utils.process_tree import ProcessTreeStopError, collect_process_output, stop_process_tree
 
 _DIGEST_PATTERN = r"sha256:[a-f0-9]{64}"
 _REPOSITORY_PATTERN = r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*"
@@ -298,46 +298,49 @@ class AsyncioCommandRunner:
                 start_new_session=True,
             )
             if process.stdout is None or process.stderr is None:
-                process.kill()
-                await process.wait()
+                await self._stop(process, escalate_after=0)
                 raise RegctlServiceError("regctl_io_error", "Не удалось открыть каналы regctl")
 
             stdout_task = asyncio.create_task(_drain_limited(process.stdout, output_limit_bytes))
             stderr_task = asyncio.create_task(_drain_limited(process.stderr, output_limit_bytes))
+            async def collect() -> tuple[str, str]:
+                try:
+                    return await collect_process_output(stdout_task, stderr_task)
+                except ProcessTreeStopError as exc:
+                    raise RegctlServiceError(
+                        "regctl_process_stop_failed",
+                        "Не удалось подтвердить завершение вывода regctl",
+                    ) from exc
+
+            async def cleanup() -> None:
+                try:
+                    await self._stop(process)
+                    await collect()
+                finally:
+                    for task in (stdout_task, stderr_task):
+                        if not task.done():
+                            task.cancel()
+                        elif not task.cancelled():
+                            task.exception()
+
             try:
                 await asyncio.wait_for(process.wait(), timeout_seconds)
             except TimeoutError as exc:
-                try:
-                    await self._stop(process)
-                finally:
-                    await _drain_best_effort(stdout_task, stderr_task)
+                await cleanup()
                 raise RegctlServiceError(
                     "regctl_timeout",
                     "Операция regctl превысила допустимое время выполнения",
                 ) from exc
             except asyncio.CancelledError:
-                try:
-                    await self._stop(process)
-                finally:
-                    await _drain_best_effort(stdout_task, stderr_task)
+                await cleanup()
                 raise
 
-            stdout, stderr = await asyncio.gather(stdout_task, stderr_task)
+            stdout, stderr = await collect()
             return CommandResult(
                 returncode=process.returncode or 0,
                 stdout=_redact(stdout, redact_values),
                 stderr=_redact(stderr, redact_values),
             )
-
-
-async def _drain_best_effort(
-    stdout_task: asyncio.Task[str], stderr_task: asyncio.Task[str]
-) -> None:
-    try:
-        await asyncio.wait_for(asyncio.gather(stdout_task, stderr_task), timeout=5)
-    except TimeoutError:
-        stdout_task.cancel()
-        stderr_task.cancel()
 
 
 async def _drain_limited(stream: asyncio.StreamReader, limit: int) -> str:
