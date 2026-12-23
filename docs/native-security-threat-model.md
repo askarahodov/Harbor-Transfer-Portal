@@ -222,6 +222,48 @@ Severity предварительная, с учётом ожидаемого im
 
 Threats not yet fully audited: auth/IDOR, XSS/CSRF, SSRF, unsafe registry auth redirects, archive bombs, import/export TOCTOU, config symlinks/reparse, malicious runtime hooks, CI workflow injection. Track concrete issues when source review confirms them.
 
+### 4.1. Единая матрица remediation и acceptance — итерация 10
+
+Все F01–F33 сопоставлены с существующими открытыми задачами; severity и source evidence остаются в §2/§4. Это предлагаемое распределение ответственности, не присвоение исполнителей и не закрытие findings. Срез на predecessor `750db260bceeabcceb3a119f42ce4800e5401f1b`: 20 High, 4 Medium, 9 Review. Review означает необходимость доказательства/решения, а не низкий риск. High conditional и evidence gaps не равны воспроизведённой эксплуатации. Каждый отдельный подтверждённый application defect должен быть выделен по правилам #693 без дублирования уже существующих задач.
+
+| Finding | Ответственная задача / зависимости | Целевое исправление | Обязательный отрицательный или acceptance test |
+|---|---|---|---|
+| F01 | [#690](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/690) | PID ownership, instance identity | Чужой/stale PID, два старта; чужой процесс не завершён |
+| F02 | [#690](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/690) | Structured argv, explicit launch | Пути Unicode/metacharacters, no hidden/elevated launch |
+| F03 | [#690](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/690) | Identity-aware health and lifecycle | Чужой listener, failed start, repeat migration; корректный exit |
+| F04 | [#691](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/691) | Bounded verified process stop; кандидат #701 | Windows/Linux real child tree, failure/timeout, no orphan |
+| F05 | [#690](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/690), [#692](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/692) | Explicit install/enable/start; identity | DEB/RPM clean install без неявного старта; ошибки наблюдаемы |
+| F06 | [#685](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/685), [#692](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/692) | External writable roots and ACL | Readonly app; rotate credential, CA, real transfer, second-user denial |
+| F07 | [#694](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/694), [#695](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/695) | Hash-locked runtime inputs | Altered/missing wheel hash fails; actual SBOM/source parity |
+| F08 | [#690](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/690), [#694](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/694) | Trusted embedded verify runtime | No ambient Python; independent artifact verification |
+| F09 | [#697](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/697) | Bounded pre-extraction validation, immutable backup | Malformed manifest/link/size; rollback preserves data |
+| F10 | [#697](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/697) | Private backup with secrets | Linux mode/ACL, unauthorized read denied, crash cleanup |
+| F11 | [#690](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/690) | Explicit optional Docker invocation review | No unapproved ExecutionPolicy bypass; supported offline lifecycle |
+| F12 | [#689](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/689) | Docs alignment in #699; candidate | ADR-010 consistency and Docs CI; independent review |
+| F13 | [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Bootstrap auth and loopback | Forced-password route matrix; remote first-run policy |
+| F14 | [#698](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/698) | Fail-closed full runtime attribution; #687 | No unresolved differences or executable origins; exact artifact evidence |
+| F15 | [#694](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/694) | Cache disjoint from runtime; #700 | Windows/Linux artifacts lack cache; negative overlap fixture |
+| F16 | [#691](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/691) | Nexus runner bounded stop; #701 | Real/fault-injection teardown, failed stop and no orphan |
+| F17 | [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Explicit proxy/redirect policy | Configured local endpoints only per approved policy; synthetic auth realm/proxy tests |
+| F18 | [#690](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/690) | Verify exits without runtime start | Success/failure/missing interpreter; zero mutable state/listener/child |
+| F19 | [#690](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/690), [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Actual bind matches validated bind/TLS | Mismatch rejected before listen; remote plaintext denied per contract |
+| F20 | [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Document dashboard probe egress | No unauthorized startup probe; authenticated configured profile only |
+| F21 | [#704](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/704) | Exact unique restore manifest | Missing/duplicate entries rejected before state mutation |
+| F22 | [#704](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/704) | Recoverable Docker restore | Extract/chown/health failure preserves original volume/.env |
+| F23 | [#690](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/690), [#692](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/692), [#694](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/694), [#698](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/698) | Pristine vs installed manifest trust | Mutable state separation and independent exact-digest verification |
+| F24 | [#690](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/690), [#692](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/692) | Optional NSSM trust/identity/rollback | No untrusted executable; explicit service opt-in; partial failure rollback |
+| F25 | [#690](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/690), [#695](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/695), [#696](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/696) | PR-time launcher + clean-host qualification | Missing/skipped required candidate evidence fails gate |
+| F26 | [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Revocation on actual identity changes | Old bearer/ticket denied after disable/re-enable; fresh login succeeds |
+| F27 | [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Atomic last-admin invariant | Competing isolated admin mutations leave at least one active admin |
+| F28 | [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Common Nexus transport policy | Skopeo/regctl parity; invalid remote origin rejected before staging/runner |
+| F29 | [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Credential bound to approved origin | Origin/secondary endpoint edits require explicit reauthorization per reviewed contract |
+| F30 | [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Actual TLS transport equals declared policy | Remote verified HTTPS; inconsistent scheme/flag rejected or explicit approved diagnostic rule |
+| F31 | [#692](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/692), [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Immutable archive and consumed payload bytes | Synthetic replacement/concurrent write fails before mutation |
+| F32 | [#692](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/692), [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Cross-platform namespace and reparse safety | Benign alias/link fixtures rejected before unsafe extraction |
+| F33 | [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Expected Helm SHA before push/upload | Synthetic substituted package produces zero mutation calls; partial/retry preserved |
+
+**Общий статус всех 33 findings: OPEN / candidate evidence only.** Для F04/F16, F12, F14, F15 есть отдельные кандидаты или частичные доказательства; ни один finding не считается закрытым без проверки scope, exact SHA, независимого review и принятого результата. Для Medium требуется явное решение владельца ИБ; Review — воспроизведение/уточнение policy с обоснованным verdict. Не закрывать автоматически по числу пройденных проверок.
+
 ## 5. Incident / release gate
 
 #686: KES PDM:Trojan.Win32.Generic, behavioral detection of run.cmd. Source blob `f467251777edce0bc3d276e5f45e5f68e588e3d7` at v2.0.1 with CRLF SHA-256 matches operator report `90c922cf64bd3df816cb20d0009ca196bb27001fd2074f56effbc4053adda891`. This identifies the script, not benign behavior or full artifact safety. No exact trigger identified; no AV exclusions or disabling protection.
@@ -263,14 +305,41 @@ Forensic run [49824544426](https://github.com/askarahodov/Harbor-Transfer-Portal
 | Supply chain | Hash-locked inputs, source parity, SBOM of actual artifacts, independent scanners with current signatures; no unresolved runtime files | #694/#695/#698 |
 | Independent acceptance | Windows with active approved KES, Linux clean hosts, synthetic credentials, no unexpected process/network/file effects, signed-off findings | #686/#696 |
 
+### 6.1. Сверка текущих кандидатов (итерация 10)
+
+| Candidate / exact HEAD | Фактический CI | Статус / следующий gate |
+|---|---|---|
+| [PR #687](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/687) `5126da3e5cee934ec7c3456cbad0af6d59e5a558` | [CI 49997581192](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/49997581192) PASS; [forensic 49997581193](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/49997581193) FAIL (ClamAV job attribution; Defender job PASS) | #686/#698 HOLD: provenance unresolved; no KES behavioral verdict |
+| [PR #700](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/700) `97da5e3626561067bb3c7330640b2345c1e851b9` | [CI 49999220583](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/49999220583) PASS; [Native build 49999220685](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/49999220685) PASS | #694 candidate cache isolation only; no release publish/acceptance; full supply chain remains |
+| [PR #701](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/701) `566a8368eb1e188fe82e73bbc779b75c407b228f` | [CI 50012847882](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/50012847882), [OS teardown 50012847723](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/50012847723), [fault E2E 50012847984](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/50012847984) PASS | #691 partial candidate; independent review, full executable/env/credential/audit/Helm scope; F28 remains separate #693 |
+| [PR #699](https://github.com/askarahodov/Harbor-Transfer-Portal/pull/699) predecessor `750db260bceeabcceb3a119f42ce4800e5401f1b` | [Docs CI 51284570687](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51284570687) PASS; runtime/security skipped | #689 DRAFT; independent review and complete evidence outstanding |
+
+All candidates share BASE `3a0c1e4e7e6bcdceca3d9acdbd7aa0b05e93f607`; #685, #686, #688–#698, #704 and #640 checked open. This is a point-in-time inventory, not a merge authorization. Release qualification must use actual final candidate bytes, not historical CI or candidate build alone.
+
+### 6.2. Карта оставшегося инвентаря и критерии SEC-01
+
+Полное дерево baseline получено без truncation; перечень путей сам по себе не подтверждает полный call-site audit. Проверенные §2–2.6 группы покрывают основные Native, optional Docker, auth, registry и archive boundaries. Оставшиеся доказательства:
+
+| Группа | Статус покрытия / необходимое дополнение |
+|---|---|
+| Native launcher, service, package | Static samples reviewed; `deploy/native/launcher/*`, `optional/*`; требуется полный Windows/Linux argv, effective identity, process ownership, filesystem/service trace |
+| Runtime provisioning / release | `provision-runtime.sh`, `build-portable.sh`, `bundle_manifest.py`, `helm-security/{build,verify}.py`, release workflows: reconcile every startup hook, source-to-artifact mapping and privilege/token boundary; #694/#698 |
+| Optional Docker lifecycle | `deploy/offline/*`, `run*.sh/cmd`, compose entrypoints: complete Windows/Linux path and process coverage including upgrade/install/uninstall; #704 separately |
+| Backend / frontend | Reviewed representative API/auth/registry/transport/archive services; remaining full call-site enumeration, frontend injection/CSP and API field-level matrix, DB/credential races; #693/#640 |
+| CI / maintainer tools | Separate build-only vs product runtime: `.github/workflows/*`, `tools/{dev,prepare_release,native_tooling_manifest,check_transport_qualification}.py`, ref cleanup and preflight; verify trusted invocation, tokens, scope and no prod actions |
+| Real qualification | Disposable Windows/Linux with synthetic secrets, exact candidate SHA/digests, process/file/network/ACL traces; do not execute historical detected release outside approved forensic procedure |
+
+**Review packet:** §2 inventory + §3 behavior contract + §4 findings and matrix + §5 forensic status + §6 evidence gates. Proposed review order: containment/identity and launcher (#690), subprocess (#691), writable roots and restore (#685/#692/#697/#704), application (#693), provenance (#694/#698), mandatory gates (#695), independent acceptance (#696). Parallel work only where dependencies permit. #689 stays open: complete inventory, source/doc alignment and isolated evidence not yet demonstrated; the same author cannot supply independent approval. No approval or merge requested as a substitute for missing evidence.
+
 ### Remaining / limitations
 
-- Inventory is partial static source review. Iteration 5 includes additional Windows Docker lifecycle, native systemd, browser dashboard/activity and backend startup/cleanup; exhaustive call-site coverage, startup hooks, effective argv/identity/ACL/failure semantics and full normative cross-doc review remain open.
+- Inventory is partial static source review. Iterations 5–9 cover additional lifecycle, application and transfer boundaries; iteration 10 maps F01–F33 and explicitly records remaining coverage in §6.2. Exhaustive call-site coverage, startup hooks, effective argv/identity/ACL/failure semantics and full normative cross-doc review remain open.
 - Docs and Quality Gate passed on prior exact head `0fe9616ee0ceaaded71c39a4281223cf66f0ca4d` ([CI 49998933916](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/49998933916)); that CI does not validate this supplement or runtime behavior.
 - Docs and Quality Gate passed on predecessor `04edf9df586bcaaecd50388e30a404ec9aa609b2` ([CI 51274602111](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51274602111)); runtime/security jobs skipped by scope. Iteration 6 needs new exact-SHA CI.
 - Iteration 6 exact head `b3ad94eebbd18107116e65d7c78db6ba6d2d3312` Docs and Quality Gate PASS ([CI 51276199869](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51276199869)); runtime/security jobs skipped by scope. Iteration 7 requires its own CI.
 - Iteration 7 exact head `c7a958f7b3e127c44017bc467d0910351f56ed2c` Docs and Quality Gate PASS ([CI 51282476101](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51282476101)); runtime/security jobs skipped by scope. Iteration 8 requires its own CI.
-- Iteration 8 exact head `12cda18966c85377a41db0c2be8af114dc19f462` Docs and Quality Gate PASS ([CI 51283760951](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51283760951)); runtime/security jobs skipped by scope. Iteration 9 requires its own CI.
+- Iteration 8 exact head `12cda18966c85377a41db0c2be8af114dc19f462` Docs and Quality Gate PASS ([CI 51283760951](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51283760951)); runtime/security jobs skipped by scope.
+- Iteration 9 exact head `750db260bceeabcceb3a119f42ce4800e5401f1b` Docs and Quality Gate PASS ([CI 51284570687](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51284570687)); runtime/security jobs skipped by scope. Iteration 10 requires its own CI.
 - Validate actual file/network/process traces in authorized isolated CI/lab. Do not execute old detected release outside approved forensic procedure.
 - Документ вынесен на review через GitHub API в выделенной ветке. Проверены исходный SHA, целевая ветка, состав дерева и отсутствие gitlinks. Локальный checkout и скрипт `tools/preflight_git_state.sh` не выполнялись; это не подтверждение локального preflight. Docs CI и независимое утверждение обязательны. Релиз не изменялся.
 - No task acceptance until evidence and independent review. No automatic release or approval.
