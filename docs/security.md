@@ -1,15 +1,15 @@
 # Безопасность Harbor Transfer Portal
 
-**Статус:** актуальная security/trust model для текущей разработки v1.
+**Статус:** текущие защитные механизмы 2.0; Native lifecycle и supply-chain security находятся на review в [#688](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/688). [Проект Native Threat Model](native-security-threat-model.md) не является принятым нормативным контрактом. Релиз v2.0.1 расследуется в [#686](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/686).
 
-Этот документ описывает границы доверия, основные угрозы и уже реализованные защитные механизмы Harbor Transfer Portal. Он не переопределяет protocol-critical контракты: точный формат и порядок проверки переносимого пакета задаёт [Offline Bundle Protocol v1](offline-bundle-v1.md), архитектурные решения — [ADR](decisions.md).
+Этот документ описывает границы доверия, основные угрозы и уже реализованные защитные механизмы Harbor Transfer Portal. Он не переопределяет protocol-critical контракты: точный формат и порядок проверки переносимого пакета задаёт [Offline Bundle Protocol v2](offline-bundle-v2.md), архитектурные решения — [ADR](decisions.md).
 
 ## 1. Модель безопасности продукта
 
 Harbor Transfer Portal работает в двух независимых сетево изолированных контурах:
 
-- `SOURCE` взаимодействует только со своим локальным Harbor и создаёт подписанный Offline Bundle;
-- `TARGET` взаимодействует только со своим локальным Harbor и принимает физически перенесённый Bundle;
+- `SOURCE` взаимодействует только со своим локальным registry (Harbor/Nexus) и создаёт unsigned Offline Bundle v2 с per-artifact SHA-256;
+- `TARGET` взаимодействует только со своим локальным registry и принимает физически перенесённый Bundle;
 - между SOURCE и TARGET нет прямого сетевого соединения;
 - одна установка не хранит credentials противоположного контура;
 - прямой Harbor-to-Harbor replication через границу изоляции нет.
@@ -57,9 +57,9 @@ selection или installation-wide **Legacy fallback Harbor** не может п
 persisted operation на другой registry. Legacy fallback используется только для старых
 callers/operations без explicit profile binding.
 
-### 3.3. Backend ↔ Skopeo / Helm
+### 3.3. Backend ↔ regctl / Skopeo / Helm
 
-Граница недоверенных repository/reference/path values, subprocess argv, environment и temporary workspace.
+Граница недоверенных repository/reference/path values, subprocess argv, environment и temporary workspace. Native Edition использует regctl для image transport; Skopeo остаётся в опциональном Docker Edition. Проверки полного lifecycle, subprocess ownership и cancellation отслеживаются в #690/#691.
 
 ### 3.4. SOURCE ↔ Offline Bundle
 
@@ -85,7 +85,7 @@ Host-level доступ к `/app/data` является deployment security boun
 
 Frontend хранит token только в `sessionStorage` активной browser session согласно [ADR-004](adr/ADR-004-auth-session.md):
 
-**Скользящая сессия:** signed JWT и `last_activity` проверяются сервером на каждом защищённом запросе; 60 минут без подтверждённой активности завершают сессию. Продление выполняется только через authenticated `POST /api/auth/activity`, вызываемый frontend при настоящих событиях `pointerdown`, `keydown`, `scroll`, `touchstart`, с ограничением частоты до одного запроса в 30 секунд (для допустимого минимального idle timeout в одну минуту). Фоновый опрос API/открытая вкладка без действий пользователя сессию **не** продлевают. JWT после продления подписывается корректным `JWT_SECRET`, передаётся в `X-New-Access-Token` и принимается frontend только при совпадении с отправленной текущей сессией (защита от позднего ответа после logout). Время JWT `exp` не короче `JWT_INACTIVITY_TIMEOUT_MINUTES` даже при устаревшей настройке `JWT_ACCESS_TOKEN_MINUTES=30`. Уже выданные старые 30-минутные JWT не реанимируются: после обновления приложения потребуется однократный повторный вход, если старый токен истёк. HTTP `401` очищает frontend session **только если запрос использовал текущий bearer token**; запоздалый `401` от предыдущего JWT/безтокенного login не уничтожает уже обновлённую сессию.
+**Скользящая сессия:** signed JWT и `last_activity` проверяются сервером на каждом защищённом запросе; 60 минут без подтверждённой активности завершают сессию. Продление выполняется только через authenticated `POST /api/auth/activity`, вызываемый frontend при событиях `pointerdown`, `pointermove`, `keydown`, `scroll`, `touchstart`, с ограничением частоты до одного запроса в 30 секунд (для допустимого минимального idle timeout в одну минуту). Фоновый опрос API/открытая вкладка без действий пользователя сессию **не** продлевают. JWT после продления подписывается корректным `JWT_SECRET`, передаётся в `X-New-Access-Token` и принимается frontend только при совпадении с отправленной текущей сессией (защита от позднего ответа после logout). Время JWT `exp` не короче `JWT_INACTIVITY_TIMEOUT_MINUTES` даже при устаревшей настройке `JWT_ACCESS_TOKEN_MINUTES=30`. Уже выданные старые 30-минутные JWT не реанимируются: после обновления приложения потребуется однократный повторный вход, если старый токен истёк. HTTP `401` очищает frontend session **только если запрос использовал текущий bearer token**; запоздалый `401` от предыдущего JWT/безтокенного login не уничтожает уже обновлённую сессию.
 
 При явном выходе frontend вызывает `POST /api/auth/logout`: успешный ответ означает отзыв ранее выданных токенов пользователя (включая другие вкладки и устройства) и запись `auth.logout` в аудит. При недоступности API локальный токен всё равно удаляется, но серверный отзыв не считается подтверждённым; UI показывает предупреждение.
 
@@ -326,7 +326,7 @@ Skopeo/Helm дополнительно ограничивают execution timeou
 5. per-artifact payload SHA-256 и size;
 6. только после этого разрешается controlled extraction и последующая import orchestration.
 
-Registry mutation не происходит до завершения package verification. Перед execute import orchestration дополнительно повторно проверяет exact bundle identity и target state для защиты от TOCTOU.
+Registry mutation допускается только после package verification. Перед execute import orchestration повторно проверяет archive SHA-256, bundle identity и target state. Это существующие защитные проверки, но не доказательство неизменности байтов между чтением, распаковкой и фактической отправкой. Гарантия immutable snapshot и проверка ожидаемого Helm payload SHA-256 до mutation требуют дополнительного подтверждения и исправлений по #692/#693 (F31/F33 в [Threat Model](native-security-threat-model.md)).
 
 Точный контракт: [offline-bundle-v1.md](offline-bundle-v1.md), [package-service.md](package-service.md) и [import-orchestration.md](import-orchestration.md).
 

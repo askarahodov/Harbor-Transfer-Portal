@@ -27,10 +27,13 @@ evidence и подписи собираются по [#434](https://github.com/a
 неверный connector, TLS/CA ошибки и неподдерживаемые auth realms возвращают безопасные
 типизированные ошибки.
 
-Проверка использует сохранённый профиль, включая явное `verify_tls=false` на HTTPS,
-если он уже так настроен; **она сама не меняет настройку**. При `verify_tls=false`
-сертификат сервера не аутентифицируется, поэтому это не подтверждение доверенного
-production TLS. Не передавайте service credentials через незашифрованный HTTP.
+Проверка использует сохранённый профиль и **сама не меняет настройку**. Для удалённого
+Nexus Docker Registry v2 probe требуется HTTPS с включённой проверкой сертификата:
+удалённый HTTP и `verify_tls=false` для удалённого HTTPS отклоняются до сетевого
+запроса. Исключение для disposable loopback fixtures не является production TLS.
+Эта проверка не доказывает одинаковую политику всех transport tools; разрыв в Nexus
+regctl отслеживается в #693 (F28 в [Threat Model](native-security-threat-model.md)).
+Не передавайте service credentials через незашифрованный HTTP.
 
 ## Текущий end-to-end contract :id=current-contract
 
