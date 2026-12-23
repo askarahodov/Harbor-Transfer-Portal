@@ -183,6 +183,37 @@ Baseline `3a0c1e4e7e6bcdceca3d9acdbd7aa0b05e93f607`, predecessor `3607c768910c56
 
 Baseline tree enumeration found 99 backend/app Python paths and 273 executable-source candidate paths under backend/app, frontend/src, deploy and tools (extension-based count includes tests and development tooling; not an audited call-site count). Attempted complete connector batch scan hit tool-call limits; no completeness claim from aborted scan. Targeted reviewed sources above are the evidence for this iteration. Continue bounded batches and reconcile each call-site against §6.2.
 
+### 2.8. Backend direct-call index and parser resource budgets — итерация 12
+
+Baseline `3a0c1e4e7e6bcdceca3d9acdbd7aa0b05e93f607`, predecessor `4aa47de67364698859783a904ff3cea93ed566a8`. Повторный bounded connector scan успешно завершён: 99/99 `backend/app/**/*.py` blobs fetched, each blob SHA matched the complete baseline Git tree; zero read failures or LFS pointers. 25 395 split-line records (including trailing empty lines), eight batches of 14/14/14/14/14/14/14/1 files. This is a lexical index, not a proof of semantic completeness: aliases, wrappers, dynamic calls, imports, transitive libraries, network activity via database/CLI, file APIs and actual OS behavior require separate review. No execution of product code or fixtures.
+
+Search families: literal `create_subprocess_exec/shell`, `subprocess.run/Popen/call/check_call/check_output`, `os.system/exec*/spawn*/popen/kill/killpg`; literal HTTPX/requests client/request methods, urllib.request.urlopen and socket constructors; tarfile.open, zipfile.ZipFile, shutil.unpack_archive and extractall. Match counts are source lines, not invocation counts.
+
+| Family | File relative to backend/app | Baseline lines | Traceability |
+|---|---|---|---|
+| Process | services/helm_oci_service.py | 148 | #691, F34 |
+| Process | services/nexus_service.py | 240 | #691, F16 |
+| Process | services/regctl_service.py | 282 | #691, F04/F28 |
+| Process | services/skopeo_service.py | 208 | #691 |
+| Process | utils/process_tree.py | 36, 44 | POSIX signal / Windows taskkill, F04 |
+| HTTP | services/harbor_client.py | 187 | F17 |
+| HTTP | services/harbor_destination_validator.py | 134 | F17; fixed configured token origin; push capability is advisory |
+| HTTP | services/nexus_destination_validator.py | 81 | validated endpoint, no redirects or ambient proxy |
+| HTTP | services/nexus_discovery.py | 110, 333, 420, 495, 593 | F29 |
+| HTTP | services/nexus_helm_http.py | 255 | configured hosted repo HTTP |
+| HTTP | services/registry_probe.py | 84 | typed policy rejection before request, F28 |
+| Archive | services/bundle_package_service.py | 205, 214, 446, 597 | legacy detection, verification, publication; F31/F35 |
+| Archive | services/helm_oci_service.py | 626 | nested chart pre-validation, F34 |
+| Archive | services/nexus_helm_http.py | 600 | incremental nested chart limits; positive control |
+
+Totals: six process-related source lines (four spawn sites, two teardown primitives), ten HTTP construction lines, six archive-open lines. 22 matching lines across 12 distinct files (some files appear in multiple categories). Direct-call index coverage complete for the stated patterns and backend tree only; no global or runtime inventory closure.
+
+**F34 — nested Helm resource control gap:** helm_oci_service.py:372–413,624–650 calls synchronous `tarfile.getmembers()` before bounded Helm CLI invocation. This Python pass has no explicit member/expanded-byte bounds and may occupy event loop. Outer bundle compressed member limits and patched downstream Helm tool do not establish nested pre-parser limits. Nexus HTTP implementation :597–645 incrementally enforces member and size limits. Use bounded incremental validation, cancellation-aware isolation and synthetic reduced-budget tests, assert no CLI/push on invalid package. No exhaustion reproduced. #708.
+
+**F35 — preliminary Bundle version detection resource gap:** bundle_package_service.py:167–226 calls `_reject_legacy_v1` before size/member/expanded-byte/ratio enforcement in :427–446,782–821. It enumerates members into a set before those limits. Existing test_bundle_v2_service.py:383–426 checks eventual error codes, not bounded preliminary work. Require shared budgets from first read, preserve v1 typed rejection and unsigned v2 partial import, test early stop with instrumented reduced-budget fixtures and zero mutation. No actual resource exhaustion or bypass of final rejection demonstrated. #709.
+
+**F33 adapter clarification:** Nexus hosted HTTP upload (nexus_helm_http.py:649–711,808–838) checks optional expected SOURCE digest on exact bounded in-memory snapshot before HTTP mutation; Harbor OCI worker's expected payload SHA remains checked after push. OCI source manifest digest and package-byte digest are distinct; #707 must preserve Nexus positive control and verify semantics, not remove or conflate checks. Qualify `os.O_NOFOLLOW` availability/effective no-follow on supported Windows runtime under #692; no platform test result yet.
+
 ## 3. Целевой контракт разрешённого поведения
 
 | Действие | Разрешено | Не допускается |
@@ -237,12 +268,14 @@ Severity предварительная, с учётом ожидаемого im
 | F31 | T | Archive hash, parse, extraction and consumption are separate reads; immutable identity under local concurrent writes not established | High conditional control gap / #692/#693 |
 | F32 | T/D | POSIX archive validation does not explicitly establish Windows filename/alias/reparse safety before extraction | Review / #692/#693 |
 | F33 | T/R | Import worker compares expected Helm payload SHA after push; pre-mutation expected digest binding needs proof | High conditional control gap / #693 |
+| F34 | D | Nested Helm Python pre-parser enumerates archive before CLI without explicit resource bounds | High control gap / #708/#693 |
+| F35 | D | Bundle legacy-version pre-parser enumerates members before v2 resource checks | High control gap / #709/#693 |
 
 Threats not yet fully audited: auth/IDOR, XSS/CSRF, SSRF, unsafe registry auth redirects, archive bombs, import/export TOCTOU, config symlinks/reparse, malicious runtime hooks, CI workflow injection. Track concrete issues when source review confirms them.
 
 ### 4.1. Единая матрица remediation и acceptance — итерация 10
 
-Все F01–F33 сопоставлены с существующими открытыми задачами; severity и source evidence остаются в §2/§4. Это предлагаемое распределение ответственности, не присвоение исполнителей и не закрытие findings. Срез на predecessor `750db260bceeabcceb3a119f42ce4800e5401f1b`: 20 High, 4 Medium, 9 Review. Review означает необходимость доказательства/решения, а не низкий риск. High conditional и evidence gaps не равны воспроизведённой эксплуатации. Каждый отдельный подтверждённый application defect должен быть выделен по правилам #693 без дублирования уже существующих задач.
+Все F01–F35 сопоставлены с существующими открытыми задачами; severity и source evidence остаются в §2/§4. Это предлагаемое распределение ответственности, не присвоение исполнителей и не закрытие findings. Итерация 12: 22 High, 4 Medium, 9 Review. Review означает необходимость доказательства/решения, а не низкий риск. High conditional и evidence gaps не равны воспроизведённой эксплуатации. Каждый отдельный подтверждённый application defect должен быть выделен по правилам #693 без дублирования уже существующих задач.
 
 | Finding | Ответственная задача / зависимости | Целевое исправление | Обязательный отрицательный или acceptance test |
 |---|---|---|---|
@@ -279,8 +312,10 @@ Threats not yet fully audited: auth/IDOR, XSS/CSRF, SSRF, unsafe registry auth r
 | F31 | [#692](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/692), [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Immutable archive and consumed payload bytes | Synthetic replacement/concurrent write fails before mutation |
 | F32 | [#692](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/692), [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Cross-platform namespace and reparse safety | Benign alias/link fixtures rejected before unsafe extraction |
 | F33 | [#707](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/707), [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Expected Helm SHA before push/upload | Synthetic substituted package produces zero mutation calls; partial/retry preserved |
+| F34 | [#708](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/708), [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Bound nested chart parsing before CLI | Reduced-budget fixtures rejected early; cancellation and zero push/CLI calls |
+| F35 | [#709](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/709), [#693](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/693) | Enforce archive budgets before version detection | Early stop instrumented; v1/v2 typed errors; zero mutation |
 
-**Общий статус всех 33 findings: OPEN / candidate evidence only.** Iteration 11: отдельные задачи #705 (F26), #706 (F28), #707 (F33) созданы после поиска существующих issues и повторной проверки baseline; parent #693, dependency #689 сохраняется. Implementation not started. Для F04/F16, F12, F14, F15 есть отдельные кандидаты или частичные доказательства; ни один finding не считается закрытым без проверки scope, exact SHA, независимого review и принятого результата. Для Medium требуется явное решение владельца ИБ; Review — воспроизведение/уточнение policy с обоснованным verdict. Не закрывать автоматически по числу пройденных проверок.
+**Общий статус всех 35 findings: OPEN / candidate evidence only.** Iteration 12 adds #708/F34 and #709/F35 after duplicate search; conditional impact not reproduced. Iteration 11: отдельные задачи #705 (F26), #706 (F28), #707 (F33) созданы после поиска существующих issues и повторной проверки baseline; parent #693, dependency #689 сохраняется. Implementation not started. Для F04/F16, F12, F14, F15 есть отдельные кандидаты или частичные доказательства; ни один finding не считается закрытым без проверки scope, exact SHA, независимого review и принятого результата. Для Medium требуется явное решение владельца ИБ; Review — воспроизведение/уточнение policy с обоснованным verdict. Не закрывать автоматически по числу пройденных проверок.
 
 ## 5. Incident / release gate
 
@@ -351,14 +386,15 @@ All candidates share BASE `3a0c1e4e7e6bcdceca3d9acdbd7aa0b05e93f607`; #685, #686
 
 ### Remaining / limitations
 
-- Inventory is partial static source review. Iterations 5–9 cover additional lifecycle, application and transfer boundaries; iteration 10 maps F01–F33 and explicitly records remaining coverage in §6.2. Exhaustive call-site coverage, startup hooks, effective argv/identity/ACL/failure semantics and full normative cross-doc review remain open.
+- Inventory is partial static source review. Iterations 5–11 cover additional lifecycle, application and transfer boundaries; iteration 12 completes the stated backend direct-call lexical scan (99/99 blobs) and extends matrix to F01–F35. Semantic call-site coverage, startup hooks, effective argv/identity/ACL/failure semantics and full normative cross-doc review remain open.
 - Docs and Quality Gate passed on prior exact head `0fe9616ee0ceaaded71c39a4281223cf66f0ca4d` ([CI 49998933916](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/49998933916)); that CI does not validate this supplement or runtime behavior.
 - Docs and Quality Gate passed on predecessor `04edf9df586bcaaecd50388e30a404ec9aa609b2` ([CI 51274602111](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51274602111)); runtime/security jobs skipped by scope. Iteration 6 needs new exact-SHA CI.
 - Iteration 6 exact head `b3ad94eebbd18107116e65d7c78db6ba6d2d3312` Docs and Quality Gate PASS ([CI 51276199869](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51276199869)); runtime/security jobs skipped by scope. Iteration 7 requires its own CI.
 - Iteration 7 exact head `c7a958f7b3e127c44017bc467d0910351f56ed2c` Docs and Quality Gate PASS ([CI 51282476101](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51282476101)); runtime/security jobs skipped by scope. Iteration 8 requires its own CI.
 - Iteration 8 exact head `12cda18966c85377a41db0c2be8af114dc19f462` Docs and Quality Gate PASS ([CI 51283760951](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51283760951)); runtime/security jobs skipped by scope.
 - Iteration 9 exact head `750db260bceeabcceb3a119f42ce4800e5401f1b` Docs and Quality Gate PASS ([CI 51284570687](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51284570687)); runtime/security jobs skipped by scope.
-- Iteration 10 exact head `3607c768910c56d0f4a49c7b4ebb0f4febfba79f` Docs and Quality Gate PASS ([CI 51285562934](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51285562934)); runtime/security jobs skipped by scope. Iteration 11 requires its own CI.
+- Iteration 10 exact head `3607c768910c56d0f4a49c7b4ebb0f4febfba79f` Docs and Quality Gate PASS ([CI 51285562934](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51285562934)); runtime/security jobs skipped by scope.
+- Iteration 11 exact head `4aa47de67364698859783a904ff3cea93ed566a8` Docs and Quality Gate PASS ([CI 51288951404](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51288951404)); runtime/security jobs skipped by scope. Iteration 12 requires its own CI.
 - Validate actual file/network/process traces in authorized isolated CI/lab. Do not execute old detected release outside approved forensic procedure.
 - Документ вынесен на review через GitHub API в выделенной ветке. Проверены исходный SHA, целевая ветка, состав дерева и отсутствие gitlinks. Локальный checkout и скрипт `tools/preflight_git_state.sh` не выполнялись; это не подтверждение локального preflight. Docs CI и независимое утверждение обязательны. Релиз не изменялся.
 - No task acceptance until evidence and independent review. No automatic release or approval.
