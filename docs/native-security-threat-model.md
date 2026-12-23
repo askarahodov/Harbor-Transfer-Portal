@@ -70,6 +70,27 @@ Native Edition обеспечивает офлайн перенос container im
 
 Контракт egress должен явно различать loopback health, configured registry/token endpoints, site-approved proxy и build-only network. Текущие различия HTTP-клиентов не являются доказательством утечки credentials или SSRF. Полный inventory frontend/offline lifecycle и actual OS process/file/network traces остаются обязательными.
 
+### 2.2. Дополнительный статический инвентарь — итерация 5
+
+Baseline тот же, что в §2; контрольная точка PR #699 до этого дополнения: `0fe9616ee0ceaaded71c39a4281223cf66f0ca4d`. Ниже проверены исходники, а не фактические трассы ОС. Optional Docker Edition отделён от Native Edition и инцидента #686.
+
+| Компонент / source lines | Инициатор, действие и граница | Контроль и оставшаяся проверка |
+|---|---|---|
+| `deploy/native/launcher/run.sh:139–151,183–218` | Пользователь выбирает verify; после успешной проверки текущий скрипт продолжает выполнение до подготовки runtime и запуска при отсутствии healthy instance | F18, #690: verify должен завершаться сразу, использовать embedded runtime; нулевые побочные эффекты и точный exit code |
+| `deploy/native/launcher/run.sh:31–45,103–123`, `backend/app/config.py:169–177` | Linux listener получает HTP_BIND_HOST, backend валидирует PORTAL_HTTP_BIND, health обращается к настроенному host/port | F19, #690/#693: единый validated bind, loopback default, реальный TLS boundary для remote use; строка scheme не создаёт TLS |
+| `backend/app/main.py:49–71`, `auth/bootstrap.py:9–23`, `auth/dependencies.py:61–84` | Startup создаёт временного admin только при пустой таблице, выполняет recovery и cleanup; API ограничивает действия до смены пароля | Текущая OS identity/DB, обязательная изоляция первого запуска; проверить полный API matrix и bootstrap exposure #693 |
+| `backend/app/db/session.py:10–25`, `services/storage_retention.py:133–175,219–266`, `services/export_recovery.py:16–45` | Startup/periodic maintenance: родитель DB, foreign keys, удаление unreferenced partial uploads и принадлежащих операциям файлов | Прямые дочерние пути и symlink checks; exclusive data-volume ownership требуется; доказать reparse/race/second-instance safety #690/#692 |
+| `backend/app/api/health.py:16–64`, `frontend/src/App.vue:9–10`, `stores/runtime.ts:97–100` | Browser mount → same-origin /health; /ready отдельно проверяет локальную DB, storage access и reserve | Не считать health доказательством identity или готовности registry; /ready не создаёт каталоги в своей storage check |
+| `frontend/src/views/DashboardView.vue:80–88`, `stores/dashboard.ts:24–64`, `api/exports.ts:371–375`, `backend/app/api/harbor.py:39–78,262–273`, `services/harbor_client.py:239–241` | Открытие dashboard → authenticated /harbor/connection → systeminfo настроенного Harbor и параллельный запрос истории; не требуется начать transfer | F20: это автоматический probe при mount, а не произвольный URL от browser. Определить явно разрешённый egress для dashboard, fail-closed без профиля и без ambient proxy по принятой policy #693 |
+| `frontend/src/api/sessionActivity.ts:7–32`, `backend/app/api/auth.py:117–141`, `auth/security.py:69–122` | Browser events с 30 s throttle → authenticated activity; обычные API запросы не продлевают signed idle window | pointermove также входит в event list, в docs/security.md он не перечислен; проверить/document policy, late responses и отсутствие пассивного renewal #640/#693 |
+| `deploy/offline/start.ps1:27–46`, `stop.ps1:27–35` | Явный Docker lifecycle через verified helper; локальный daemon | Проверка kit/version/arch; start no-build/no-pull с bounded wait; stop scoped compose; фактический daemon/identity trace требуется |
+| `deploy/offline/backup.ps1:49–120,128–148` | Явный backup: private staging, pause исходных containers, read-only volume, локальный image без сети, архив с секретами | ACL и resume failures обрабатываются; подтвердить effective ACL, crash cleanup, resource bounds |
+| `deploy/offline/restore.ps1:30–55`, `restore.sh:64–115,185–212` | Явный destructive restore; проверка outer archive/manifest, затем local Docker volume и .env | F21/F22, #704: Windows не проверяет exact unique manifest coverage; обе ОС очищают старое состояние до успешного восстановления; immutable staging и rollback не доказаны |
+| `deploy/offline/upgrade.ps1:60–114`, `uninstall.ps1:26–29` | Явный upgrade с backup/rollback; uninstall сохраняет volume/.env без отдельного purge confirmation | Upgrade использует ExecutionPolicy Bypass в вызовах backup/restore; не смешивать с KES Native incident. Проверить отказоустойчивость rollback и documented invocation |
+| `deploy/native/optional/deb/systemd/harbor-transfer-portal.service:13–31` | Явный service lifecycle должен исполняться под выделенной identity; foreground launcher | User/Group, NoNewPrivileges, PrivateTmp, ProtectSystem=full, ReadWritePaths; effective confinement и package activation требуют clean-host evidence #690/#692 |
+
+**Критерии для негативных тестов:** verify на чистом synthetic bundle с успешным и неуспешным verifier — никаких новых data/log/PID/secret файлов, migrations, listening sockets или child Portal processes; результат соответствует verifier. Для bind — рассогласованные настройки должны отклоняться до listen, remote plaintext не допускается, site TLS boundary подтверждается сетевым тестом. Для dashboard — отдельно проверить unauthenticated/disabled-profile/startup и авторизованный probe без credential leakage. Для restore — #704, полный набор негативных тестов с synthetic volume. Для cleanup — stale state, symlink/reparse, второй экземпляр и concurrent operations. Не запускать исторический подозрительный релиз.
+
 ## 3. Целевой контракт разрешённого поведения
 
 | Действие | Разрешено | Не допускается |
@@ -108,6 +129,11 @@ Severity предварительная, с учётом ожидаемого im
 | F15 | T/R | provision-runtime.sh default cache inside runtime, whole-tree copy includes upstream archive and intermediate requirements in v2.0.1 | Medium control gap / #694 |
 | F16 | D/R | Additional Nexus subprocess runner has unbounded post-termination wait; full runner coverage required | High control gap / #691 |
 | F17 | I/T | Harbor HTTP clients do not explicitly set proxy/redirect policy unlike Nexus; review deployment-specific intended policy | Review / #693 |
+| F18 | T/R/D | Linux verify succeeds then falls through to runtime preparation and possible service start; violates read-only contract | High control gap / #690 |
+| F19 | I/E | Linux actual listener bind and backend validated bind can differ; scheme declaration alone does not provide TLS | High conditional control gap / #690/#693 |
+| F20 | I/R | Dashboard mount initiates a configured registry systeminfo probe; egress policy must explicitly include or restrict it | Review / #693 |
+| F21 | T/I | Windows Docker restore manifest checks count and hashes but not exact unique coverage | High integrity control gap / #704 |
+| F22 | D/T | Windows/Linux Docker standalone restore clears old volume before successful restore and health | High data-loss risk / #704 |
 
 Threats not yet fully audited: auth/IDOR, XSS/CSRF, SSRF, unsafe registry auth redirects, archive bombs, import/export TOCTOU, config symlinks/reparse, malicious runtime hooks, CI workflow injection. Track concrete issues when source review confirms them.
 
@@ -154,7 +180,8 @@ Forensic run [49824544426](https://github.com/askarahodov/Harbor-Transfer-Portal
 
 ### Remaining / limitations
 
-- Inventory is partial static source review. Enumerate all subprocess and HTTP clients, frontend boot requests, runtime hooks, optional Windows Docker backup/restore/upgrade/uninstall and service templates; verify argv/identity/ACL/failure semantics. Cross-check all normative docs.
+- Inventory is partial static source review. Iteration 5 includes additional Windows Docker lifecycle, native systemd, browser dashboard/activity and backend startup/cleanup; exhaustive call-site coverage, startup hooks, effective argv/identity/ACL/failure semantics and full normative cross-doc review remain open.
+- Docs and Quality Gate passed on prior exact head `0fe9616ee0ceaaded71c39a4281223cf66f0ca4d` ([CI 49998933916](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/49998933916)); that CI does not validate this supplement or runtime behavior.
 - Validate actual file/network/process traces in authorized isolated CI/lab. Do not execute old detected release outside approved forensic procedure.
 - Документ вынесен на review через GitHub API в выделенной ветке. Проверены исходный SHA, целевая ветка, состав дерева и отсутствие gitlinks. Локальный checkout и скрипт `tools/preflight_git_state.sh` не выполнялись; это не подтверждение локального preflight. Docs CI и независимое утверждение обязательны. Релиз не изменялся.
 - No task acceptance until evidence and independent review. No automatic release or approval.

@@ -19,8 +19,8 @@ Harbor Transfer Portal обеспечивает **офлайн** перенос 
 После инцидента 2.0.0 (релизные коммиты ушли в `main` из feature-worktree) действуют жёсткие правила:
 
 - никогда не выполнять `git checkout main` / `git switch main` / `git reset` на `main` внутри feature-worktree;
-- перед каждым `commit`/`push` проверять `pwd`, `git branch --show-current` и `git rev-parse --short HEAD`;
-- **перед каждым commit и push обязательно** запускать
+- при работе через локальный Git перед каждым `commit`/`push` проверять `pwd`, `git branch --show-current` и `git rev-parse --short HEAD`;
+- **перед каждым локальным commit и push обязательно** запускать
   `tools/preflight_git_state.sh --expect <branch> [--worktree <abs-path>] [--dest refs/heads/<branch>]` —
   он отказывается работать на `main`, при detached HEAD, в чужом worktree, при gitlink и при push не в свою ветку;
 - агентам и подагентам запрещены `git worktree remove|prune|add`, `git checkout main`, `git switch main` и
@@ -29,6 +29,18 @@ Harbor Transfer Portal обеспечивает **офлайн** перенос 
 - не допускать вложенных worktree внутри дерева репозитория и случайных gitlink (`tools/test_no_nested_gitlinks.py`);
 - пушить только свою ветку; прямое обновление `main` запрещено (branch protection);
 - настройки branch protection самостоятельно не менять — только предлагать изменения владельцу.
+
+### GitHub API-only preflight (без локального worktree)
+
+Если владелец явно разрешил API-only работу, а прямой Git недоступен, подключённая GitHub-интеграция может выполнять изменения только в выделенной feature-ветке. Это отдельная проверяемая процедура, не свидетельство выполнения локального скрипта. Для локального Git обязательный preflight остаётся без изменений. Не расширять права существующего токена и не менять настройки защиты веток.
+
+1. До записи сверить точный repository, open PR, свою feature-ветку и её полный ref, актуальные BASE/HEAD, origin repo, ancestry и область изменения. Запретить main, release/tag refs, чужие ветки и direct merge.
+2. Получить полное (не truncated) дерево исходного commit; запретить gitlinks. Сверить пути, blob SHA, mode и ожидаемый контекст каждой правки. Не использовать неполные данные для записи.
+3. Создать Git blob/tree и commit с единственным parent = проверенный HEAD. До публикации проверить полное новое дерево: только согласованные пути отличаются, нет gitlinks, неожиданного symlink или смены mode; проверить parent и diff. При любом расхождении остановиться.
+4. Перед обновлением ref повторно проверить BASE, PR и HEAD. Обновить только свою feature-ветку, non-force, с обязательным expected SHA; если integration не поддерживает expected SHA или проверка не проходит, остановиться. Не переписывать историю и не повторять отклонённую операцию без нового чтения.
+5. После записи заново прочитать ref/PR, commit, сравнение и CI для опубликованного SHA. Зафиксировать способ API-only, результаты, ограничения и точные SHA. Зелёный CI не заменяет независимый Security Review или ручное решение владельца о merge/release.
+
+Это правило не разрешает изменение secrets/IAM/ACL, production, ветки main, отключение тестов, обход security gates или автоматический merge. Любая неопределённость об identity, ownership, полноте дерева или результате записи — fail closed.
 
 ## Секреты локального tooling
 
