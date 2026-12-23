@@ -2,7 +2,7 @@
 
 Статус: **DRAFT / требуется независимый review**. Это проект документа для независимой проверки, не принятый нормативный контракт.
 
-Baseline: `main@3a0c1e4e7e6bcdceca3d9acdbd7aa0b05e93f607`. Задачи: [#688](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/688), [#689](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/689). Первичный evidence — [комментарий SEC-01](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/689#issuecomment-7797441257). Проверка выполнена по выбранным исходникам через GitHub API; runtime traces, полный checkout, CI документа и independent review не выполнены. Не считать инвентарь исчерпывающим.
+Baseline: `main@3a0c1e4e7e6bcdceca3d9acdbd7aa0b05e93f607`. Задачи: [#688](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/688), [#689](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/689). Первичный evidence — [комментарий SEC-01](https://github.com/askarahodov/Harbor-Transfer-Portal/issues/689#issuecomment-7797441257). Проверка выполнена по выбранным исходникам через GitHub API; runtime traces, полный checkout и independent review не выполнены; результаты Docs CI приведены по точным SHA в §6. Не считать инвентарь исчерпывающим.
 
 ## 1. Цель и границы
 
@@ -91,6 +91,23 @@ Baseline тот же, что в §2; контрольная точка PR #699 �
 
 **Критерии для негативных тестов:** verify на чистом synthetic bundle с успешным и неуспешным verifier — никаких новых data/log/PID/secret файлов, migrations, listening sockets или child Portal processes; результат соответствует verifier. Для bind — рассогласованные настройки должны отклоняться до listen, remote plaintext не допускается, site TLS boundary подтверждается сетевым тестом. Для dashboard — отдельно проверить unauthenticated/disabled-profile/startup и авторизованный probe без credential leakage. Для restore — #704, полный набор негативных тестов с synthetic volume. Для cleanup — stale state, symlink/reparse, второй экземпляр и concurrent operations. Не запускать исторический подозрительный релиз.
 
+### 2.3. Native install/verify и граница CI — итерация 6
+
+Source baseline прежний; predecessor PR #699 `04edf9df586bcaaecd50388e30a404ec9aa609b2`. Это статическая проверка, не выполнение старого релиза или привилегированных действий.
+
+| Source lines | Текущее поведение | Требование / evidence |
+|---|---|---|
+| `deploy/native/bundle_manifest.py:70–77,145–201`, `docs/native-portable-bundle.md:104–147` | Manifest сверяет полный набор regular files, отвергает symlinks, duplicate entries и unexpected files; portable launcher создаёт mutable data в том же дереве | F23: явно разделить pristine artifact verification и integrity установленного immutable tree; после первого запуска mutable data может вызвать отказ проверки. Не исключать произвольные файлы или ослаблять release manifest. Сверка собственным embedded runtime не заменяет проверку доверенным внешним verifier и независимым digest до первого запуска. #690/#692/#694/#698 |
+| `deploy/native/optional/build-packages.sh:123–163`, `optional/rpm/harbor-transfer-portal.spec:86–106` | Основной DEB/RPM pipeline: привилегированные hooks создают identity и data roots, рекурсивно меняют ownership, активируют service, подавляют systemctl errors; DEB purge удаляет data/config | F05: различать install/enable/start/upgrade/purge, подтвердить ownership и ACL, отсутствие непредусмотренного автозапуска/recursive traversal и корректные exit codes; не выполнять на production. Старый `optional/deb/build-deb.sh:31–44` — отдельный optional template, не основной pipeline |
+| `deploy/native/optional/deb/systemd/harbor-transfer-portal.service:13–31` | Service под выделенной identity; declared NoNewPrivileges, PrivateTmp, ProtectSystem=full, ReadWritePaths | Не считать комментарий про read-only /opt доказательством effective permission: проверить DAC/mount namespace под реальной service identity, включая app/runtime, data и второй user #692 |
+| `deploy/native/optional/windows/nssm-service.cmd:17–44` | Elevated optional template разрешает nssm по PATH, регистрирует service с auto-start и запускает его; промежуточные ошибки не проверяются, service account явно не задаётся | F24: доверенный executable, явная identity и opt-in activation, проверка каждого шага и rollback частичной регистрации; удалить/квалифицировать unsupported template по решению владельца. Не считать частью фактического EXE payload без manifest evidence #690/#692 |
+| `deploy/native/optional/windows/installer-inno.iss:28–59`, `optional/windows/wix/Product.wxs:12–41` | Inno per-user, lowest privilege, data excluded, postinstall start checkbox (skipifsilent); WiX per-user optional template, shortcut/HKCU, не собирается в CI согласно source comment | Проверить явность user consent, silent install no launch, preservation data, отсутствие service/admin actions; WiX отдельно квалифицировать до любых support claims |
+| `deploy/native/test-build-portable.sh:115–151`, `.github/workflows/native-qualification.yml:19–28,107–110,213–231,300–305`, `tools/test_linux_launcher.sh:1–3,30–48` | Manifest проверяется напрямую Python, clean-host smoke вызывает start/status/stop; root launcher smoke относится к Docker. Native qualification triggers: manual dispatch или main push, не PR | F25: обычный зелёный CI не доказывает read-only launcher verify. Нужен PR-time synthetic test плюс real clean-host qualification на exact candidate SHA до merge; проверить trusted artifact digest, system-Python-less host, non-root/no privileged network, no release publish #690/#695/#696 |
+
+**Предлагаемый ограниченный SEC-02 fix, до независимого согласования — только design:** Linux verify должен проверять существование embedded interpreter и завершаться его exit code без fall-through. Для trusted installed bundle использовать isolated Python startup (рассмотреть `-I -S -B` после проверки совместимости verifier). Отдельно проверять подлинность/целостность ещё не доверенного пакета внешним verifier; не исполнять подозрительный runtime для установления его происхождения. Никаких изменений manifest exclusions, AV policy или release artifacts. Остальные lifecycle/bind/identity изменения — отдельные проверяемые slices в #690.
+
+**F18 regression matrix:** pristine synthetic bundle, проверка успешна → 0; неверный digest/extra file → non-zero; embedded interpreter отсутствует → non-zero без обращения к PATH Python; каждый случай — неизменное дерево, no data/log/PID/secret creation, no migration, no listener, no Portal child, no external network. Mock test должен обнаруживать любой неожиданный вызов interpreter (fake runtime в существующем layout test всегда возвращает 0, недостаточно). Повторить на real newly built candidate без system Python и на Windows для parity. Проверить paths with spaces/Unicode. Не тестировать на production/старом detected release.
+
 ## 3. Целевой контракт разрешённого поведения
 
 | Действие | Разрешено | Не допускается |
@@ -134,6 +151,9 @@ Severity предварительная, с учётом ожидаемого im
 | F20 | I/R | Dashboard mount initiates a configured registry systeminfo probe; egress policy must explicitly include or restrict it | Review / #693 |
 | F21 | T/I | Windows Docker restore manifest checks count and hashes but not exact unique coverage | High integrity control gap / #704 |
 | F22 | D/T | Windows/Linux Docker standalone restore clears old volume before successful restore and health | High data-loss risk / #704 |
+| F23 | R/T | Full-tree manifest conflicts with mutable portable data after startup; self-verification is not an independent trust anchor | Review / #690/#692/#694/#698 |
+| F24 | E/T/R | Elevated optional NSSM template trusts PATH, does not explicitly set identity or check intermediate steps | High conditional control gap / #690/#692 |
+| F25 | R/T | CI calls manifest directly and misses launcher verify behavior; real qualification not triggered on PR | High evidence gap / #690/#695/#696 |
 
 Threats not yet fully audited: auth/IDOR, XSS/CSRF, SSRF, unsafe registry auth redirects, archive bombs, import/export TOCTOU, config symlinks/reparse, malicious runtime hooks, CI workflow injection. Track concrete issues when source review confirms them.
 
@@ -182,6 +202,7 @@ Forensic run [49824544426](https://github.com/askarahodov/Harbor-Transfer-Portal
 
 - Inventory is partial static source review. Iteration 5 includes additional Windows Docker lifecycle, native systemd, browser dashboard/activity and backend startup/cleanup; exhaustive call-site coverage, startup hooks, effective argv/identity/ACL/failure semantics and full normative cross-doc review remain open.
 - Docs and Quality Gate passed on prior exact head `0fe9616ee0ceaaded71c39a4281223cf66f0ca4d` ([CI 49998933916](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/49998933916)); that CI does not validate this supplement or runtime behavior.
+- Docs and Quality Gate passed on predecessor `04edf9df586bcaaecd50388e30a404ec9aa609b2` ([CI 51274602111](https://github.com/askarahodov/Harbor-Transfer-Portal/actions/runs/51274602111)); runtime/security jobs skipped by scope. Iteration 6 needs new exact-SHA CI.
 - Validate actual file/network/process traces in authorized isolated CI/lab. Do not execute old detected release outside approved forensic procedure.
 - Документ вынесен на review через GitHub API в выделенной ветке. Проверены исходный SHA, целевая ветка, состав дерева и отсутствие gitlinks. Локальный checkout и скрипт `tools/preflight_git_state.sh` не выполнялись; это не подтверждение локального preflight. Docs CI и независимое утверждение обязательны. Релиз не изменялся.
 - No task acceptance until evidence and independent review. No automatic release or approval.
